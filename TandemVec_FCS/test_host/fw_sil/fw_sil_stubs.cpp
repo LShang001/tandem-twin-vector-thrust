@@ -31,8 +31,12 @@ uint32_t g_sil_time_us = 0;  // 仿真虚拟时钟（由 SIL 主循环推进）
 SilDelayHook g_sil_delay_hook = nullptr;
 // ★全链路目标链接真实 navigation_task.cpp / main.cpp 时，以下三个符号由其提供。// 高频振动监测全局实例。固件里定义在 src/navigation_task.cpp:1012；
 // 全链路目标若只链接 sensor_imu.cpp（不接导航任务），需要在这里补定义。
+// ★FW_SIL_REAL_NAV 的构建链**一定**链接 navigation_task.cpp（定义在其 1012 行），
+//   再补桩会 multiple definition（2026-11-29 修复：经典 SIL/直调库均因此编不过）。
 #ifndef FW_SIL_REAL_LIBS
+#ifndef FW_SIL_REAL_NAV
 InsHfVibrationMonitor g_ins_hf_vibration;
+#endif
 #endif
 HardwareSerial Serial;
 SPIClass SPI;
@@ -44,7 +48,11 @@ Vector3 current_omega_dps_body_filtered(0.0, 0.0, 0.0);
 
 #ifndef FW_SIL_REAL_IMU
 // 真实导航任务参与链接时，该函数由 navigation_task.cpp 提供，避免重复定义。
+// FW_SIL_REAL_NAV 构建链必链 navigation_task.cpp（定义在其 688 行）；只在
+// 不接导航任务的最小 SIL（如 fw_sil_main）里才需要本桩。
+#ifndef FW_SIL_REAL_NAV
 void setNavigationOriginFromLlaRad(double, double, double) {}
+#endif
 #endif
 // 全链路目标链接真实 src/sensor_peripheral.cpp 时由其提供该实现。
 #ifndef FW_SIL_REAL_IMU
