@@ -1,0 +1,44 @@
+{
+ "trace": "C:\\Users\\12631\\AppData\\Local\\Temp\\ctrl_manual.csv",
+ "rows": 1600,
+ "max_abs_diff": {
+  "ch1": 4.999389648219221e-05,
+  "ch2": 4.996337890617042e-05,
+  "ch3": 4.987182617099961e-05,
+  "ch4": 6.32202148409533e-05,
+  "delta_f": 4.9994659423791e-05,
+  "delta_t": 4.9890518188489e-05,
+  "dw": 4.9968992243520916e-05,
+  "sfup": 0.0,
+  "cos_tilt": 0.0,
+  "thr_cmd": 2.4999999999941735e-05,
+  "or0": 5.001296997075855e-05,
+  "ar0": 5.53894042951697e-05,
+  "or1": 5.002212524418681e-05,
+  "ar1": 5.825195312070264e-05,
+  "or2": 5.02416655421261e-05,
+  "ar2": 5.9853839874279835e-05,
+  "alt_err": 0.0,
+  "tgt_vz": 0.0
+ },
+ "mode_mismatch": 0,
+ "step_fail": 0,
+ "strict_tol": 0.01,
+ "strict_ok": true,
+ "engineering_over": {},
+ "caps": {
+  "core_abi": 1,
+  "ekf_abi": 2,
+  "ctrl_abi": 2,
+  "gnc_abi": 1,
+  "nav_abi": 1,
+  "param_count": 169,
+  "vehicle": "tandemvec",
+  "features": [
+   "gnc_available",
+   "nav_available"
+  ],
+  "feature_bits": 192,
+  "build_id": "128fa774"
+ }
+}

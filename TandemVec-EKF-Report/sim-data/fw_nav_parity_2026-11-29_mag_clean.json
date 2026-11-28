@@ -1,0 +1,28 @@
+{
+  "trace": "C:/Users/12631/AppData/Local/Temp/nav_now.csv",
+  "rows": 4000,
+  "step_fail": 0,
+  "init_mismatch": 0,
+  "epoch_mismatch": 0,
+  "gate_mismatch": 0,
+  "max_abs_diff": {
+    "quat": 1.193700561730182e-07,
+    "pos": 0.12940177209663395,
+    "vel": 8.569183349571574e-07,
+    "alt": 1.6364939057211814e-06,
+    "bias": 6.142394409075491e-08,
+    "lla": 1.29292281059179e-06
+  },
+  "origin_rebase": {
+    "arm_row": 104,
+    "offset_m": [
+      0.0,
+      0.0,
+      -2.862741792923769e-07
+    ],
+    "raw_max_pos_m": 0.12940177209663395,
+    "raw_max_alt_m": 1.3502197262482696e-06
+  },
+  "first_bad": null,
+  "fails": []
+}

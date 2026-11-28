@@ -1,0 +1,44 @@
+{
+ "trace": "C:\\Users\\12631\\AppData\\Local\\Temp\\ctrl_degraded.csv",
+ "rows": 3000,
+ "max_abs_diff": {
+  "ch1": 0.005722631835936909,
+  "ch2": 0.004913488769531682,
+  "ch3": 0.00577008361816489,
+  "ch4": 0.005729699707030633,
+  "delta_f": 0.0038679672241208607,
+  "delta_t": 0.0033331512451173495,
+  "dw": 7.449308633804275e-05,
+  "sfup": 0.0022673399353028145,
+  "cos_tilt": 4.999351501666638e-07,
+  "thr_cmd": 0.00572986450195323,
+  "or0": 5.002279281618449e-05,
+  "ar0": 0.000705859375102591,
+  "or1": 5.335826873786864e-05,
+  "ar1": 9.184570312470441e-05,
+  "or2": 0.00015382690429532886,
+  "ar2": 0.0011490234375060027,
+  "alt_err": 0.00010032043457020023,
+  "tgt_vz": 0.00011728248596190594
+ },
+ "mode_mismatch": 0,
+ "step_fail": 0,
+ "strict_tol": 0.01,
+ "strict_ok": true,
+ "engineering_over": {},
+ "caps": {
+  "core_abi": 1,
+  "ekf_abi": 2,
+  "ctrl_abi": 2,
+  "gnc_abi": 1,
+  "nav_abi": 1,
+  "param_count": 169,
+  "vehicle": "tandemvec",
+  "features": [
+   "gnc_available",
+   "nav_available"
+  ],
+  "feature_bits": 192,
+  "build_id": "128fa774"
+ }
+}

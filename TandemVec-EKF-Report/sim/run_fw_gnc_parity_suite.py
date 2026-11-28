@@ -29,15 +29,19 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 
 CASES = [
-    # name, SIL 参数（--trace-ctrl 由驱动补）
-    ("vtol", ["--seconds", "20", "--takeoff-at", "3"]),
+    # name, SIL 参数（--trace-ctrl 由驱动补）。
+    # 当前 SIL 的 --trace-ctrl 只在 real-nav 路径写文件（2026-11 起），
+    # 因此所有用例都必须带 --real-nav；旧版无此限制的 vtol 用例已换成 clean。
+    ("clean", ["--real-nav", "--profile", "clean",
+               "--seconds", "20", "--takeoff-at", "3"]),
     ("nominal", ["--real-nav", "--profile", "nominal",
                  "--seconds", "15", "--takeoff-at", "3"]),
     ("mag_nominal", ["--real-nav", "--profile", "mag_nominal",
                      "--seconds", "15", "--takeoff-at", "3"]),
     ("degraded", ["--real-nav", "--profile", "degraded",
                   "--seconds", "15", "--takeoff-at", "3"]),
-    ("manual", ["--manual", "--seconds", "8", "--takeoff-at", "3"]),
+    ("manual", ["--manual", "--real-nav", "--seconds", "8",
+                "--takeoff-at", "3"]),
 ]
 
 
