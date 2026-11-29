@@ -164,6 +164,53 @@ SINGLE_EDF_PARAMS = [
      '控制周期（默认 5ms；改动必须与调度周期一致）'),
 ]
 
+# 名称/顺序 = 固件 include/FlightCtrlParams.h::BFS_LIQUID_ROCKET_PARAM_LIST（ID 169-188，20 项）。
+# 2026-11-29 液体火箭 VTVL 实飞构型；写入后下一个 200Hz 控制拍生效
+# （混控器每拍读 kFlightCtrlParams.liquid_rocket）。范围给保守值：
+# lever_m / inertia_* / ctrl_gimbal_deg / att_limit_deg 直接改变控制权限。
+LIQUID_ROCKET_PARAMS = [
+    ('lr.mass_kg', 'kg', 1.0, 500.0, 0.1,
+     '起飞总质量（含推进剂；默认 16.5kg，MODEL-DEFAULT）'),
+    ('lr.dry_mass_kg', 'kg', 0.5, 400.0, 0.1,
+     '结构干重（默认 13.5kg；质量消耗下限）'),
+    ('lr.max_thrust_n', 'N', 10.0, 5000.0, 1.0,
+     '发动机最大推力（默认 200N，安全关键项）'),
+    ('lr.min_thrust_n', 'N', 0.0, 4000.0, 1.0,
+     '稳定工作最小推力 / 节流下限（默认 80N）'),
+    ('lr.isp_s', 's', 50.0, 400.0, 1.0,
+     '比冲（默认 200s；质量估计与消耗率用）'),
+    ('lr.lever_m', 'm', 0.05, 3.0, 0.001,
+     '摆心到推力作用点力臂（默认 0.5m；MODEL-DEFAULT，安全关键项）'),
+    ('lr.max_gimbal_deg', 'deg', 1.0, 30.0, 0.5,
+     '摆座机械满偏角（默认 15°；安全关键项）'),
+    ('lr.ctrl_gimbal_deg', 'deg', 0.5, 30.0, 0.5,
+     '软件控制摆角上限（默认 10°；与机械满偏取较小者）'),
+    ('lr.yaw_moment', 'N·m', 0.1, 50.0, 0.1,
+     '偏航差动舵满行程力矩（默认 2.0N·m；MODEL-DEFAULT）'),
+    ('lr.inertia_roll', 'kg·m²', 0.01, 50.0, 0.01,
+     '滚转惯量（默认 0.60；MODEL-DEFAULT）'),
+    ('lr.inertia_pitch', 'kg·m²', 0.01, 50.0, 0.01,
+     '俯仰惯量（默认 0.60；MODEL-DEFAULT）'),
+    ('lr.inertia_yaw', 'kg·m²', 0.01, 50.0, 0.01,
+     '偏航惯量（默认 0.25；MODEL-DEFAULT）'),
+    ('lr.att_limit_deg', 'deg', 10.0, 180.0, 1.0,
+     '大倾角联锁阈值（默认 45°；超限只压油门到 T_MIN，摆座仍受控）'),
+    ('lr.nozzle_center', '%', 0.0, 100.0, 0.01,
+     '摆座舵机中位占空比（默认 50%；标定后填实测）'),
+    ('lr.nozzle_span', '%', 0.0, 40.0, 0.01,
+     '满摆角对应占空比增量（默认 16.67%；标定后填实测）'),
+    ('lr.nozzle_min', '%', 0.0, 100.0, 0.01,
+     '摆座舵机占空比硬下限（默认 33.33%，安全关键项）'),
+    ('lr.nozzle_max', '%', 0.0, 100.0, 0.01,
+     '摆座舵机占空比硬上限（默认 66.66%，安全关键项）'),
+    ('lr.trim1', '%', -20.0, 20.0, 0.01,
+     '摆座 1 机械零位补偿（默认 0；源工程为 +12，需实测）'),
+    ('lr.trim2', '%', -20.0, 20.0, 0.01,
+     '摆座 2 机械零位补偿（默认 0；源工程为 −15，需实测）'),
+    ('lr.valve_max', '%', 10.0, 100.0, 1.0,
+     '主阀最大开度（默认 100%；按发动机标定）'),
+]
+
 # 按环的输出单位修正
 RATE_UNIT = 'deg/s'   # 姿态外环 out_min/out_max
 ANG_ACC_UNIT = 'deg/s²'  # 角速率内环 out_min/out_max/int_limit
@@ -282,6 +329,11 @@ def build_meta():
         meta[name] = dict(name=name, group='单涵道', loop='', field='',
                           unit=unit, min=lo, max=hi, step=step, type='float',
                           desc=desc)
+    # ★ 2026-11-29 液体火箭 VTVL 机型参数（固件 ID 169-188）
+    for name, unit, lo, hi, step, desc in LIQUID_ROCKET_PARAMS:
+        meta[name] = dict(name=name, group='液体火箭', loop='', field='',
+                          unit=unit, min=lo, max=hi, step=step, type='float',
+                          desc=desc)
     return meta
 
 
@@ -299,6 +351,7 @@ def group_order():
             order.append(g)
     order.append('共轴')  # ★2026-10-30 共轴双桨机型参数
     order.append('单涵道')  # ★2026-11-05 单涵道 + X 型四燃气舵机型参数
+    order.append('液体火箭')  # ★2026-11-29 液体火箭 VTVL 机型参数
     order.append('其他')
     return order
 
@@ -320,9 +373,9 @@ def is_float_name(name):
     return True
 
 
-# 固件注册表同序参数名列表（校验用：线上名逐项与固件一致，当前 169 项）
+# 固件注册表同序参数名列表（校验用：线上名逐项与固件一致，当前 189 项）
 def expected_names():
-    """按固件 ano_params.cpp 注册表顺序返回线上参数名（当前 169 项，跨实现校验）"""
+    """按固件 ano_params.cpp 注册表顺序返回线上参数名（当前 189 项，跨实现校验）"""
     names = []
     for loop, _, _ in PID_GROUPS:
         for field, _ in FIELD_META.items():
@@ -364,5 +417,9 @@ def expected_names():
     # ★ 2026-11-05 单涵道 + X 型四燃气舵（固件尾部追加，ID 148-167；单一事实源
     #   见 include/FlightCtrlParams.h::BFS_SINGLE_EDF_PARAM_LIST）
     for name, _unit, _lo, _hi, _step, _desc in SINGLE_EDF_PARAMS:
+        names.append(name)
+    # ★ 2026-11-29 液体火箭 VTVL（固件尾部追加，ID 169-188；单一事实源
+    #   见 include/FlightCtrlParams.h::BFS_LIQUID_ROCKET_PARAM_LIST）
+    for name, _unit, _lo, _hi, _step, _desc in LIQUID_ROCKET_PARAMS:
         names.append(name)
     return names
