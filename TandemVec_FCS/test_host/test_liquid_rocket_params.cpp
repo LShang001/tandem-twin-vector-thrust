@@ -83,7 +83,56 @@ int main()
     // ---- P1 注册表 ----
     check(kLrNameCount == BFS_LIQUID_ROCKET_PARAM_COUNT,
           "P1 宏展开项数等于 BFS_LIQUID_ROCKET_PARAM_COUNT");
-    check(kLrNameCount == 20u, "P1 液体火箭参数共 20 项");
+    check(kLrNameCount == 20u, "P1 液体火箭硬件参数共 20 项");
+
+    // P1b 自适应参数表（成员在 liquid_adaptive，独立宏；2026-11-29）
+    {
+        const char *const adapt_names[] = {
+#define LR_ADAPT_NAME(name, member) #name,
+            BFS_LIQUID_ADAPT_PARAM_LIST(LR_ADAPT_NAME)
+#undef LR_ADAPT_NAME
+        };
+        constexpr uint32_t kAdaptCount = sizeof(adapt_names) / sizeof(adapt_names[0]);
+        check(kAdaptCount == BFS_LIQUID_ADAPT_PARAM_COUNT,
+              "P1b 自适应表项数等于 BFS_LIQUID_ADAPT_PARAM_COUNT");
+        check(kAdaptCount == 4u, "P1b 液体火箭自适应参数共 4 项");
+        check(kLrNameCount + kAdaptCount == 24u,
+              "P1b 硬件+自适应合计 24 项（ID 169-192）");
+        // 名称前缀与长度、MAVLink 15B 唯一性（跨两张表一起查）
+        bool len_ok = true;
+        bool prefix_ok = true;
+        for (uint32_t i = 0; i < kAdaptCount; ++i)
+        {
+            len_ok = len_ok && std::strlen(adapt_names[i]) <= 20u;
+            prefix_ok = prefix_ok && (std::strncmp(adapt_names[i], "lr.", 3) == 0);
+        }
+        check(len_ok, "P1b 自适应参数名 ≤20B");
+        check(prefix_ok, "P1b 自适应参数名以 lr. 前缀");
+        bool unique = true;
+        for (uint32_t i = 0; i < kAdaptCount && unique; ++i)
+        {
+            char a[16] = {};
+            std::strncpy(a, adapt_names[i], 15);
+            for (uint32_t j = 0; j < kLrNameCount; ++j)
+            {
+                char b[16] = {};
+                std::strncpy(b, kLrNames[j], 15);
+                if (std::strcmp(a, b) == 0) { unique = false; break; }
+            }
+            for (uint32_t j = i + 1; j < kAdaptCount && unique; ++j)
+            {
+                char b[16] = {};
+                std::strncpy(b, adapt_names[j], 15);
+                if (std::strcmp(a, b) == 0) { unique = false; break; }
+            }
+        }
+        check(unique, "P1b 自适应参数与硬件参数 MAVLink 15B 短名不冲突");
+        // 默认值锁定（估计器默认开，蒙特卡洛证明它是下降能力的必要条件）
+        check(same(kFlightCtrlParamsDefaults.liquid_adaptive.est_enable, 1.0f),
+              "P1b 质量估计器默认开启");
+        check(same(kFlightCtrlParamsDefaults.liquid_adaptive.est_max_correction, 0.02f),
+              "P1b 每拍修正比例默认 2%");
+    }
     {
         bool len_ok = true;
         bool prefix_ok = true;

@@ -139,6 +139,8 @@ run_one "$NROOT/test_host/test_liquid_rocket_params.cpp" lrparams ""
 # 参数失配 ±20%/质量认知偏差/3 m 触地速度/姿态权限随油门）。CSV 走 stderr，
 # 断言走 stdout：`./bin/lrperf 2> perf.csv` 可单独出评估表再喂 plot_lr_perf.py：
 run_one "$NROOT/test_host/lr_vtv_perf_sweep.cpp" lrperf ""
+# 液体火箭自适应与鲁棒性（在线质量估计/权限评估/抗饱和：37 项断言 + 200 组蒙特卡洛）：
+run_one "$NROOT/test_host/test_liquid_rocket_adaptive.cpp" lradapt ""
 # 共轴双桨 VTVL rigorous 动力学模型（kT·ω² 推力、反扭含 Jp·ω̇、双转子陀螺、
 # 摆座几何、6DOF 半隐式积分、自由落体能量守恒、地面接触/摩擦；纯平台无关）：
 run_one "$NROOT/test_host/test_coaxial_dynamics_model.cpp" cdyn "-I$NROOT/test_host/fw_sil"
