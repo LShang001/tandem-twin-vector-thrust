@@ -145,6 +145,8 @@ run_one "$NROOT/test_host/test_liquid_rocket_adaptive.cpp" lradapt ""
 run_one "$NROOT/test_host/test_liquid_rocket_coupled.cpp" lrcoup ""
 # 液体火箭大范围模型误差（推力 0.05~20 倍、非线性曲线、时变衰减、死区、复合误差；10 项）：
 run_one "$NROOT/test_host/test_liquid_rocket_wideerr.cpp" lrwide ""
+# 液体火箭六自由度闭环（四元数姿态+三轴平移、大倾角/横向机动/偏航、传感器与执行器故障注入、6DOF 蒙特卡洛；24 项）：
+run_one "$NROOT/test_host/test_liquid_rocket_6dof.cpp" lr6dof ""
 # 共轴双桨 VTVL rigorous 动力学模型（kT·ω² 推力、反扭含 Jp·ω̇、双转子陀螺、
 # 摆座几何、6DOF 半隐式积分、自由落体能量守恒、地面接触/摩擦；纯平台无关）：
 run_one "$NROOT/test_host/test_coaxial_dynamics_model.cpp" cdyn "-I$NROOT/test_host/fw_sil"
