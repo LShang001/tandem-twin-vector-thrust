@@ -3744,11 +3744,13 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG] == HEALTH =="));
         serial.print(F("[DBG] veh="));
 // 机型标签必须与构建 env 一致，便于上板后一眼确认烧的是哪一型。
-// 三种宏互斥（platformio.ini 里各自独立 env），单涵道优先判定。
+// 四种机型宏互斥（platformio.ini 里各自独立 env），单涵道优先判定。
 #if defined(BFS_SINGLE_EDF_4VANE)
         serial.print(F("SingleEdf4Vane"));
 #elif defined(BFS_COAXIAL_VTVL)
         serial.print(F("CoaxialVTVL"));
+#elif defined(BFS_LIQUID_ROCKET)
+        serial.print(F("LiquidRocket"));
 #else
         serial.print(F("TandemVec"));
 #endif

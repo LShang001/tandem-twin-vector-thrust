@@ -112,6 +112,9 @@ static constexpr float s_guid_accel_trim_leak = BFS_GUIDED_ACCEL_TRIM_LEAK;
 #include "CoaxialVtvControl.h"    // 共轴双桨 DirectTvcRate（机型选择分支）
 #include "CoaxialAllocator.h"     // 共轴 α+油门 → TVC/差速 机型分配器
 #endif
+#ifdef BFS_LIQUID_ROCKET
+#include "LiquidRocketVtvControl.h" // 液体火箭：摆座几何/联锁/实飞构型分配器
+#endif
 #ifdef BFS_RATE_LEAD
 #include "RateLeadPredictor.h"    // 速率预测/超前补偿（opt-in，默认关闭）
 #endif
@@ -2640,6 +2643,133 @@ static void mix_and_output_single_edf(const ControlInputs_t &inputs,
 }
 #endif // BFS_SINGLE_EDF_4VANE
 
+#ifdef BFS_LIQUID_ROCKET
+// ════════════════════════════════════════════════════════════════════════
+// 液体火箭 VTVL 机型后端（2026-11-29 融合源工程 VTVL_LiquidRocket_FC）
+// ------------------------------------------------------------------------
+// 共用层：输入、模式判定、定高/定点、目标姿态、姿态/速率环（输出 α）。
+// 机型层只做四件事：
+//   层2a 油门：期望天向比力 → 总推力 → 阀门百分比（T_MIN–T_MAX 节流）
+//   层2b 联锁：未解锁/未点火 → 推力 0；大倾角 → 压最低节气，摆座仍受控
+//   层2c 分配：α → τ=I·α → 摆座 roll/pitch + 偏航差动舵（实飞构型）
+//   层3  输出：PA0/PA1 摆座、PA2/PA3 偏航舵、PC8 主阀；PE6 点火由
+//              process_control_inputs 统一门控（解锁 && 点火使能）
+// ★ 与源工程一致性：45° 万向节几何、大倾角 45° 限油门、T_MIN 80 N 三项逐项
+//   对齐；差异是源工程用"修正角"驱动而本平台用"角加速度"，经 τ=I·α 等价换算。
+// ★ 兼容性：本函数只在 BFS_LIQUID_ROCKET 编译期分支存在，其他机型零改动。
+// ════════════════════════════════════════════════════════════════════════
+static void mix_and_output_liquid_rocket(const ControlInputs_t &inputs,
+                                         ControlOutputs_t &outputs)
+{
+  const bfs::LiquidRocketHwParams &P = kFlightCtrlParams.liquid_rocket;
+
+  // ---- 层2a：期望天向比力 → 总推力 → 阀门百分比 ----
+  // 与纵列/单涵道同口径：控制层给的是含 1g 的天向比力，这里才乘质量、除倾角。
+  float final_throttle_pct = outputs.throttle_percent;
+  if (!outputs.throttle_direct)
+  {
+    bfs::ThrustAllocationInput thrust_in;
+    thrust_in.specific_force_up_mps2 = outputs.specific_force_up_mps2;
+    thrust_in.thrust_axis_up_cos = outputs.thrust_cos_tilt;
+    thrust_in.mass_kg = P.mass_kg;
+    thrust_in.max_total_thrust_n = P.max_thrust_n;
+    const bfs::ThrustAllocationOutput thrust_out =
+        bfs::allocateLinearThrustThrottle(thrust_in);
+    final_throttle_pct = thrust_out.valid ? thrust_out.throttle_pct : 0.0f;
+  }
+
+  // ---- 层2b：联锁 ----
+  // 用"推力轴偏离天向的夹角" acos|R33|，不用欧拉角：竖直构型正常飞行时
+  // 欧拉 pitch≈90°，用 |Pitch|>45° 会恒触发（源机型同款缺陷的修正口径）。
+  const float r33 = 1.0f - 2.0f * (AHRS_Packet.Qx * AHRS_Packet.Qx +
+                                   AHRS_Packet.Qy * AHRS_Packet.Qy);
+  const float tilt_from_up_deg =
+      acosf(constrain(fabsf(r33), 0.0f, 1.0f)) * RAD_TO_DEG;
+  const bfs::LiquidRocketThrustLimits limits = bfs::liquidRocketThrustLimits(
+      final_throttle_pct, inputs.is_unlocked, inputs.is_ignition_enabled,
+      tilt_from_up_deg, P);
+  if (!limits.enabled)
+  {
+    final_throttle_pct = 0.0f;
+  }
+  else
+  {
+    final_throttle_pct =
+        constrain(final_throttle_pct, limits.min_pct, limits.max_pct);
+  }
+
+  // ---- 层2c：三轴分配（α → 摆座两轴 + 偏航差动舵）----
+  bfs::LiquidRocketVtvAllocParams alloc_p;
+  alloc_p.yaw_moment_nm = P.rcs_moment_nm; // 偏航舵满行程力矩（MODEL-DEFAULT）
+  alloc_p.yaw_trim_pct = 0.0f;
+
+  bfs::LiquidRocketVtvAllocInput alloc_in;
+  alloc_in.alpha_body_radps2[0] = outputs.alpha_roll_radps2;
+  alloc_in.alpha_body_radps2[1] = outputs.alpha_pitch_radps2;
+  alloc_in.alpha_body_radps2[2] = outputs.alpha_yaw_radps2;
+  // 角速率反馈统一走 NaN 净化入口（与纵列/共轴同一口径），再减 EKF 零偏。
+  const Vector3 gyro_safe = getSanitizedBodyGyro();
+  float gyro_body[3] = {static_cast<float>(gyro_safe.x),
+                        static_cast<float>(gyro_safe.y),
+                        static_cast<float>(gyro_safe.z)};
+  if (nav_system_initialized)
+  {
+    const Eigen::Vector3f gb = nav_ekf.gyro_bias_radps();
+    gyro_body[0] -= gb(0);
+    gyro_body[1] -= gb(1);
+    gyro_body[2] -= gb(2);
+  }
+  alloc_in.gyro_body_radps[0] = gyro_body[0];
+  alloc_in.gyro_body_radps[1] = gyro_body[1];
+  alloc_in.gyro_body_radps[2] = gyro_body[2];
+  alloc_in.throttle_pct = final_throttle_pct;
+  alloc_in.thrust_estimate_n = 0.01f * final_throttle_pct * P.max_thrust_n;
+  alloc_in.compensate_rate_coupling = kFlightCtrlParams.inertia_comp_mask != 0u;
+
+  const bfs::LiquidRocketVtvAllocOutput alloc =
+      bfs::allocateLiquidRocketVtv(alloc_in, P, alloc_p);
+
+  // ---- 层3：输出映射（默认全部回中/零，valid=false 时保持安全态）----
+  float servo1_pct = P.nozzle_center_pct;
+  float servo2_pct = P.nozzle_center_pct;
+  float yaw1_pct = 0.0f;
+  float yaw2_pct = 0.0f;
+  float valve_pct = 0.0f;
+  if (alloc.valid)
+  {
+    servo1_pct = bfs::liquidRocketNozzlePct(alloc.servo1_deg, 0, P);
+    servo2_pct = bfs::liquidRocketNozzlePct(alloc.servo2_deg, 1, P);
+    yaw1_pct = bfs::liquidRocketRcsPct(alloc.yaw_servo1_pct);
+    yaw2_pct = bfs::liquidRocketRcsPct(alloc.yaw_servo2_pct);
+    valve_pct = bfs::liquidRocketValvePct(alloc.valve_pct, P);
+  }
+
+  // 未解锁：摆座允许跟随摇杆做地面标定（与纵列"锁定即可摆"一致），
+  // 但推力必须为 0（联锁已在层2b置零）。
+  SetServoPos(servo1_pct, TVC_ROLL_SERVO_PIN);
+  SetServoPos(servo2_pct, TVC_PITCH_SERVO_PIN);
+  SetServoPos(yaw1_pct, MOTOR1_PIN);
+  SetServoPos(yaw2_pct, MOTOR2_PIN);
+  SetServoPos(valve_pct, FUEL_VALVE_PIN);
+
+  // ---- 遥测与全局回填（全模式统一捕获）----
+  g_tvc_upper_deg = alloc.valid ? alloc.servo1_deg : 0.0f;
+  g_tvc_lower_deg = alloc.valid ? alloc.servo2_deg : 0.0f;
+  gnc_tel.M_cmd[0] = alloc.torque_requested_nm[0];
+  gnc_tel.M_cmd[1] = alloc.torque_requested_nm[1];
+  gnc_tel.M_cmd[2] = alloc.torque_requested_nm[2];
+  gnc_tel.M_ff[0] = gnc_tel.M_ff[1] = gnc_tel.M_ff[2] = 0.0f;
+  // 复用共轴的两项分配诊断字段（单机型互斥编译，不会与共轴同时存在）
+  gnc_tel.coax_alloc_sat = static_cast<uint8_t>(alloc.sat_mask & 0xFFu);
+  gnc_tel.coax_torque_residual_nm = alloc.torque_residual_nm;
+  outputs.throttle_percent = final_throttle_pct;
+  throttlePercent = final_throttle_pct;
+  gnc_tel.throttle_cmd_pct = final_throttle_pct;
+  // 阀门开度同时写入燃料阀语义的遥测量（0x40 帧沿用）
+  gnc_tel.dw = 0.0f; // 无差速通道
+}
+#endif // BFS_LIQUID_ROCKET
+
 #ifdef BFS_COAXIAL_VTVL
 // ── 共轴双桨 VTVL 机型后端（编译期选择）──────────────────────────────
 // 与 TandemVec 共用输入/模式/定高/目标姿态层，但从姿态误差开始走
@@ -3254,6 +3384,15 @@ void runGNCExecutive()
   execute_yaw_controller(controller_inputs, q_target_attitude,
                          controller_outputs);
   mix_and_output_single_edf(controller_inputs, controller_outputs);
+#elif defined(BFS_LIQUID_ROCKET)
+  // 液体火箭 VTVL 机型：共用姿态外环/速率环（输出 α），分配与执行器输出由
+  // mix_and_output_liquid_rocket 完成（两摆座 + 两偏航差动舵 + 主阀）。
+  // 注：执行器故障诊断与在线辨识是纵列专用观测，本机型暂不接入（与单涵道一致）。
+  execute_attitude_controller(controller_inputs, q_target_attitude,
+                              controller_outputs);
+  execute_yaw_controller(controller_inputs, q_target_attitude,
+                         controller_outputs);
+  mix_and_output_liquid_rocket(controller_inputs, controller_outputs);
 #else
   // 步骤 6: 执行Roll/Pitch姿态控制器，计算TVC舵机修正量
   execute_attitude_controller(controller_inputs, q_target_attitude, controller_outputs);

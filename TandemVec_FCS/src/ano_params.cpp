@@ -156,9 +156,20 @@ static const AnoParamEntry kAnoParams[ANO_PARAMS_COUNT] = {
 #define SINGLE_EDF_PARAM_ENTRY(name, member) { #name, ANO_FLOAT, &kFlightCtrlParams.single_edf.member, nullptr, nullptr },
     BFS_SINGLE_EDF_PARAM_LIST(SINGLE_EDF_PARAM_ENTRY)
 #undef SINGLE_EDF_PARAM_ENTRY
+    // ---- 液体火箭 VTVL 机型参数（2026-11-29 新增，20 项 ID 169-188）----
+    // 顺序/名称单一事实源 = FlightCtrlParams.h 的 BFS_LIQUID_ROCKET_PARAM_LIST（GCS 侧同序镜像）。
+    // ★ 与共轴/单涵道同策略：任何 env 下都注册，非液体火箭构建写这些值不影响控制。
+    // ★ 写入后下一个 200Hz 控制拍即生效（混控器每拍读 kFlightCtrlParams.liquid_rocket）。
+    // ★ anno_param 层只拒绝非有限值；范围校验由 GCS 按 params.py 的 min/max 拦截
+    //   （lever_m/惯量/摆角直接改变控制权限，标定写入前必须核对依据）。
+#define LIQUID_ROCKET_PARAM_ENTRY(name, member) { #name, ANO_FLOAT, &kFlightCtrlParams.liquid_rocket.member, nullptr, nullptr },
+    BFS_LIQUID_ROCKET_PARAM_LIST(LIQUID_ROCKET_PARAM_ENTRY)
+#undef LIQUID_ROCKET_PARAM_ENTRY
 };
-static_assert(ANO_PARAMS_COUNT == 133 + BFS_COAX_PARAM_COUNT + BFS_SINGLE_EDF_PARAM_COUNT,
-              "ano_params: 单涵道参数追加后 ANO_PARAMS_COUNT 未同步（应为 133 + 15 + 21 = 169）");
+static_assert(ANO_PARAMS_COUNT == 133 + BFS_COAX_PARAM_COUNT +
+                                       BFS_SINGLE_EDF_PARAM_COUNT +
+                                       BFS_LIQUID_ROCKET_PARAM_COUNT,
+              "ano_params: 液体火箭参数追加后 ANO_PARAMS_COUNT 未同步（应为 133 + 15 + 21 + 20 = 189）");
 static_assert(sizeof(kAnoParams) / sizeof(kAnoParams[0]) == ANO_PARAMS_COUNT,
               "ano_params: 注册表数量与 ANO_PARAMS_COUNT 不一致");
 

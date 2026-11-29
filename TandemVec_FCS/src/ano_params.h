@@ -37,10 +37,10 @@
 
 #include "AnoComProtocol.h"
 
-// 参数总数 169 = 通用控制表 133 项 + 共轴双桨 15 项（含 task-10 分配器 6 项）
-// + ★2026-11-05 单涵道四燃气舵 21 项。
+// 参数总数 189 = 通用控制表 133 项 + 共轴双桨 15 项（含 task-10 分配器 6 项）
+// + ★2026-11-05 单涵道四燃气舵 21 项 + ★2026-11-29 液体火箭 VTVL 20 项。
 // ★ 唯一真值：改动注册表必须同时改这里与 GCS/server/params.py::expected_names()
-#define ANO_PARAMS_COUNT 169
+#define ANO_PARAMS_COUNT 189
 
 /**
  * @brief 处理 AnoCom 参数帧（0xE0 参数命令 / 0xE1 参数写入）

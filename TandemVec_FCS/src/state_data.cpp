@@ -862,7 +862,36 @@ void applyFlightCtrlParams()
         kFlightCtrlParams.rate_yaw.out_min = -yaw_full_deg_s2;
     }
 #endif
-    // 单个 PID 环同步（enabled=false 会清积分，与构造函数语义一致）
+#ifdef BFS_LIQUID_ROCKET
+    {
+        // ★ 液体火箭 VTVL（2026-11-29）：速率环 PID 输出是角加速度 [deg/s²]，
+        //   限幅必须等于"摆座/偏航舵全行程对应的角加速度"，否则积分会在
+        //   分配器钳位之外继续累积（分配器虽会钳位，但会造成回中滞后）。
+        //   摆座：α[deg/s²] = (L·T_hover/I)·δ[deg]（(π/180)·(180/π)=1 抵消）；
+        //   偏航：α_yaw = (M_yaw/Izz)·180/π。
+        //   默认值：L=0.5、T=16.5×g≈161.8 N、I=0.6 → 10° 摆角约 1348 deg/s²；
+        //           偏航 2.0/0.25×57.3 ≈ 458 deg/s²。
+        //   参数标定后限幅自动跟随，不需要重调增益。
+        const bfs::LiquidRocketHwParams &P = kFlightCtrlParams.liquid_rocket;
+        const float tilt_limit_deg = (P.ctrl_gimbal_deg < P.max_gimbal_deg)
+                                         ? P.ctrl_gimbal_deg
+                                         : P.max_gimbal_deg;
+        const float t_hover = P.mass_kg * ekf_gravity_mps2;
+        const float rad2deg = 57.2957795f;
+        const float roll_full_deg_s2 =
+            (P.lever_m * t_hover / P.inertia_kgm2[0]) * tilt_limit_deg;
+        const float pitch_full_deg_s2 =
+            (P.lever_m * t_hover / P.inertia_kgm2[1]) * tilt_limit_deg;
+        const float yaw_full_deg_s2 =
+            (P.rcs_moment_nm / P.inertia_kgm2[2]) * rad2deg;
+        kFlightCtrlParams.rate_roll.out_max = roll_full_deg_s2;
+        kFlightCtrlParams.rate_roll.out_min = -roll_full_deg_s2;
+        kFlightCtrlParams.rate_pitch.out_max = pitch_full_deg_s2;
+        kFlightCtrlParams.rate_pitch.out_min = -pitch_full_deg_s2;
+        kFlightCtrlParams.rate_yaw.out_max = yaw_full_deg_s2;
+        kFlightCtrlParams.rate_yaw.out_min = -yaw_full_deg_s2;
+    }
+#endif
     auto applyPid = [](PositionPID &pid, const PidTuneParams &p)
     {
         pid.setParams(p.kp, p.ki, p.kd);

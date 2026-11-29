@@ -45,6 +45,7 @@ enum class ControlArchitecture : uint8_t
     MomentAllocation,  // 力矩指令 → BTRUE/N 输入分配（纵列双发）
     DirectTvcRate,     // 角速率环直接输出 TVC 摆角/差速 PWM（共轴 VTVL）
     FourVaneMatrix,    // 三轴力矩 → 固定 3×4 矩阵分配（单涵道四燃气舵）
+    VtvRocketAllocation, // α → I·α → 两摆座 + 两偏航差动舵 + 主阀（液体火箭 2026-11-29）
 };
 
 enum class YawMixStrategy : uint8_t
@@ -53,6 +54,7 @@ enum class YawMixStrategy : uint8_t
     DifferentialOmega, // Δω → w0√(1±Δω)
     DifferentialPwmUs, // 偏航 PID → 电机 PWM 微秒差
     VaneMatrix,        // 偏航力矩 → 四舵偏航分量（单涵道）
+    DifferentialVane,  // 偏航力矩 → 两路差动舵单侧出力（液体火箭）
 };
 
 enum class TvcKinematics : uint8_t
@@ -280,14 +282,17 @@ static constexpr VehicleProfile kQuadVtvProfile = {
     TvcKinematics::None,
 };
 
-// ---- 液体火箭输出示例：阀门/点火/双摆座/RCS；当前固件未接 ----
+// ---- 液体火箭 VTVL 实飞构型（2026-11-29 接入）----
+// 执行器拓扑来自源工程 VTVL_LiquidRocket_FC：两路 TVC 摆座（正交 45° 推杆，
+// 合力矩同时产生 roll 与 pitch）+ 两路偏航差动舵（单侧出力）+ 主阀/发动机油门。
+// 点火使能走独立 GPIO（PE6），不在 PWM 输出表内；槽位按本固件引脚：
+//   PA0/PA1 = 摆座 1/2、PA2/PA3 = 偏航舵 1/2、PC8 = 主阀。
 static constexpr OutputChannelSpec kLiquidRocketOutputs[] = {
-    {OutputKind::ValvePwmPct, 0U, 0.0f, 100.0f, 0.0f, 100.0f},
-    {OutputKind::IgnitionBool, 1U, 0.0f, 1.0f, 0.0f, 1.0f},
-    {OutputKind::ServoPwmPct, 2U, 0.0f, 100.0f, 50.0f, 50.0f},
-    {OutputKind::ServoPwmPct, 3U, 0.0f, 100.0f, 50.0f, 50.0f},
-    {OutputKind::RcsPwmPct, 4U, 0.0f, 100.0f, 0.0f, 100.0f},
-    {OutputKind::RcsPwmPct, 5U, 0.0f, 100.0f, 0.0f, 100.0f},
+    {OutputKind::ServoPwmPct, 0U, 33.33f, 66.66f, 50.0f, 16.67f}, // 摆座 1
+    {OutputKind::ServoPwmPct, 1U, 33.33f, 66.66f, 50.0f, 16.67f}, // 摆座 2
+    {OutputKind::RcsPwmPct, 2U, 0.0f, 100.0f, 0.0f, 100.0f},      // 偏航舵 1
+    {OutputKind::RcsPwmPct, 3U, 0.0f, 100.0f, 0.0f, 100.0f},      // 偏航舵 2
+    {OutputKind::ValvePwmPct, 4U, 0.0f, 100.0f, 0.0f, 100.0f},    // 主阀/发动机油门
 };
 
 static constexpr VehicleProfile kLiquidRocketProfile = {
@@ -301,9 +306,9 @@ static constexpr VehicleProfile kLiquidRocketProfile = {
     kLiquidRocketOutputs,
     static_cast<uint8_t>(sizeof(kLiquidRocketOutputs) /
                          sizeof(kLiquidRocketOutputs[0])),
-    ControlArchitecture::Unspecified,
-    YawMixStrategy::None,
-    TvcKinematics::LinearServo,
+    ControlArchitecture::VtvRocketAllocation,
+    YawMixStrategy::DifferentialVane,
+    TvcKinematics::NozzleGeometric,
 };
 
 } // namespace bfs

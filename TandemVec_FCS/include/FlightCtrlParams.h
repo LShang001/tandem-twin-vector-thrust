@@ -32,7 +32,8 @@
  */
 #pragma once
 #include <cstdint>  // uint8_t（inertia_comp_mask，2026-08-10）
-#include "CoaxialVtvControl.h"  // 共轴 DirectTvcRate 控制律参数（纯平台无关，2026-10-30）
+#include "CoaxialVtvControl.h"       // 共轴 DirectTvcRate 控制律参数（纯平台无关，2026-10-30）
+#include "LiquidRocketVtvControl.h"  // 液体火箭 VTVL 摆座几何/联锁/输出标定（2026-11-29）
 
 // ============================================================
 //  限幅常量（结构体初值的别名，供 state_data.cpp 保留符号兼容）
@@ -239,6 +240,40 @@ static_assert(kSingleEdf4VaneHwParamsDefaults.attitude_limit_deg == 120.0f,
 
 #define BFS_SINGLE_EDF_PARAM_COUNT 21
 
+/**
+ * @brief 液体火箭 VTVL 参数注册表（单一事实源：ano_params.cpp 与 GCS 镜像共用）
+ * @note  X(线上名, LiquidRocketHwParams 成员路径)；名称 ≤20B，ID = 表尾追加顺序
+ *        （紧接单涵道之后，共 20 项）。与共轴/单涵道同策略：任何 env 下都注册，
+ *        非本机型构建写这些值不影响控制（混控器不读），只占参数表空间。
+ *        ★ 写入后下一个 200Hz 控制拍即生效（混控器每拍读 kFlightCtrlParams.liquid_rocket）。
+ *        ★ 安全关键：lever_m / inertia_* / ctrl_gimbal_deg / att_limit_deg / nozzle_*
+ *          直接改变控制权限与输出行程，GCS 侧已给保守范围；改动须按
+ *          CTL-009 §7 标定流程逐项记录依据。
+ */
+#define BFS_LIQUID_ROCKET_PARAM_LIST(X) \
+    X(lr.mass_kg, mass_kg) \
+    X(lr.dry_mass_kg, dry_mass_kg) \
+    X(lr.max_thrust_n, max_thrust_n) \
+    X(lr.min_thrust_n, min_thrust_n) \
+    X(lr.isp_s, isp_s) \
+    X(lr.lever_m, lever_m) \
+    X(lr.max_gimbal_deg, max_gimbal_deg) \
+    X(lr.ctrl_gimbal_deg, ctrl_gimbal_deg) \
+    X(lr.yaw_moment, rcs_moment_nm) \
+    X(lr.inertia_roll, inertia_kgm2[0]) \
+    X(lr.inertia_pitch, inertia_kgm2[1]) \
+    X(lr.inertia_yaw, inertia_kgm2[2]) \
+    X(lr.att_limit_deg, attitude_limit_deg) \
+    X(lr.nozzle_center, nozzle_center_pct) \
+    X(lr.nozzle_span, nozzle_span_pct) \
+    X(lr.nozzle_min, nozzle_min_pct) \
+    X(lr.nozzle_max, nozzle_max_pct) \
+    X(lr.trim1, nozzle_trim_pct[0]) \
+    X(lr.trim2, nozzle_trim_pct[1]) \
+    X(lr.valve_max, valve_max_pct)
+
+#define BFS_LIQUID_ROCKET_PARAM_COUNT 20
+
 // 安全关键默认值锁定（逐位；任何改动都必须走红线评审）
 static_assert(CoaxialCtrlParams{}.mass_kg == 0.84f, "共轴质量默认值必须保持 0.84kg");
 static_assert(CoaxialCtrlParams{}.max_total_thrust_n == 14.0f, "共轴最大推力默认值必须保持 14N");
@@ -306,6 +341,11 @@ struct FlightCtrlParams
     // ★ 可经 AnoCom 0xE1 在线读写（21 项，见 BFS_SINGLE_EDF_PARAM_LIST）；
     //   混控器每拍从 kFlightCtrlParams.single_edf 读取，写入即生效。
     SingleEdf4VaneHwParams single_edf; // 质量/推力/舵角/舵效/惯量/PWM/联锁阈值
+    // ---- 液体火箭 VTVL 机型参数（2026-11-29；仅 BFS_LIQUID_ROCKET 分支消费）----
+    // ★ 数值来源＝源工程 VTVL_LiquidRocket_FC 实飞构型（16.5 kg / 200 N / Isp 200 s）
+    //   与 LiquidRocketModel 默认值；力臂/惯量/摆角标定为 MODEL-DEFAULT。
+    //   本轮不注册 AnoCom 在线参数表：混控器每拍直接读本结构，改默认值走红线评审。
+    bfs::LiquidRocketHwParams liquid_rocket; // 摆座几何/推力联锁/舵机与阀门标定
 };
 
 // ============================================================
@@ -347,6 +387,10 @@ struct FlightCtrlParams
 //   SingleEdf4Vane 而控制走共轴）——这类错误编译期就该拦住，不留到上板。
 #if defined(BFS_COAXIAL_VTVL) && defined(BFS_SINGLE_EDF_4VANE)
 #error "BFS_COAXIAL_VTVL 与 BFS_SINGLE_EDF_4VANE 互斥，不能同时定义（见 platformio.ini 各 env）"
+#endif
+#if defined(BFS_LIQUID_ROCKET) && \
+    (defined(BFS_COAXIAL_VTVL) || defined(BFS_SINGLE_EDF_4VANE))
+#error "BFS_LIQUID_ROCKET 与共轴/单涵道互斥，不能同时定义（见 platformio.ini 各 env）"
 #endif
 #ifdef BFS_COAXIAL_VTVL
 // ============================================================
@@ -501,7 +545,28 @@ static constexpr FlightCtrlParams kFlightCtrlParamsDefaults = {
     /* coax                  */ CoaxialCtrlParams{},
     // ---- 单涵道 + X 型四燃气舵（2026-11-05）：默认值见 SingleEdf4VaneHwParams ----
     /* single_edf            */ SingleEdf4VaneHwParams{},
+    // ---- 液体火箭 VTVL（2026-11-29）：默认值见 LiquidRocketHwParams ----
+    //   源工程实飞构型：起飞 16.5 kg / 干重 13.5 kg / Tmax 200 N / Tmin 80 N /
+    //   Isp 200 s / 摆角 ±15°（软件限 10°）/ 大倾角 45° 只限油门不断推力。
+    /* liquid_rocket         */ bfs::LiquidRocketHwParams{},
 };
+
+// 液体火箭安全关键默认值锁定（逐项；改动必须走红线评审）
+static_assert(bfs::LiquidRocketHwParams{}.mass_kg == 16.5f,
+              "液体火箭起飞质量默认值必须保持 16.5kg（源工程实飞构型）");
+static_assert(bfs::LiquidRocketHwParams{}.dry_mass_kg == 13.5f,
+              "液体火箭干重默认值必须保持 13.5kg（源工程实飞构型）");
+static_assert(bfs::LiquidRocketHwParams{}.max_thrust_n == 200.0f &&
+                  bfs::LiquidRocketHwParams{}.min_thrust_n == 80.0f,
+              "液体火箭推力上下限默认值必须保持 80–200N（节流比 2.5:1）");
+static_assert(bfs::LiquidRocketHwParams{}.attitude_limit_deg == 45.0f,
+              "液体火箭大倾角联锁阈值默认值必须保持 45deg（超限只限油门）");
+static_assert(bfs::LiquidRocketHwParams{}.ctrl_gimbal_deg <
+                  bfs::LiquidRocketHwParams{}.max_gimbal_deg,
+              "液体火箭软件摆角上限必须小于机械满偏（取更保守者做联合限幅）");
+static_assert(bfs::LiquidRocketHwParams{}.nozzle_frame ==
+                  bfs::LiquidRocketNozzleFrame::Gimbal45,
+              "液体火箭默认摆座几何必须为 45° 万向节（源工程实飞构型）");
 
 #ifdef TANDEMVEC_FIRMWARE
 // 固件：运行时可变唯一实例（state_data.cpp 定义，默认值 = kFlightCtrlParamsDefaults）
