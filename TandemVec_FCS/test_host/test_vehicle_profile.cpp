@@ -149,20 +149,29 @@ int main()
           "P4 满油门=100%");
   }
 
-  // P5 液体火箭：阀门/点火/双摆座/RCS 输出表可表达。
+  // P5 液体火箭 VTVL 实飞构型：两摆座 + 两偏航差动舵 + 主阀，共五路 PWM。
+  // ★ 2026-11-29：点火已改为独立 GPIO（PE6，由 process_control_inputs 门控），
+  //   不再占 PWM 输出表槽位；输出表按源工程 VTVL_LiquidRocket_FC 的实飞拓扑。
   {
-    float norm[6] = {0.0f, 1.0f, 0.0f, 0.0f, 0.5f, 0.5f};
+    float norm[5] = {0.0f, 0.0f, 0.25f, 0.0f, 0.8f};
     const bfs::OutputCommandSet out =
-        bfs::mapNormalizedOutputs(bfs::kLiquidRocketProfile, norm, 6U);
-    CHECK(out.count == 6U, "P5 六路输出");
-    CHECK(out.commands[0].kind == bfs::OutputKind::ValvePwmPct,
-          "P5 阀门通道");
-    CHECK(std::fabs(out.commands[1].value - 1.0f) < 1e-4,
-          "P5 点火=1");
-    CHECK(out.commands[2].kind == bfs::OutputKind::ServoPwmPct,
-          "P5 摆座通道");
-    CHECK(out.commands[4].kind == bfs::OutputKind::RcsPwmPct,
-          "P5 RCS 通道");
+        bfs::mapNormalizedOutputs(bfs::kLiquidRocketProfile, norm, 5U);
+    CHECK(out.count == 5U, "P5 五路输出（点火不在 PWM 表内）");
+    CHECK(out.commands[0].kind == bfs::OutputKind::ServoPwmPct,
+          "P5 摆座 1 为舵机通道");
+    CHECK(out.commands[1].kind == bfs::OutputKind::ServoPwmPct,
+          "P5 摆座 2 为舵机通道");
+    CHECK(out.commands[2].kind == bfs::OutputKind::RcsPwmPct &&
+              out.commands[3].kind == bfs::OutputKind::RcsPwmPct,
+          "P5 两路偏航差动舵");
+    CHECK(out.commands[4].kind == bfs::OutputKind::ValvePwmPct,
+          "P5 主阀通道");
+    CHECK(std::fabs(out.commands[0].value - 50.0f) < 1e-4,
+          "P5 摆座零输入=中位 50%");
+    CHECK(std::fabs(out.commands[2].value - 25.0f) < 1e-4,
+          "P5 偏航舵 0.25→25%");
+    CHECK(std::fabs(out.commands[4].value - 80.0f) < 1e-4,
+          "P5 主阀 0.8→80%");
   }
 
   // P6 共轴双桨 VTVL：旧 mix 的舵机方向/电机 PWM 差速/大倾角保护。

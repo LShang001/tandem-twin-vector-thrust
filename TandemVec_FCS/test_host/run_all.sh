@@ -126,6 +126,15 @@ run_one "$NROOT/test_host/test_power_allocation.cpp" pwa ""
 run_one "$NROOT/test_host/test_alpha_tracking.cpp" atrk ""
 # 液体火箭分配器试点（α+油门→摆座/RCS/主阀；名义往返、饱和、零推力、非有限）：
 run_one "$NROOT/test_host/test_liquid_rocket_allocator.cpp" lra ""
+# 液体火箭 VTVL 实飞构型机型层（LiquidRocketVtvControl.h，纯平台无关——
+# 45° 万向节几何、推力联锁、α→两摆座+两偏航差动舵、质量消耗；2026-11-29）：
+run_one "$NROOT/test_host/test_liquid_rocket_vtv.cpp" lrvtv ""
+# 液体火箭 VTVL 闭环 SIL（真实机型层 + 简化 6DOF plant，RK4——
+# 悬停保持/定速下降/升降剖面/未解锁/大倾角限油门/质量消耗/饱和；2026-11-29）：
+run_one "$NROOT/test_host/test_liquid_rocket_vtv_sil.cpp" lrvtvsil ""
+# 液体火箭参数注册表与调参链路（FlightCtrlParams.h 的 BFS_LIQUID_ROCKET_PARAM_LIST——
+# 20 项名称/顺序/默认值锁定、MAVLink 短名唯一、改参后分配器输出随动、派生限幅公式）：
+run_one "$NROOT/test_host/test_liquid_rocket_params.cpp" lrparams ""
 # 共轴双桨 VTVL rigorous 动力学模型（kT·ω² 推力、反扭含 Jp·ω̇、双转子陀螺、
 # 摆座几何、6DOF 半隐式积分、自由落体能量守恒、地面接触/摩擦；纯平台无关）：
 run_one "$NROOT/test_host/test_coaxial_dynamics_model.cpp" cdyn "-I$NROOT/test_host/fw_sil"
