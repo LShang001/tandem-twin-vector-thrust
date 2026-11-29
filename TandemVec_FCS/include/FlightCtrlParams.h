@@ -274,6 +274,19 @@ static_assert(kSingleEdf4VaneHwParamsDefaults.attitude_limit_deg == 120.0f,
 
 #define BFS_LIQUID_ROCKET_PARAM_COUNT 20
 
+/**
+ * @brief 液体火箭自适应参数注册表（访问 kFlightCtrlParams.liquid_adaptive）
+ * @note  与硬件参数分开成两张表：成员属于不同结构体，用同一个 X 宏会指错目标。
+ *        ID 紧接硬件参数之后（189-192），共 4 项。
+ */
+#define BFS_LIQUID_ADAPT_PARAM_LIST(X) \
+    X(lr.est_enable, est_enable) \
+    X(lr.est_max_corr, est_max_correction) \
+    X(lr.est_meas_noise, est_measurement_noise_kg2) \
+    X(lr.auth_warn, authority_warn_ratio)
+
+#define BFS_LIQUID_ADAPT_PARAM_COUNT 4
+
 // 安全关键默认值锁定（逐位；任何改动都必须走红线评审）
 static_assert(CoaxialCtrlParams{}.mass_kg == 0.84f, "共轴质量默认值必须保持 0.84kg");
 static_assert(CoaxialCtrlParams{}.max_total_thrust_n == 14.0f, "共轴最大推力默认值必须保持 14N");
@@ -290,6 +303,31 @@ static_assert(CoaxialCtrlParams{}.yaw_moment_nm_per_us == 2.0e-4f, "差速力矩
 static_assert(CoaxialCtrlParams{}.inertia_roll_kgm2 == 0.015f, "滚转惯量默认值必须与实飞反推值一致（当前 0.015kg·m²）");
 static_assert(CoaxialCtrlParams{}.inertia_pitch_kgm2 == 0.015f, "俯仰惯量默认值必须与实飞反推值一致（当前 0.015kg·m²）");
 static_assert(CoaxialCtrlParams{}.inertia_yaw_kgm2 == 0.02f, "偏航惯量默认值必须与实飞反推值一致（当前 0.02kg·m²）");
+
+/**
+ * @brief 液体火箭自适应调参（在线质量估计器 + 权限告警）
+ * @note  ★ 只被 BFS_LIQUID_ROCKET 分支消费；其他机型构建注册但不读，
+ *          与共轴/单涵道同策略（ID 表跨构型统一，GCS 不需要分支）。
+ *        ★ 默认值 = 200 组蒙特卡洛验证的取值（test_host/test_liquid_rocket_adaptive.cpp）：
+ *          平均触地速度误差从 0.476 m/s 降到 0.047 m/s，191/200 样本达标。
+ *          改这里之前先重跑该测试，看统计是否还成立。
+ */
+struct LiquidRocketAdaptTune
+{
+    /** 估计器使能：0=关（退回标称质量，A/B 对照用），1=开 */
+    float est_enable = 1.0f;
+    /** 每拍最大修正比例：防止单次观测把控制用质量拽跳变（0.02 = 2%） */
+    float est_max_correction = 0.02f;
+    /** 观测噪声方差 [kg²]：约 0.14 kg 标准差，按加速度计偏置+振动给 */
+    float est_measurement_noise_kg2 = 2.0e-2f;
+    /** 权限告警阈值：|α_指令|/α_可用 超过此值写遥测标志（不改变控制） */
+    float authority_warn_ratio = 0.85f;
+};
+
+static_assert(LiquidRocketAdaptTune{}.est_enable == 1.0f,
+              "质量估计器默认必须开启（2026-11-29 蒙特卡洛证明它是下降能力的必要条件）");
+static_assert(LiquidRocketAdaptTune{}.est_max_correction == 0.02f,
+              "每拍修正比例默认 2%，改动前重跑自适应回归");
 
 /**
  * @brief 全部控制环参数集合（固件唯一可调参数块）
@@ -346,6 +384,10 @@ struct FlightCtrlParams
     //   与 LiquidRocketModel 默认值；力臂/惯量/摆角标定为 MODEL-DEFAULT。
     //   本轮不注册 AnoCom 在线参数表：混控器每拍直接读本结构，改默认值走红线评审。
     bfs::LiquidRocketHwParams liquid_rocket; // 摆座几何/推力联锁/舵机与阀门标定
+    // ---- 液体火箭自适应参数（2026-11-29 加入；仅 BFS_LIQUID_ROCKET 分支消费）----
+    // ★ 在线质量估计器的调参。默认值来自 200 组蒙特卡洛验证的取值，
+    //   改动前先跑 test_host/test_liquid_rocket_adaptive.cpp 看统计是否还成立。
+    LiquidRocketAdaptTune liquid_adaptive;
 };
 
 // ============================================================

@@ -113,6 +113,7 @@ static constexpr float s_guid_accel_trim_leak = BFS_GUIDED_ACCEL_TRIM_LEAK;
 #include "CoaxialAllocator.h"     // 共轴 α+油门 → TVC/差速 机型分配器
 #endif
 #ifdef BFS_LIQUID_ROCKET
+#include "LiquidRocketAdaptive.h"
 #include "LiquidRocketVtvControl.h" // 液体火箭：摆座几何/联锁/实飞构型分配器
 #endif
 #ifdef BFS_RATE_LEAD
@@ -2663,6 +2664,25 @@ static void mix_and_output_liquid_rocket(const ControlInputs_t &inputs,
 {
   const bfs::LiquidRocketHwParams &P = kFlightCtrlParams.liquid_rocket;
 
+  // ---- 层1：在线质量估计（2026-11-29）----
+  // 背景：固件原本用标称 P.mass_kg 算推力指令，而实际质量随推进剂消耗下降。
+  // 200 组蒙特卡洛证明这不是精度问题而是能力问题——质量消耗 5% 后净力反号，
+  // 基线的定速下降会停住甚至上升（200/200 样本全部未达标）。
+  // 估计器用比力法（accel_z = −T/m）+ 一维卡尔曼，控制用估计值。
+  // ★ 估计器失效/未使能时 liquidRocketControlMass() 自动退回标称，不会失控。
+  static bfs::LiquidRocketMassEstimator s_lr_mass_est;
+  static bool s_lr_mass_est_ready = false;
+  if (!s_lr_mass_est_ready)
+  {
+    bfs::liquidRocketMassEstimateInit(s_lr_mass_est, P, bfs::LiquidRocketMassEstimatorParams{});
+    s_lr_mass_est_ready = true;
+  }
+  float control_mass_kg = P.mass_kg;
+  if (kFlightCtrlParams.liquid_adaptive.est_enable > 0.5f)
+  {
+    control_mass_kg = bfs::liquidRocketControlMass(s_lr_mass_est, P);
+  }
+
   // ---- 层2a：期望天向比力 → 总推力 → 阀门百分比 ----
   // 与纵列/单涵道同口径：控制层给的是含 1g 的天向比力，这里才乘质量、除倾角。
   float final_throttle_pct = outputs.throttle_percent;
@@ -2671,7 +2691,7 @@ static void mix_and_output_liquid_rocket(const ControlInputs_t &inputs,
     bfs::ThrustAllocationInput thrust_in;
     thrust_in.specific_force_up_mps2 = outputs.specific_force_up_mps2;
     thrust_in.thrust_axis_up_cos = outputs.thrust_cos_tilt;
-    thrust_in.mass_kg = P.mass_kg;
+    thrust_in.mass_kg = control_mass_kg; // ★ 用估计质量而非标称
     thrust_in.max_total_thrust_n = P.max_thrust_n;
     const bfs::ThrustAllocationOutput thrust_out =
         bfs::allocateLinearThrustThrottle(thrust_in);
@@ -2752,6 +2772,26 @@ static void mix_and_output_liquid_rocket(const ControlInputs_t &inputs,
   SetServoPos(yaw2_pct, MOTOR2_PIN);
   SetServoPos(valve_pct, FUEL_VALVE_PIN);
 
+  // ---- 层3之后：推进质量估计 + 姿态权限诊断（2026-11-29）----
+  // 估计器用"本拍实际下发的推力"和"本拍加速度计读数"更新，下一拍控制生效。
+  // accel_z 是机体系 z 轴（FRD，下为正），推力沿 −z_b，故比力投影取 −accel_z。
+  if (kFlightCtrlParams.liquid_adaptive.est_enable > 0.5f && limits.enabled)
+  {
+    bfs::LiquidRocketMassEstimatorParams ep;
+    const float corr = kFlightCtrlParams.liquid_adaptive.est_max_correction;
+    if (corr > 0.0f) ep.max_correction_ratio = corr;
+    const float r = kFlightCtrlParams.liquid_adaptive.est_measurement_noise_kg2;
+    if (r > 0.0f) ep.measurement_noise_kg2 = r;
+    // 用本拍下发的推力（不是控制层的比力指令）
+    const float thrust_cmd_n = 0.01f * final_throttle_pct * P.max_thrust_n;
+    bfs::liquidRocketMassEstimateStep(s_lr_mass_est, thrust_cmd_n, icm_accel_z,
+                                      ekf_accel_bias_z_mps2, P.dt_s, P, ep);
+  }
+  // 姿态权限评估：只写诊断，不改变控制（避免影响其他机型的行为边界）
+  const bfs::LiquidRocketAuthority authority = bfs::liquidRocketAuthorityRatio(
+      outputs.alpha_roll_radps2, 0.01f * final_throttle_pct * P.max_thrust_n, P,
+      kFlightCtrlParams.liquid_adaptive.authority_warn_ratio);
+
   // ---- 遥测与全局回填（全模式统一捕获）----
   g_tvc_upper_deg = alloc.valid ? alloc.servo1_deg : 0.0f;
   g_tvc_lower_deg = alloc.valid ? alloc.servo2_deg : 0.0f;
@@ -2761,6 +2801,12 @@ static void mix_and_output_liquid_rocket(const ControlInputs_t &inputs,
   gnc_tel.M_ff[0] = gnc_tel.M_ff[1] = gnc_tel.M_ff[2] = 0.0f;
   // 复用共轴的两项分配诊断字段（单机型互斥编译，不会与共轴同时存在）
   gnc_tel.coax_alloc_sat = static_cast<uint8_t>(alloc.sat_mask & 0xFFu);
+  // 权限不足时置高位（bit7），与分配器饱和位区分：前者是"要不到这么多角加速度"，
+  // 后者是"摆角撞了限幅"。两者同时出现说明推力不足已传导到执行器。
+  if (authority.limited)
+  {
+    gnc_tel.coax_alloc_sat |= 0x80u;
+  }
   gnc_tel.coax_torque_residual_nm = alloc.torque_residual_nm;
   outputs.throttle_percent = final_throttle_pct;
   throttlePercent = final_throttle_pct;

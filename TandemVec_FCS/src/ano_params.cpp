@@ -165,11 +165,17 @@ static const AnoParamEntry kAnoParams[ANO_PARAMS_COUNT] = {
 #define LIQUID_ROCKET_PARAM_ENTRY(name, member) { #name, ANO_FLOAT, &kFlightCtrlParams.liquid_rocket.member, nullptr, nullptr },
     BFS_LIQUID_ROCKET_PARAM_LIST(LIQUID_ROCKET_PARAM_ENTRY)
 #undef LIQUID_ROCKET_PARAM_ENTRY
+    // ---- 液体火箭自适应参数（2026-11-29 新增，4 项 ID 189-192）----
+    // 质量估计器调参 + 权限告警阈值；成员在 liquid_adaptive 结构体，故用独立宏。
+#define LIQUID_ADAPT_PARAM_ENTRY(name, member) { #name, ANO_FLOAT, &kFlightCtrlParams.liquid_adaptive.member, nullptr, nullptr },
+    BFS_LIQUID_ADAPT_PARAM_LIST(LIQUID_ADAPT_PARAM_ENTRY)
+#undef LIQUID_ADAPT_PARAM_ENTRY
 };
 static_assert(ANO_PARAMS_COUNT == 133 + BFS_COAX_PARAM_COUNT +
                                        BFS_SINGLE_EDF_PARAM_COUNT +
-                                       BFS_LIQUID_ROCKET_PARAM_COUNT,
-              "ano_params: 液体火箭参数追加后 ANO_PARAMS_COUNT 未同步（应为 133 + 15 + 21 + 20 = 189）");
+                                       BFS_LIQUID_ROCKET_PARAM_COUNT +
+                                       BFS_LIQUID_ADAPT_PARAM_COUNT,
+              "ano_params: 液体火箭参数追加后 ANO_PARAMS_COUNT 未同步（应为 133+15+21+20+4 = 193）");
 static_assert(sizeof(kAnoParams) / sizeof(kAnoParams[0]) == ANO_PARAMS_COUNT,
               "ano_params: 注册表数量与 ANO_PARAMS_COUNT 不一致");
 
