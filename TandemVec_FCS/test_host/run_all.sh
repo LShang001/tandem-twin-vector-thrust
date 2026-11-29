@@ -141,6 +141,10 @@ run_one "$NROOT/test_host/test_liquid_rocket_params.cpp" lrparams ""
 run_one "$NROOT/test_host/lr_vtv_perf_sweep.cpp" lrperf ""
 # 液体火箭自适应与鲁棒性（在线质量估计/权限评估/抗饱和：37 项断言 + 200 组蒙特卡洛）：
 run_one "$NROOT/test_host/test_liquid_rocket_adaptive.cpp" lradapt ""
+# 液体火箭三通道耦合（姿态+质量、杆臂效应、推力模型自补偿、阻力；17 项）：
+run_one "$NROOT/test_host/test_liquid_rocket_coupled.cpp" lrcoup ""
+# 液体火箭大范围模型误差（推力 0.05~20 倍、非线性曲线、时变衰减、死区、复合误差；10 项）：
+run_one "$NROOT/test_host/test_liquid_rocket_wideerr.cpp" lrwide ""
 # 共轴双桨 VTVL rigorous 动力学模型（kT·ω² 推力、反扭含 Jp·ω̇、双转子陀螺、
 # 摆座几何、6DOF 半隐式积分、自由落体能量守恒、地面接触/摩擦；纯平台无关）：
 run_one "$NROOT/test_host/test_coaxial_dynamics_model.cpp" cdyn "-I$NROOT/test_host/fw_sil"

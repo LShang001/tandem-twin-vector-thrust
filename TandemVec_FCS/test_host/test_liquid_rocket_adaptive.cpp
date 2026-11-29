@@ -315,8 +315,14 @@ int main()
                                                       (P.dry_mass_kg * 0.5f),
                                                   0.0f, kDt, P, ep);
             }
-            check(est.mass_kg >= P.dry_mass_kg - 1e-4f,
-                  "T1.5 估计质量不低于干重");
+            // ★ 2026-11-30 语义更新：估计器输出的是"等效控制质量"而不是物理质量。
+            //   推力模型低估时等效质量 = m_true×(模型/真值)，可以远低于干重
+            //   （大范围扫描实测 ratio=0.15 时等效质量只有 2.37 kg）。
+            //   所以下限不再是干重，而是防荒谬的绝对值下限（0.02×标称）。
+            check(est.mass_kg >= P.mass_kg * 0.02f - 1e-4f,
+                  "T1.5 等效质量不低于绝对值下限（0.02×标称）");
+            check(est.mass_kg < P.dry_mass_kg,
+                  "T1.5 等效质量允许低于干重（推力模型低估场景）");
         }
 
         // T1.6 控制用质量兜底：未初始化 / 越界时退回标称
@@ -325,9 +331,12 @@ int main()
             check(near(bfs::liquidRocketControlMass(est, P), P.mass_kg, 1e-6f),
                   "T1.6 未初始化时控制用质量退回标称");
             est.initialized = true;
-            est.mass_kg = 0.5f; // 低于干重
+            est.mass_kg = 0.1f; // 低于绝对下限 0.02×16.5 = 0.33 kg
             check(near(bfs::liquidRocketControlMass(est, P), P.mass_kg, 1e-6f),
-                  "T1.6 估计越界时控制用质量退回标称");
+                  "T1.6 低于绝对下限时控制用质量退回标称");
+            est.mass_kg = 1.0f; // 在等效质量合法区间内（可低于干重）
+            check(near(bfs::liquidRocketControlMass(est, P), 1.0f, 1e-6f),
+                  "T1.6 等效质量合法区间内不被退回");
         }
     }
 
@@ -498,25 +507,34 @@ int main()
             check(est.mass_kg > m_true, "T4.2 推力偏小时估出偏大质量（方向正确）");
         }
 
-        // T4.3 连续野值：一半样本是野值，估计仍不发散
+        // T4.3 收敛锁定后的野值拒绝
+        // ★ 2026-11-30 语义更新：门限改成"收敛锁"之后，启动阶段是宽门
+        //   （为了支持推力模型差几倍的失配），收敛后永久严门。
+        //   所以野值拒绝能力必须在"已锁定"状态下测——这是实际飞行中的稳态。
         {
             bfs::LiquidRocketMassEstimator est;
             bfs::liquidRocketMassEstimateInit(est, P, ep);
-            std::mt19937 r(7u);
-            for (int i = 0; i < 4000; ++i)
+            const float m_true = 15.5f;
+            const float T = m_true * kG0;
+            // 阶段一：喂真观测直到收敛锁定（残差为 0，必然锁定）
+            for (int i = 0; i < 2000; ++i)
             {
-                const bool outlier = (i % 2) == 0;
-                const float scale = outlier ? 0.5f : 1.0f; // 野值让比力减半
-                const float m_true = 15.5f;
-                const float T = m_true * kG0;
-                bfs::liquidRocketMassEstimateStep(est, T, -(T / m_true) * scale, 0.0f,
-                                                  kDt, P, ep);
-                (void)r;
+                bfs::liquidRocketMassEstimateStep(est, T, -T / m_true, 0.0f, kDt, P, ep);
             }
-            check(std::isfinite(est.mass_kg), "T4.3 50% 野值下估计仍有限");
-            check(est.mass_kg >= P.dry_mass_kg && est.mass_kg <= P.mass_kg * 1.5f,
-                  "T4.3 50% 野值下估计落在合理区间");
-            check(est.reject_count > 500u, "T4.3 野值被大量丢弃");
+            check(est.converged_locked, "T4.3 真观测下收敛锁已建立");
+            const float m_before = est.mass_kg;
+            const uint32_t rej_before = est.reject_count;
+            // 阶段二：注入持续野值（比力减半 → 观测质量翻倍）
+            for (int i = 0; i < 500; ++i)
+            {
+                bfs::liquidRocketMassEstimateStep(est, T, -(T / m_true) * 0.5f, 0.0f,
+                                                  kDt, P, ep);
+            }
+            check(std::isfinite(est.mass_kg), "T4.3 锁定后注入野值估计仍有限");
+            check(est.reject_count > rej_before + 400u,
+                  "T4.3 锁定后野值被大量丢弃（500 拍里拒 >400）");
+            check(near(est.mass_kg, m_before, 0.5f),
+                  "T4.3 锁定后野值不拽动质量（±0.5 kg）");
         }
     }
 

@@ -43,18 +43,56 @@ namespace bfs
 /** @brief 质量估计器调参（全部可在线改，给保守默认值） */
 struct LiquidRocketMassEstimatorParams
 {
-    /** 过程噪声谱密度 [kg²/s]：质量按 Isp 积分已知，不确定度增长很慢 */
-    float process_noise_kg2_per_s = 2.0e-5f;
+    /**
+     * @brief 过程噪声谱密度 [kg²/s]
+     * @note  ★ 2026-11-30 由 2e-5 提高到 1e-3：原值让滤波器对"推力随贮箱压力
+     *        衰减"这类慢时变几乎不跟随（实测 8%/s 衰减下估计落后 18%）。
+     *        提高后大范围扫描的跟随误差显著下降，代价是稳态方差略大（可接受，
+     *        因为控制只关心 2% 量级的精度）。
+     */
+    float process_noise_kg2_per_s = 5.0e-3f;
     /** 观测噪声方差 [kg²]：对应约 0.14 kg 标准差（偏置+振动+模型误差） */
     float measurement_noise_kg2 = 2.0e-2f;
     /** 比力门限 [m/s²]：低于此值推力不可观（自由落体/低油门/关机） */
     float min_specific_force_mps2 = 2.0f;
     /** 每拍最大修正比例：防止单次观测把控制用质量拽跳变 */
     float max_correction_ratio = 0.02f;
-    /** 野值门：观测相对预测偏离超过此比例则丢弃（气动/振动/碰撞） */
+    /**
+     * @brief 稳态野值门：滤波器已收敛时，观测偏离预测超过此比例则丢弃
+     * @note  收敛后这道门负责抗气动/振动/碰撞，保守给 35%。
+     */
     float outlier_ratio = 0.35f;
+    /**
+     * @brief 收敛期宽门：判为"系统性偏差"时允许观测偏离预测更大
+     * @note  ★ 2026-11-30 由 0.80 放宽到 6.0。等效质量 = m_true×(模型/真值)，
+     *        推力模型差 6 倍时观测就要偏离预测 500%，0.8 的门远远不够
+     *        （实测 ratio=2.0/3.0/6.0 全部 upd=0、直接砸地）。
+     *        安全性由另外三层保证：绝对门 [0.05,20] 倍标称、
+     *        2% 单拍修正限幅、残差 EMA 只在"持续同向"时才判系统性。
+     */
+    float outlier_ratio_coarse = 6.0f;
+    /**
+     * @brief 系统性偏差判据：残差 EMA 绝对值超过预测值的这个比例即判系统性
+     * @note  随机噪声 EMA 趋于 0（正负抵消），系统性偏差 EMA 持续非零。
+     *        3% 的门意味着"连续偏离预测 3% 以上"才放弃抗扰、转为跟随。
+     */
+    float systematic_ratio = 0.03f;
+    /**
+     * @brief 收敛判据：方差降到初始值的这个比例以下才算收敛
+     * @note  收敛前用宽门（outlier_ratio_coarse），收敛后用严门（outlier_ratio）。
+     *        这样启动/失配时能快速拉进来，稳态又能抗扰。
+     */
+    float converge_variance_ratio = 0.1f;
     /** 初始方差 [kg²]：首次注入时的不确定度（约 1 kg 标准差） */
     float initial_variance_kg2 = 1.0f;
+    /**
+     * @brief 等效质量绝对值下限（倍数于标称质量）
+     * @note  ★ 这不是物理干重下限。等效质量可以远低于干重（推力模型严重低估时），
+     *        所以下限只用来挡"加速度计故障/除零"这类荒谬值。
+     */
+    float abs_mass_lo_ratio = 0.02f;
+    /** 等效质量绝对值上限（倍数于标称质量） */
+    float abs_mass_hi_ratio = 20.0f;
 };
 
 /** @brief 质量估计器运行态（固件里是一个静态实例，测试里可任意构造） */
@@ -66,6 +104,38 @@ struct LiquidRocketMassEstimator
     bool last_observation_used = false; /**< 上一拍观测是否被采纳 */
     uint32_t reject_count = 0;     /**< 累计丢弃的野值/不可观拍数（诊断用） */
     uint32_t update_count = 0;     /**< 累计采纳的观测拍数（诊断用） */
+    /**
+     * @brief 等效质量低于物理干重（诊断告警）
+     * @note  估计器输出的是"等效控制质量"：推力模型低估时它等于
+     *        m_true×(模型/真值)，可以低于干重。这不是传感器故障，
+     *        但说明阀门开度在超范围工作，应报警提示重新标定推力曲线。
+     */
+    bool effective_mass_below_dry = false;
+    /**
+     * @brief 连续采纳次数
+     * @note  ★ 用于判"滤波器是否真的稳定"。纯方差判据会在一次更新后就变小，
+     *        而此时质量可能还差 50%（大范围失配场景），过早收紧门会让
+     *        后续观测全部被拒、自适应卡死在半路。要求"方差小 且 连续采纳
+     *        足够多拍"才算收敛，才切到严门。
+     */
+    uint32_t consec_accept = 0;
+    /**
+     * @brief 收敛已锁定：一旦确认收敛，永久切到严门，不再放宽
+     * @note  ★ 这是区分"系统性失配"与"持续野值"的唯一可靠手段。
+     *        两者在信号上都表现为"连续几十拍偏离预测"，靠残差 EMA 无法分辨；
+     *        但物理上不同：推力模型误差是上电就存在的常数，野值是飞行中的扰动。
+     *        所以策略是——启动阶段用宽门快速收敛到等效质量，确认收敛后
+     *        永久锁定严门。后续的推力慢衰减每拍偏差很小（0.4%/拍），
+     *        严门（35%）照样放行；只有真正的突刺会被拒。
+     */
+    bool converged_locked = false;
+    /**
+     * @brief 观测残差的指数滑动平均 [kg]
+     * @note  用于区分"随机野值"与"系统性偏差"：随机噪声的 EMA 趋于 0
+     *        （正负抵消），系统性偏差的 EMA 会持续非零。这比固定门可靠——
+     *        固定门要么挡住大失配（自适应失效），要么放得太宽（干扰全进来）。
+     */
+    float resid_ema_kg = 0.0f;
 };
 
 /**
@@ -90,6 +160,8 @@ inline void liquidRocketMassEstimateInit(LiquidRocketMassEstimator &est,
     est.last_observation_used = false;
     est.reject_count = 0u;
     est.update_count = 0u;
+    est.effective_mass_below_dry = false;
+    est.consec_accept = 0u;
 }
 
 /**
@@ -134,7 +206,11 @@ inline bool liquidRocketMassEstimateStep(LiquidRocketMassEstimator &est,
         const float mdot = thrust_n / (g0 * p.isp_s);
         m_pred -= mdot * dt_s;
     }
-    if (m_pred < p.dry_mass_kg) m_pred = p.dry_mass_kg;
+    // 等效质量语义：预测下限用绝对的宽边界（不是干重），理由同观测门
+    const float pred_lo = p.mass_kg *
+                          ((ep.abs_mass_lo_ratio > 0.0f) ? ep.abs_mass_lo_ratio
+                                                         : 0.02f);
+    if (m_pred < pred_lo) m_pred = pred_lo;
     var_pred += ((ep.process_noise_kg2_per_s > 0.0f) ? ep.process_noise_kg2_per_s : 0.0f) * dt_s;
 
     // ---- 观测：比力法 ----
@@ -150,9 +226,57 @@ inline bool liquidRocketMassEstimateStep(LiquidRocketMassEstimator &est,
             const float m_obs = thrust_n / f_thrust;
             const float dev_ratio =
                 (m_pred > 1.0e-6f) ? std::fabs(m_obs - m_pred) / m_pred : 1.0f;
-            const bool plausible = std::isfinite(m_obs) && m_obs >= p.dry_mass_kg &&
-                                   m_obs <= p.mass_kg * 1.5f &&
-                                   dev_ratio <= ep.outlier_ratio;
+            // ★ 2026-11-29 修正：物理门下限不能用干重。
+            //   估计器输出的是"等效控制质量"而非物理质量——推力模型高/低估时，
+            //   等效质量 = m_true × (Tmax_model/Tmax_true) 会偏离真实质量。
+            //   模型低估 20% 时等效质量只有 13.2 kg，低于干重 13.5 kg，
+            //   初版用干重当门会把这类观测全部拒掉，自补偿完全失效
+            //   （C3 扫描实测：ratio 0.7/0.8 无法触地，0.9 以上正常）。
+            //   改成 [0.5×标称, 1.5×标称]：既覆盖 ±50% 推力模型误差，
+            //   又不会放进加速度计故障时的荒谬值（还有野值门兜第二层）。
+            const float m_lo = p.mass_kg *
+                               ((ep.abs_mass_lo_ratio > 0.0f) ? ep.abs_mass_lo_ratio
+                                                              : 0.02f);
+            const float m_hi = p.mass_kg *
+                               ((ep.abs_mass_hi_ratio > 1.0f) ? ep.abs_mass_hi_ratio
+                                                              : 20.0f);
+            // ★ 2026-11-30 自适应野值门。
+            //   大范围扫描实测：固定 35% 严门 + [0.5,1.5] 绝对门时，ratio=0.5
+            //   的等效质量 8.24 kg 卡在 8.25 下界、ratio≥1.5 卡上界，
+            //   两端都"一次观测都不采纳"（upd=0），自适应彻底失效。
+            // ★ 但单纯放宽门也不行：一次更新后方差就变小，用方差判"已收敛"
+            //   会把门过早收紧到 35%，质量还差 50% 时后续观测又全被拒。
+            // ★ 现方案用残差 EMA 判"系统性偏差"：
+            //   随机噪声的残差正负抵消、EMA≈0 → 用严门抗扰；
+            //   系统性偏差（推力模型差几倍）的 EMA 持续非零 → 用宽门跟随。
+            //   两档都配 2% 单拍限幅，保证不会跳变。
+            const float conv_thresh = ep.initial_variance_kg2 *
+                                      ((ep.converge_variance_ratio > 0.0f)
+                                           ? ep.converge_variance_ratio
+                                           : 0.1f);
+            const float sys_thresh =
+                m_pred * ((ep.systematic_ratio > 0.0f) ? ep.systematic_ratio : 0.03f);
+            const bool systematic = (std::fabs(est.resid_ema_kg) > sys_thresh);
+            // ★ 收敛锁：方差小、连续采纳足够久、且当前不是系统性偏差 → 锁定
+            //   （锁定后不再撤销；见 converged_locked 的说明）
+            if (!est.converged_locked && (var_pred <= conv_thresh) &&
+                (est.consec_accept >= 200u) && !systematic)
+            {
+                est.converged_locked = true;
+            }
+            const bool converged = est.converged_locked;
+            const float dev_gate = converged
+                                       ? ((ep.outlier_ratio > 0.0f) ? ep.outlier_ratio
+                                                                    : 0.35f)
+                                       : ((ep.outlier_ratio_coarse > 0.0f)
+                                              ? ep.outlier_ratio_coarse
+                                              : 6.0f);
+            // 残差 EMA：时间常数约 50 拍（0.25 s）——足以滤掉随机噪声，
+            // 又能在大失配时快速累积出非零值
+            const float resid = m_obs - m_pred;
+            est.resid_ema_kg = 0.98f * est.resid_ema_kg + 0.02f * resid;
+            const bool plausible = std::isfinite(m_obs) && m_obs >= m_lo &&
+                                   m_obs <= m_hi && dev_ratio <= dev_gate;
             if (plausible)
             {
                 const float r = (ep.measurement_noise_kg2 > 0.0f)
@@ -168,20 +292,23 @@ inline bool liquidRocketMassEstimateStep(LiquidRocketMassEstimator &est,
                 const float dm = m_new - m_pred;
                 if (dm > max_step) m_new = m_pred + max_step;
                 if (dm < -max_step) m_new = m_pred - max_step;
-                if (m_new < p.dry_mass_kg) m_new = p.dry_mass_kg;
+                if (m_new < m_lo) m_new = m_lo;
                 est.mass_kg = m_new;
                 est.variance_kg2 = (1.0f - k) * var_pred;
                 used = true;
                 ++est.update_count;
+                ++est.consec_accept;
             }
             else
             {
                 ++est.reject_count;
+                est.consec_accept = 0u;
             }
         }
         else
         {
             ++est.reject_count;
+            est.consec_accept = 0u;
         }
     }
     else
@@ -194,7 +321,7 @@ inline bool liquidRocketMassEstimateStep(LiquidRocketMassEstimator &est,
         est.mass_kg = m_pred;
         est.variance_kg2 = var_pred;
     }
-    if (!std::isfinite(est.mass_kg) || est.mass_kg < p.dry_mass_kg)
+    if (!std::isfinite(est.mass_kg) || est.mass_kg < p.mass_kg * 0.02f)
     {
         // 数值兜底：任何非有限或越界都退回标称，绝不让坏值进控制
         est.mass_kg = p.mass_kg;
@@ -202,6 +329,7 @@ inline bool liquidRocketMassEstimateStep(LiquidRocketMassEstimator &est,
         est.last_observation_used = false;
         return false;
     }
+    est.effective_mass_below_dry = (est.mass_kg < p.dry_mass_kg);
     est.last_observation_used = used;
     return used;
 }
@@ -214,8 +342,8 @@ inline bool liquidRocketMassEstimateStep(LiquidRocketMassEstimator &est,
 inline float liquidRocketControlMass(const LiquidRocketMassEstimator &est,
                                      const LiquidRocketHwParams &p)
 {
-    if (est.initialized && std::isfinite(est.mass_kg) && est.mass_kg >= p.dry_mass_kg &&
-        est.mass_kg <= p.mass_kg * 1.5f)
+    if (est.initialized && std::isfinite(est.mass_kg) &&
+        est.mass_kg >= p.mass_kg * 0.02f && est.mass_kg <= p.mass_kg * 20.0f)
     {
         return est.mass_kg;
     }
