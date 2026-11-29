@@ -109,9 +109,8 @@ def fig_faults(d5):
     colors = ["#4c78a8" if t == 1 else "#e45756" for t in touched]
     ax1.bar(idx, vtd, 0.55, color=colors)
     ax1.axhline(TARGET_V, ls="--", lw=1.2, color="#54a24b")
-    ax1.annotate("指令 0.4 m/s", (len(names) - 0.6, TARGET_V),
-                 textcoords="offset points", xytext=(0, 5), ha="right",
-                 fontsize=8, color="#54a24b")
+    ax1.plot([], [], ls="--", lw=1.2, color="#54a24b", label="指令 0.4 m/s")
+    ax1.legend(fontsize=8, loc="upper left")
     for i, (v, t) in enumerate(zip(vtd, touched)):
         ax1.annotate(f"{v:.3f}" + ("" if t else "\n未触地"), (i, v),
                      textcoords="offset points", xytext=(0, 4),
@@ -119,7 +118,7 @@ def fig_faults(d5):
     ax1.set_xticks(idx)
     ax1.set_xticklabels(names, fontsize=8, rotation=18)
     ax1.set_ylabel("触地速度 [m/s]")
-    ax1.set_title("故障下的着陆表现", fontsize=10)
+    ax1.set_title("故障下的着陆表现（积分项兑底，四类均完成）", fontsize=10)
     ax1.grid(axis="y", alpha=0.3)
 
     err_colors = ["#e45756" if abs(e) > 1.0 else "#4c78a8" for e in errs]
@@ -131,7 +130,7 @@ def fig_faults(d5):
     ax2.set_xticks(idx)
     ax2.set_xticklabels(names, fontsize=8, rotation=18)
     ax2.set_ylabel("质量估计误差 [kg]")
-    ax2.set_title("零偏突跳是比力法的本质弱点（约 +18%）", fontsize=10)
+    ax2.set_title("质量估计偏差：卡死丢信息、零偏是本质限制", fontsize=10)
     ax2.grid(axis="y", alpha=0.3)
 
     fig.tight_layout()

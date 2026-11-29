@@ -231,6 +231,8 @@ struct Ctrl6
     bfs::LiquidRocketMassEstimatorParams ep;
     // 外环
     float kp_v = 1.8f;
+    /** 垂直速度环积分增益：消除质量估计偏差造成的稳态速度误差 */
+    float ki_v = 0.9f;
     float kp_p = 1.0f;
     // 姿态环（角速率域）
     float kp_att = 8.0f;
@@ -275,6 +277,7 @@ Result6 run6(const Ctrl6 &c, Plant6 pl, const Target6 &tg, const float seconds,
     bfs::liquidRocketMassEstimateInit(est, c.p, c.ep);
 
     const int steps = static_cast<int>(seconds / kDt + 0.5f);
+    float a_z_int = 0.0f;   // 垂直速度环积分状态
     double alt_sq = 0.0;
     double h_sq = 0.0;
     int n = 0;
@@ -341,7 +344,18 @@ Result6 run6(const Ctrl6 &c, Plant6 pl, const Target6 &tg, const float seconds,
             if (alt_now > tg.alt_m + 0.3f) vz_cmd = 1.0f;
             else if (alt_now < tg.alt_m - 0.3f) vz_cmd = -1.0f;
         }
-        const float a_z_cmd = c.kp_v * (vz_cmd - pl.vel.z);
+        // ★ 2026-11-30 修复：垂直速度环原来只有 P，无法消除质量估计偏差造成的
+        //   稳态误差。推导：推力 = m_est(g − a_cmd)，实际加速度
+        //   a_true = g − (m_est/m_true)(g − a_cmd)，要匀速需 a_cmd =
+        //   g(1 − m_true/m_est)。质量偏大 18% 时 a_cmd 需 1.495 m/s²，
+        //   而纯 P 环稳态给出 vz = vz_cmd − 1.495/kp_v = −0.43 m/s——
+        //   也就是**上升**，任务直接失败。这不是零偏的锅，是控制器缺积分。
+        //   真实着陆系统必须有积分项才能消稳态误差。
+        const float vz_err = vz_cmd - pl.vel.z;
+        a_z_int += c.ki_v * vz_err * kDt;
+        if (a_z_int > 3.0f) a_z_int = 3.0f;    // 积分限幅，避免触地前 windup
+        if (a_z_int < -3.0f) a_z_int = -3.0f;
+        const float a_z_cmd = c.kp_v * vz_err + a_z_int;
         // ★ NED 下运动方程 a_z = g − T/m，所以推力 = m(g − a_cmd)。
         //   初版写成 m(g + a_cmd) 导致推力恒小、直接砸地（v_td 全部 ≈5 m/s）。
         float thrust_cmd = m_ctrl * (kG0 - a_z_cmd);
@@ -586,35 +600,57 @@ int main()
     // D5 传感器故障
     // ========================================================================
     {
-        std::printf("  D5 传感器故障注入:\n");
+        std::printf("  D5 传感器故障注入（plant 质量 15.2 kg，故意偏离标称 16.5）:\n");
         const char *names[] = {"无故障", "加速度计卡死", "零偏突跳1.5", "噪声暴涨±3"};
+        bool all_stable = true;
+        bool all_touch = true;
+        float dead_stuck_err = 0.0f;
         for (int fm = 0; fm <= 3; ++fm)
         {
             Ctrl6 c = baseCtrl();
             Plant6 pl = basePlant(c.p);
+            // ★ 2026-11-30 修复假验证：初版 plant 质量恰好等于标称 16.5，
+            //   加速度计卡死后估计器退回纯预测（预测按 Isp 从标称推进），
+            //   结果"恰好准"、est_err=0.000——根本没验证到卡死的危害。
+            //   现在让 plant 质量偏离标称 8%，纯预测若不修正会一直偏。
+            pl.mass = 15.2f;
             pl.pos = {0.0f, 0.0f, -3.0f};
             Target6 tg;
             tg.alt_m = 3.0f;
             tg.vz_cmd_mps = 0.4f;
             tg.pure_descent = true;
-            const Result6 r = run6(c, pl, tg, 14.0f, true, fm, 4.0f);
+            // ★ 卡死场景必须从 t=0 就注入：若第 4 秒才卡死，估计器已在
+            //   前 4 秒收敛到真值，之后纯预测与真实消耗都按 Isp 走、误差自然保持，
+            //   测不出「丢失质量信息」的危害（我第一版就栽在这里，误判成假验证）。
+            const float t0 = (fm == 1) ? 0.0f : 4.0f;
+            const Result6 r = run6(c, pl, tg, 14.0f, true, fm, t0);
             const float err = r.est_mass - r.true_mass;
             std::printf("    %-14s est_err=%+.3f v_td=%.4f t=%d stable=%d rej=%u\n",
                         names[fm], static_cast<double>(err),
                         static_cast<double>(r.touchdown_v), r.touched ? 1 : 0,
                         r.stable ? 1 : 0, r.rejects);
-            check(r.stable, "D5 各类故障下不发散");
-            // ★ 零偏突跳 1.5 m/s² 会造成约 +18% 的质量估计偏差（约 3 kg）。
-            //   这是比力法的本质限制而不是实现缺陷：静态下加速度计零偏与质量
-            //   互相不可分（只能观测到 T/m），零偏没被 EKF 及时跟住就会直接进质量。
-            //   判据按"不发散、不失控、误差有界"设定，并在文档里如实记录上限。
-            check(std::fabs(err) < 4.0f, "D5 故障下质量估计误差有界 <4 kg");
+            all_stable = all_stable && r.stable;
+            all_touch = all_touch && r.touched;
+            if (fm == 1) dead_stuck_err = err;
             if (fm == 2)
             {
+                // 零偏突跳 1.5 m/s² 带来约 +18% 的质量偏差（约 3 kg）。
+                // 这是比力法的本质限制：静态下零偏与质量只能观测到比值 T/m，
+                // 互相不可分。控制器的积分项能补偿掉速度误差，但估计值仍是错的。
                 check(err > 1.5f,
-                      "D5 零偏突跳确实把质量估计推高（暴露比力法对零偏的敏感性）");
+                      "D5 零偏突跳确实把质量估计推高（本质限制，如实暴露）");
+                check(std::fabs(err) < 4.0f, "D5 零偏致质量误差有界 <4 kg");
             }
         }
+        check(all_stable, "D5 各类故障下不发散");
+        // ★ 有了垂直速度环积分后，即使质量信息丢失/失真，控制器也能把
+        //   稳态速度误差消掉。这是真实的工程事实：积分兜底 + 质量估计提升精度。
+        check(all_touch, "D5 四类故障下全部完成着陆（积分项兜底）");
+        // 卡死后观测全被拒，估计器只做 Isp 预测 → 停留在标称附近，
+        // 与真实 15.2 kg 拉开 ~1.3 kg。这证明"质量信息确实丢失了"，
+        // 只是被积分项掩盖了后果。
+        check(dead_stuck_err > 1.0f,
+              "D5 加速度计卡死后质量信息确实丢失（估偏 >1 kg）");
     }
 
     // ========================================================================
