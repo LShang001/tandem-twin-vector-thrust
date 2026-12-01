@@ -17,6 +17,7 @@ py -3.12 tools/sync-params.py --check
 py -3.12 tools/build-docs.py --check
 py -3.12 tools/check-links.py
 py -3.12 tools/check-code-comments.py --check
+py -3.12 tools/check-cppcheck.py      # 仅改固件源码时跑，约 35 s，只查 TandemVec_FCS/src
 ```
 
 - 改代码先跑快档；行为可能变化（包括共享默认值、控制分配、估计）再跑 `--include-host`。改 SIL 公共代码必须跑 `--include-sil`，覆盖全部三套跑批机型。仅文档改动至少跑 `git diff --check` 和受影响的文档守卫。
