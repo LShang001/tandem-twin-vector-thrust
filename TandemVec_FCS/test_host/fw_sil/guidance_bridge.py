@@ -46,7 +46,8 @@ def load_gnc(gnc_dir):
 class Bridge:
     def __init__(self, gnc, rx_port, tx_port, target, kp=1.2, kd=0.9):
         self.gs = gnc
-        self.g0 = gnc.g0
+        # 无外部规划器时用标准重力常量作前馈（PD 回落）；有规划器时取其 g0。
+        self.g0 = gnc.g0 if gnc is not None else 9.80665
         self.target = np.asarray(target, dtype=float)  # [up, east, north]
         self.kp, self.kd = kp, kd
 
@@ -61,6 +62,10 @@ class Bridge:
         self.rows = []
         self.frames = 0
         self.cmds = 0
+        # 指令中断注入状态（--drop A:B）
+        self.drop = None            # (t0, t1) SIL 时间窗；None=不注入
+        self.drop_active = False
+        self.drop_resumes = 0
 
     # ---------- 协议 ----------
     def recv_state(self):
@@ -87,6 +92,16 @@ class Bridge:
 
     # ---------- 制导 ----------
     def plan_once(self, state):
+        # 无外部规划器（gnc=None）：直接悬停到目标点，只验证 GUIDED 链路代码通，
+        # 不验证 SOCP。自动回归用这条，不依赖项目外的 vtvl_sim.py。
+        if self.gs is None:
+            self.plan = {"time": np.array([0.0, 1.0]),
+                         "position": np.tile(self.target, (2, 1)),
+                         "velocity": np.zeros((2, 3)),
+                         "app_acc": np.tile([self.g0, 0.0, 0.0], (2, 1))}
+            self.t_plan_t0 = state["t"]
+            print(f"[bridge] no planner: direct PD to {self.target}")
+            return True
         r_i = np.clip(state["r"], -50, 50)
         v_i = np.clip(state["v"], -5, 5)
         if r_i[0] < 0.5:
@@ -154,6 +169,17 @@ class Bridge:
                 else:
                     continue
 
+            # 指令中断注入：在 SIL 时间 [drop_a, drop_b) 内停发。
+            # 固件 GUIDED 超时 500 ms 应回 MANUAL；恢复发指令后应回 GUIDED。
+            # 这里按 SIL 时间（state["t"]）而不是墙钟判，保证与飞控时钟对齐。
+            t_sil = state["t"]
+            if self.drop is not None and self.drop[0] <= t_sil < self.drop[1]:
+                self.drop_active = True
+                continue
+            if self.drop_active:
+                self.drop_active = False
+                self.drop_resumes += 1
+
             now = time.time()
             if self.plan is not None and (now - self.last_cmd_t) >= 0.02:
                 self.last_cmd_t = now
@@ -181,11 +207,17 @@ class Bridge:
             last = self.rows[-1]
             print(f"[bridge] final pos = ({last[2]:.2f}, {last[3]:.2f}, {last[4]:.2f}) "
                   f"target = {self.target}")
+        # 机器可读汇总（run_guidance_acceptance.sh 解析这一行）
+        last = self.rows[-1] if self.rows else [0]*14
+        err = float(np.linalg.norm(np.array(last[2:5]) - self.target))
+        print(f"[bridge-summary] final_err={err:.4f} frames={self.frames} "
+              f"cmds={self.cmds} drop_resumes={self.drop_resumes}")
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gnc-dir", required=True)
+    ap.add_argument("--gnc-dir", default=None,
+                    help="vtvl_sim.py 所在目录；不给则走纯 PD 悬停（自动回归用）")
     ap.add_argument("--rx-port", type=int, default=7002, help="SIL 回传状态的端口")
     ap.add_argument("--tx-port", type=int, default=7001, help="发给 SIL 指令的端口")
     ap.add_argument("--target", type=float, nargs=3, default=[10.0, 3.0, 0.0],
@@ -193,13 +225,17 @@ def main():
     ap.add_argument("--duration", type=float, default=60.0)
     ap.add_argument("--kp", type=float, default=1.2)
     ap.add_argument("--kd", type=float, default=0.9)
+    ap.add_argument("--drop", type=float, nargs=2, default=None, metavar=("T0", "T1"),
+                    help="SIL 时间 [T0,T1) 内停发指令，验证固件 GUIDED 超时保护")
     ap.add_argument("--out", default="tmp/guidance_joint.csv")
     a = ap.parse_args()
 
-    gnc = load_gnc(a.gnc_dir)
+    gnc = load_gnc(a.gnc_dir) if a.gnc_dir else None
     br = Bridge(gnc, a.rx_port, a.tx_port, a.target, kp=a.kp, kd=a.kd)
+    br.drop = a.drop
     print(f"[bridge] listening 127.0.0.1:{a.rx_port}, sending to :{a.tx_port}, "
-          f"target={a.target}")
+          f"target={a.target} planner={'socp' if gnc else 'pd'}"
+          + (f" drop={a.drop}" if a.drop else ""))
     br.run(a.duration, a.out)
 
 

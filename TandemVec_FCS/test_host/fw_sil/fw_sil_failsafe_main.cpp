@@ -35,6 +35,8 @@
 #include "fw_sil_plant_6dof.h"
 #include "flight_control.h"
 #include "state_data.h"
+#include "sil_flight_state.h" // 飞行状态前置条件集中声明（禁止手抄）
+#include "sil_runner.h"       // 五模块公共运行器
 
 #include <cmath>
 #include <cstdio>
@@ -190,17 +192,9 @@ static Result runScenario(const Scenario &sc)
   const float w_hover = P.wMax * 0.5f;
   Motor mf(w_hover), mt(w_hover);
 
-  isLinkUp = true;
-  failsafe_in_flight = false;
-  nav_system_initialized = true;
-  // 断链测试不走真实EKF：显式满足首次解锁门（收敛/倾斜σ），否则解锁被拒，
-  // 空中场景全变成“未解锁坠落”，与断链逻辑无关。
-  g_ekf_converged = true;
-  g_nav_tilt_sigma_deg = 1.0f;
-  is_origin_lla_set = true;
-  origin_lat_deg = 28.2;
-  origin_lon_deg = 112.9;
-  origin_alt_m = 50.0;
+  // 断链测试不走真实 EKF：首次解锁门前置条件集中声明（见 sil_flight_state.h）。
+  // 不声明则解锁被拒，空中场景全变成"未解锁坠落"，与断链逻辑无关。
+  bfs::sil::declareFlightReady();
   // 注意：解锁上升沿（updateControlInputs 步骤 5.1）会把 target_altitude 清 0，
   // 所以定高目标必须在解锁之后每拍重设（下面是循环内的设置）。
   target_altitude = 0.0f;
@@ -221,10 +215,14 @@ static Result runScenario(const Scenario &sc)
   float max_abs_roll_after = 0.0f;
   int relink_unlock_drop = 0;
 
-  for (int k = 0; k < steps; ++k)
-  {
-    const float t = k * dt;
+  // 五模块闭环。断链注入 applyLinkLoss 与统计放在执行器 hook（固件之后），
+  // 与原循环时序一致；断链后不再调 set_rc，raw_rc_values 保留 applyLinkLoss 的合成值。
+  SixDOFWrench wr{};
+  bfs::sil::SilModules modules;
 
+  // 模块 1：指令输入（断链前正常杆量 / 复链接管；断链后不覆盖）
+  modules.command = [&](float t, int k)
+  {
     if (!fs_applied)
     {
       const bool descending = (t > sc.loss_time_s - 2.0f);
@@ -235,32 +233,35 @@ static Result runScenario(const Scenario &sc)
     }
     else if (sc.relink && !relink_applied && t >= sc.loss_time_s + 8.0f)
     {
-      // 复链：飞行员接管并把油门杆回中（1500），保持解锁。
       set_rc(1500, 1500, true);
       isLinkUp = true;
       failsafe_in_flight = false;
       relink_applied = true;
     }
+  };
 
+  // 模块 3：传感注入
+  modules.sensor = [&](float t, int k)
+  {
     feed_sensors(body);
-    runGNCExecutive();
+  };
 
+  // 模块 4：执行器响应（断链注入 + 垂速采样 + 断链后统计 + 舵机/电机解算）
+  modules.actuator = [&](float t, int k, float dt)
+  {
     if (!fs_applied && t >= sc.loss_time_s)
     {
       alt_at_loss = -body.pos_d;
-      fs_at_loss = failsafe_in_flight;  // applyLinkLoss 之前应为 false
+      fs_at_loss = failsafe_in_flight; // applyLinkLoss 之前应为 false
       applyLinkLoss();
       fs_at_loss = failsafe_in_flight;
       fs_applied = true;
     }
-
-    // 断链后 5 s 采样高度环稳定后的目标垂速（滤波收敛值）。
     if (fs_applied && !vz_sampled && t >= sc.loss_time_s + 5.0f)
     {
       target_vz_settled = gnc_tel.target_vz_mps;
       vz_sampled = true;
     }
-
     if (fs_applied)
     {
       alt_min_after = fminf(alt_min_after, -body.pos_d);
@@ -270,8 +271,6 @@ static Result runScenario(const Scenario &sc)
       max_abs_roll_after = fmaxf(max_abs_roll_after, fabsf(r));
       if (relink_applied && !g_is_unlocked) ++relink_unlock_drop;
     }
-
-    // 执行器 → plant
     const float upper = (ch1_output - (50.0f + SC.zero_roll_pct)) * SC.half_travel_deg /
                         (50.0f * (SC.teeth_gimbal / SC.teeth_servo) * SC.dir_roll) * 0.017453292f;
     const float lower = (ch2_output - (50.0f + SC.zero_pitch_pct)) * SC.half_travel_deg /
@@ -279,11 +278,17 @@ static Result runScenario(const Scenario &sc)
     mf.set((ch3_output / 100.0f) * P.wMax);
     mt.set((ch4_output / 100.0f) * P.wMax);
     PropulsionState ps{mf.step(dt), mt.step(dt), upper, lower};
-    SixDOFWrench wr = computeWrench(ps, P);
-    body.step(wr, dt);
+    wr = computeWrench(ps, P);
+  };
 
+  // 模块 5：被控对象积分
+  modules.plant = [&](float t, int k, float dt)
+  {
+    body.step(wr, dt);
     alt_final = -body.pos_d;
-  }
+  };
+
+  bfs::sil::runSilLoop(dt, steps, modules);
 
   Result res{};
   std::snprintf(res.detail, sizeof(res.detail),

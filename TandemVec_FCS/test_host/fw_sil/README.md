@@ -4,6 +4,31 @@
 > `src/flight_control.cpp` 与 `src/state_data.cpp`，只替换 STM32/Arduino
 > 外设、传感器和执行器反馈，构成可跑的虚拟闭环。
 
+## 0. 五模块架构（2026-12-03）
+
+数字孪生闭环拆成五个边界清晰的模块，公共运行器 [`sil_runner.h`](sil_runner.h)
+固定每拍调用顺序，各入口只填自己那五块的实现，不再手抄循环骨架：
+
+| 模块 | 职责 | hook |
+|---|---|---|
+| 1 指令输入 | RC 通道 / 制导指令 / 回放 | `command(t,k)` |
+| 2 固件模拟 | 真实 `runGNCExecutive()` | 运行器统一调用，入口不提供 hook |
+| 3 传感模拟 | plant 真值 → 传感器读数（含 EKF） | `sensor(t,k)` |
+| 4 执行机构模拟 | 固件输出 → 舵机/电机物理响应（含故障注入） | `actuator(t,k,dt)` |
+| 5 被控对象模型 | 力/力矩 → 下一步物理状态 | `plant(t,k,dt)` |
+
+固件由运行器统一调用，保证所有入口跑同一份 `runGNCExecutive()`，不会因手抄
+漏调或调错顺序。`abort_check` 在 plant 之后检测数值失效，`post` 放日志/回传/节流。
+
+已接入五模块运行器的闭环入口：`fw_sil_main`、`fw_sil_singleedf_main`、
+`fw_sil_failsafe_main`、`fw_sil_guidance_main`、`fw_sil_env_main`（--ekf 路径）。
+`fw_sil_mode_main` 是静态传感器控制律单测（无 plant/执行器），env 的 --real-nav
+路径跑真实 `handleNavigationSystem()`，二者结构特殊，暂未套用该运行器。
+
+飞行状态前置条件集中在 [`sil_flight_state.h`](sil_flight_state.h) 的
+`declareFlightReady()`，守卫 [`tools/check-sil-prereq.py`](../../../tools/check-sil-prereq.py)
+禁止手抄、禁止用 SIL 宏旁路首次解锁门。
+
 ## 1. 运行
 
 ```bash

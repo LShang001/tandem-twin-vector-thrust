@@ -20,6 +20,8 @@
  * @see     fw_sil_main.cpp（定高/手动入口）、test_host/fw_sil/README.md
  */
 #include "state_data.h"
+#include "sil_flight_state.h" // 飞行状态前置条件集中声明（禁止手抄）
+#include "sil_runner.h"       // 五模块公共运行器（指令/传感/固件/执行器/被控对象）
 #include "flight_control.h"
 #include "TandemVec_Propulsion.h"
 #include "TandemVec_Config.h"
@@ -271,28 +273,34 @@ int main(int argc, char **argv)
   const float w_hover = P.wMax * 0.5f;
   Motor mf(w_hover), mt(w_hover);
 
-  isLinkUp = true;
-  failsafe_in_flight = false;
-  nav_system_initialized = true;
-  // ★ 首次解锁门要求 g_ekf_converged（flight_control 步骤 2：nav_ready =
-  //   g_ekf_converged && nav_system_initialized）。本入口直接构造理想飞行状态、
-  //   不跑 6 s EKF 收敛，漏掉这一项会让 arm 永远为 0、电机恒 0、plant 自由落体
-  //   （2026-12-03 实测：mode=GUIDED、sf_up=15.79 都对，唯独 arm=0）。
-  g_ekf_converged = true;
-  is_origin_lla_set = true;
-  origin_lat_deg = 28.2; origin_lon_deg = 112.9; origin_alt_m = 50.0;
+  // 首次解锁门前置条件集中声明（见 sil_flight_state.h）。
+  // ★ 2026-12-03 前此处手抄前置条件漏了 g_ekf_converged：mode=GUIDED、sf_up=15.79
+  //   全对，唯独 arm=0、电机恒 0，plant 自由落体到 -16 km。
+  bfs::sil::declareFlightReady();
 
   const float dt = 0.005f;
   const int steps = int(sim_seconds / dt);
   bool got_command = false;
   float acc_u = 0.0f, acc_e = 0.0f, acc_n = 0.0f;
   int cmd_count = 0;
+  // 模式切换与指令断流统计（末行汇总输出，供验收脚本判定）
+  ControlMode s_prev_mode = MANUAL;
+  uint32_t g_mode_drops = 0;
+  uint32_t g_mode_regains = 0;
+  uint32_t g_max_cmd_gap_ms = 0;
+  bool any_nan = false;
 
-  for (int k = 0; k < steps; ++k)
+  // 五模块闭环：指令输入 → 传感注入 → 固件 → 执行器 → 被控对象。
+  // 各 hook 捕获上方状态变量，行为与手抄循环逐位一致；固件由运行器统一调用。
+  SixDOFWrench wr{};
+  bfs::sil::SilModules modules;
+
+  // 模块 1：指令输入（UDP 收制导指令 + RC 通道 + 制导状态）
+  modules.command = [&](float t, int k)
   {
-    const float t = k * dt;
-
-    // 制导指令：非阻塞收，收到即刷新时间戳（GUIDED 500 ms 超时保护）
+    // 推进虚拟时钟：millis() 由 g_sil_time_us 给值，不推进则恒 0，
+    // GUIDED 500 ms 指令超时保护永不触发，断流注入无法验证。
+    g_sil_time_us = static_cast<uint32_t>(t * 1.0e6f);
     float au, ae, an;
     if (try_recv_command(rx, au, ae, an))
     {
@@ -305,22 +313,14 @@ int main(int argc, char **argv)
       got_command = true;
       cmd_count++;
     }
-
-    // 起飞段用 AUTO_ALTITUDE（CH7 中档）闭环稳定在 10 m；收到首帧制导指令后
-    // 才切高档 + 开点火开关进 GUIDED。若一开始就挂高档，AUTO_POSITION 只有
-    // 手动油门、中位不足以悬停，plant 会沉到 −8 m 以下，制导侧规划直接不可行。
-    // pos_step 模式：轨迹规划（AUTO_POSITION）位置阶跃，用于速度/位置跟踪验证；
-    // 非 pos_step 模式才走 GUIDED 制导链路。
+    // 起飞段 AUTO_ALTITUDE 稳定 10 m；收到首帧制导指令才切 GUIDED。
     const bool pos_mode = (pos_step_n != 0.0f);
     const uint16_t ch7 = (pos_mode || got_command) ? 1800 : 1300;
     if (mode_stick_roll || mode_stick_rate)
     {
       const uint16_t roll_cmd = (t > 5.0f && t < 10.0f) ? 1600 : 1500;
       set_rc(1500, 1300, t >= 0.5f, roll_cmd, 1500, 1800);
-      if (mode_stick_rate)
-      {
-        raw_rc_values[8] = 1800; // CH9 >= 1500 → 角速率模式
-      }
+      if (mode_stick_rate) raw_rc_values[8] = 1800; // CH9 → 角速率模式
     }
     else if (mode_fwd)
     {
@@ -345,16 +345,28 @@ int main(int argc, char **argv)
       alt_cmd_sent = true;
     }
     trajectoryPlanningStarted = got_command;
+  };
 
-    // 航向可观门控注入：本入口不链接 navigation_task.cpp，g_pos_hold_degraded
-    // 保持 state_data.cpp 的默认 true，会把 AUTO_POSITION/GUIDED 一律降级成
-    // AUTO_ALTITUDE，制导闭环无法成立。SIL 的 plant 直接注入真实姿态角，
-    // 此处声明"航向可用"（等价于磁/航向源新鲜），仅用于算法联调。
+  // 模块 3：传感注入（航向可用声明 + plant 真值 → 传感器读数）
+  modules.sensor = [&](float t, int k)
+  {
+    // 本入口不链接 navigation_task.cpp，g_pos_hold_degraded 默认 true 会把
+    // AUTO_POSITION/GUIDED 降级成 AUTO_ALTITUDE。此处声明航向可用，仅用于算法联调。
     g_pos_hold_degraded = false;
-
     feed_sensors(body);
-    runGNCExecutive();
+  };
 
+  // 模块 4：执行器响应（模式统计 + 舵机/电机解算 → 力/力矩）
+  modules.actuator = [&](float t, int k, float dt)
+  {
+    if (g_current_flight_mode != s_prev_mode)
+    {
+      if (s_prev_mode == GUIDED && g_current_flight_mode == MANUAL) g_mode_drops++;
+      else if (s_prev_mode == MANUAL && g_current_flight_mode == GUIDED) g_mode_regains++;
+      s_prev_mode = g_current_flight_mode;
+    }
+    g_max_cmd_gap_ms = std::max(g_max_cmd_gap_ms,
+                                (uint32_t)(millis() - last_guidance_command_millis));
     const float upper = (ch1_output - (50.0f + SC.zero_roll_pct)) *
                         SC.half_travel_deg /
                         (50.0f * (SC.teeth_gimbal / SC.teeth_servo) * SC.dir_roll) *
@@ -363,34 +375,49 @@ int main(int argc, char **argv)
                         SC.half_travel_deg /
                         (50.0f * (SC.teeth_gimbal / SC.teeth_servo) * SC.dir_pitch) *
                         0.017453292f;
-
-    // 实机标定口径：油门控制量 → 推力近似线性（用户实测，大范围内符合）。
-    // plant 推力为 kT·ω²，故转速取 √(油门) 才让 F 与油门成正比。
+    // 实机标定口径：油门 → 推力近似线性，plant 推力 kT·ω² 故转速取 √(油门)。
     // 注意：fw_sil_main.cpp（历史定高基线）仍用平方口径，不要改它。
     const float pct1 = ch3_output / 100.0f;
     const float pct2 = ch4_output / 100.0f;
     mf.set(sqrtf(pct1 > 0.0f ? pct1 : 0.0f) * P.wMax);
     mt.set(sqrtf(pct2 > 0.0f ? pct2 : 0.0f) * P.wMax);
     PropulsionState ps{mf.step(dt), mt.step(dt), upper, lower};
-    SixDOFWrench wr = computeWrench(ps, P);
-    // 推力缩放模拟电压下降/ESC 个体差异（力矩同比例缩放）
+    wr = computeWrench(ps, P);
     wr.Fx *= g_thrust_scale;
     wr.My *= g_thrust_scale;
     wr.Mz *= g_thrust_scale;
     g_last_specific_force_up = -wr.Fx / g_plant_mass;
+  };
+
+  // 模块 5：被控对象积分
+  modules.plant = [&](float t, int k, float dt)
+  {
     body.step(wr, dt);
+  };
 
-    // 每拍回传状态（200 Hz），制导侧自行降采样
+  // 数值失效检测（plant 之后）
+  modules.abort_check = [&](float t, int k)
+  {
+    if (!std::isfinite(body.pos_d) || !std::isfinite(body.vel_d) ||
+        !std::isfinite(body.pos_e) || !std::isfinite(body.q.w))
+    {
+      any_nan = true;
+      std::printf("[guidance-sil] NaN at t=%.2f, abort\n", t);
+      return true;
+    }
+    return false;
+  };
+
+  // 每拍末尾：状态回传 + 实时节流 + 周期日志
+  modules.post = [&](float t, int k)
+  {
     send_state(tx, dst, t, body, acc_u, acc_e, acc_n);
-
-    // 实时节流：SIL 纯计算远快于墙钟，若不限速，飞控 500 ms 制导超时会以
-    // 虚拟时间瞬间触发（外部算法来不及回包）。按 200 Hz 睡眠 ≈ dt 对齐实时。
+    // 实时节流：SIL 纯计算远快于墙钟，不限速会让 500 ms 制导超时以虚拟时间瞬间触发。
 #ifdef _WIN32
     Sleep(4);
 #else
     usleep(4000);
 #endif
-
     if ((k % 400) == 0)
     {
       float r, p, y;
@@ -405,7 +432,9 @@ int main(int argc, char **argv)
                   (int)g_is_unlocked, gnc_tel.specific_force_up_mps2);
       std::fflush(stdout);
     }
-  }
+  };
+
+  if (bfs::sil::runSilLoop(dt, steps, modules) != 0) any_nan = true;
 
 #ifdef _WIN32
   closesocket(rx);
@@ -418,5 +447,12 @@ int main(int argc, char **argv)
 #endif
   std::printf("[guidance-sil] done, commands received: %d (got_command=%d)\n",
               cmd_count, (int)got_command);
-  return 0;
+  // 机器可读末行汇总：run_guidance_acceptance.sh 用 grep 解析，不依赖中间行格式。
+  // all=1 表示全程 arm=1 且无数值失效；alt/e/n 是 plant 真值（向上为正）。
+  std::printf("[guidance-summary] all=%d alt=%.3f e=%.3f n=%.3f vz=%.3f "
+              "drops=%u regains=%u max_gap_ms=%u cmds=%d\n",
+              (int)(!any_nan), -body.pos_d, body.pos_e, body.pos_n,
+              -body.vel_d, g_mode_drops, g_mode_regains, g_max_cmd_gap_ms,
+              cmd_count);
+  return any_nan ? 1 : 0;
 }

@@ -231,13 +231,12 @@ void process_control_inputs(ControlInputs_t &inputs)
 
   // 首次解锁门：EKF 未初始化/静止速度未收敛/倾斜 sigma 过大时拒绝解锁。
   // 只在“地面已锁定 -> 请求解锁”沿生效；已解锁后不强制上锁，避免空中误锁。
-  // SIL 直接构造飞行状态、不等 6 s 收敛，故测试构建旁路该门；飞行构建保留。
-#ifndef FW_SIL_REAL_NAV
-  // ★ 2026-11-05：空中误上锁必须能立刻重新解锁（用户要求）。
-  //   一旦本次上电成功解锁过（含起飞后），后续所有重新解锁都**不再走首次解锁门**——
-  //   空中上锁时飞机已在飞，EKF 状态可能因机动/失锁暂时不满足门控条件，
-  //   此时拒绝解锁会让人失去控制通道，比放行危险得多。
-  //   首次解锁（上电后第一次）仍保留门控，防止地面 EKF 未就绪就起飞。
+  // ★ 2026-12-03：此门此前包在 #ifndef FW_SIL_REAL_NAV 里，导致定义该宏的 6 个
+  //   SIL 脚本编出的固件**没有这道门**、另 5 个入口编出的有——同一个固件两种行为。
+  //   FW_SIL_REAL_NAV 是 real-nav 的注入钩子，不该顺带旁路安全检查。
+  //   现在所有构建一致有门；不走真实导航的 SIL 入口用 sil_flight_state.h 的
+  //   declareFlightReady() 构造前置条件，走真实导航的路径由 EKF 收敛自然放行。
+  //   实机构建从未定义该宏，本改动对实飞零影响。
   static bool s_has_armed_once = false;
   if (!g_is_unlocked && inputs.is_unlocked && !s_has_armed_once)
   {
@@ -256,7 +255,6 @@ void process_control_inputs(ControlInputs_t &inputs)
   {
     s_has_armed_once = true;
   }
-#endif
 
   // 通道 6 (Ignition): 点火开关
   //   > 1500: 允许点火 (点火 MOS 管通电)

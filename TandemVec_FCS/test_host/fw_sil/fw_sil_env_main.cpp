@@ -62,6 +62,8 @@
 // 本文件只提供 plant、传感器注入与环境，不复制固件控制律。
 // ============================================================
 #include "state_data.h"
+#include "sil_flight_state.h" // 飞行状态前置条件集中声明（禁止手抄）
+#include "sil_runner.h"       // 五模块公共运行器（--ekf 闭环用）
 #include "flight_control.h"
 #include "TandemVec_Propulsion.h"
 #include "TandemVec_Config.h"
@@ -2034,7 +2036,9 @@ static int runRealNavLoop(const RealNavConfig &cfg, int seed, float seconds,
           nav_ekf.gnss_reacquire_reset_count());
     }
 
-    if (!manual && !alt_cmd && t >= g_takeoff_at_s)
+    // 起飞指令必须在解锁之后下发：解锁上升沿会清 target_altitude，而门解耦后
+    // 真实 EKF 收敛解锁可能晚于 g_takeoff_at_s，一次性下发会被清掉导致不起飞。
+    if (!manual && !alt_cmd && t >= g_takeoff_at_s && g_is_unlocked)
     {
       target_altitude = target_alt;
       vertical_loiter_state = ALTITUDE_HOVERING;
@@ -3492,9 +3496,12 @@ int main(int argc, char** argv) {
   g_ekf.Initialize(Eigen::Vector3f(0.0f, 0.0f, -P.g),
                    Eigen::Vector3f::Zero(), Eigen::Vector3f::Zero(),
                    Eigen::Vector3f::Zero(), kHomeLla);
-  isLinkUp=true; failsafe_in_flight=false;
-  nav_system_initialized=true; is_origin_lla_set=true;
-  origin_lat_deg=28.2; origin_lon_deg=112.9; origin_alt_m=50.0;
+  // --ekf / 直接注入路径：不跑真实 handleNavigationSystem()，g_ekf_converged 不会被
+  // 更新，必须集中声明前置条件（见 sil_flight_state.h）。
+  // ★ 此前该宏构建下首次解锁门被 #ifndef FW_SIL_REAL_NAV 整个旁路，所以漏设无感；
+  //   2026-12-03 解耦后所有构建一致有门，这里必须声明。
+  // --real-nav 路径已在上面 return，走真实收敛，不经此处。
+  bfs::sil::declareFlightReady();
 
   const float dt=0.005f;
   const int steps=int(seconds/dt);
@@ -3506,11 +3513,15 @@ int main(int argc, char** argv) {
   bool coax_jam_latched = false;
   float coax_jam_rad = 0.0f;
 
-  for (int k=0;k<steps;++k) {
-    const float t=k*dt;
+  // 五模块闭环：指令输入 → 传感注入(含 EKF) → 固件 → 执行器(含故障注入) → 被控对象。
+  // EKF 量测更新归入传感 hook（处理传感器数据）；故障注入/舵机动态归入执行器 hook。
+  SixDOFWrench wr{};
+  bfs::sil::SilModules modules;
+
+  // 模块 1：指令输入（耦合激励 / 手动阶跃 / 定高）
+  modules.command = [&](float t, int k)
+  {
     if (coupled) {
-      // 温和耦合激励：10–12 s 右滚 + 抬头，12–14 s 反向；小幅（±30 µs），
-      // 让姿态保持在线性区，比较 mask=0/3 的跨轴响应。
       const uint16_t roll = (t>10 && t<12) ? 1530 : ((t>12 && t<14) ? 1470 : 1500);
       const uint16_t pitch = (t>10 && t<12) ? 1470 : ((t>12 && t<14) ? 1530 : 1500);
       set_rc(1500,1000,t>=0.5f,roll,pitch);
@@ -3522,9 +3533,12 @@ int main(int argc, char** argv) {
       const uint16_t thr = (t < 1.0f) ? 1000 : ((t >= 2.0f && t < 5.0f) ? 1600 : 1500);
       set_rc(thr,(t<2)?1300:1500,t>=0.5f);
     }
-    update_sensors(p,s,rng,t);
+  };
 
-    // 真实 EKF：IMU 传播 + GNSS/气压量测（--ekf 实验模式）
+  // 模块 3：传感注入（update_sensors + 真实 EKF 传播/量测 + feed_firmware）
+  modules.sensor = [&](float t, int k)
+  {
+    update_sensors(p,s,rng,t);
     if (g_use_ekf) g_ekf.TimeUpdate(Eigen::Vector3f(s.accel[0], s.accel[1], s.accel[2]),
                      Eigen::Vector3f(s.gyro[0], s.gyro[1], s.gyro[2]), dt);
     const int gt = int(t * 10.0f + 0.5f);
@@ -3538,18 +3552,12 @@ int main(int argc, char** argv) {
     const int ft = int(t * 10.0f + 0.5f);
     if (g_use_ekf && g_use_mag_yaw && heading_aid_mode == 0 &&
         ft != last_flow_update) {
-      // 磁航向连续观测只在 mode 0（磁连续）启用；默认 mode 1（磁仅初始）
-      // 与固件生产语义一致：初始化后不再喂磁航向，防磁干扰污染姿态解算
-      // （2026-11-16 用户指令）。历史教训：本路径 0.02 rad 噪声多 seed 失稳
-      // （2026-11-01 记录），mode 0 保留作实验对照臂，不作默认。
       g_ekf.MeasurementUpdateYaw(s.mag_yaw, 0.02f);
     }
     if (g_use_ekf && flow && s.flow_valid && s.flow_quality >= 50 &&
         ft != last_flow_update) {
       last_flow_update = ft;
-      // 光流速度：只更新 N/E，D 填当前估计并给大噪声
       const Eigen::Vector3f vcur = g_ekf.ned_vel_mps();
-      // 机体系光流速度 -> NED（用当前 EKF 姿态）；D 填当前估计并给大噪声
       g_ekf.MeasurementUpdateAidingVelocityDetailed(
           Eigen::Vector3f(s.flow_vn, s.flow_ve, vcur(2)), 0.20f, 1.0e3f);
     }
@@ -3560,14 +3568,16 @@ int main(int argc, char** argv) {
           static_cast<float>(kHomeLla(2) + s.baro_alt), 0.3f);
     }
     feed_firmware(p,s);
-    runGNCExecutive();
+  };
+
+  // 模块 4：执行器响应（定高指令 + 舵机一阶/速率限幅/量化 + 电机滞后 + 故障注入 + wrench）
+  modules.actuator = [&](float t, int k, float dt)
+  {
     if (!manual && !alt_cmd && t >= g_takeoff_at_s) {
       target_altitude = target_alt;
       vertical_loiter_state = ALTITUDE_HOVERING;
       alt_cmd = true;
     }
-
-    // 舵机一阶 + 速率限幅（缺省 300°/s）+ 0.1% PWM 量化（物理执行器约束）
 #ifdef FW_SIL_COAXIAL
     const float servo_rate_dps =
         (g_coax_servo_rate_dps >= 0.0f) ? g_coax_servo_rate_dps : 300.0f;
@@ -3579,7 +3589,7 @@ int main(int argc, char** argv) {
 #endif
     const float rate_limit = (servo_rate_dps > 0.0f)
                                  ? servo_rate_dps * 0.017453292f * dt
-                                 : 1.0e9f;  // 0 = 无限速率
+                                 : 1.0e9f;
 #ifdef FW_SIL_COAXIAL
     const float coax_roll_corr = (ch1_output - 50.0f) * 15.0f / 16.6667f;
     const float coax_pitch_corr = -(ch2_output - 50.0f) * 15.0f / 16.6667f;
@@ -3595,7 +3605,6 @@ int main(int argc, char** argv) {
       (50*(SC.teeth_gimbal/SC.teeth_servo)*SC.dir_pitch)*0.017453292f;
     float u_cmd = upper;
     float l_cmd = lower;
-    // 0.1% PWM -> 角度量化近似
     u_cmd = std::round(u_cmd / (0.001f * SC.half_travel_deg * 2.0f)) *
             (0.001f * SC.half_travel_deg * 2.0f);
     l_cmd = std::round(l_cmd / (0.001f * SC.half_travel_deg * 2.0f)) *
@@ -3613,8 +3622,6 @@ int main(int argc, char** argv) {
     p.motor_wt += (wt_t-p.motor_wt)*motor_alpha_legacy;
 
 #ifdef FW_SIL_COAXIAL
-    // 舵机卡死（--coax-servojam）：到达卡死时刻后锁存当时实际角并保持；
-    // 下方 F4 会覆盖 roll，即故障注入优先级更高。
     if (g_coax_servojam != 0)
     {
       const float jam_at = (g_coax_servojam_at_s >= 0.0f)
@@ -3631,15 +3638,9 @@ int main(int argc, char** argv) {
       }
     }
 #endif
-    // 故障注入：F4 上摆卡死（冻结在 +8°）；F3/5 的推力损失在构造 PropulsionState 后
-    // 乘到“有效转速”上（只作用于本拍 wrench，不改变电机状态，避免逐拍复利）。
     if (fault == 4 && t > fault_at) {
-      // ★ 2026-11-08：用 g_fault4_deg 而非硬编码 8°，与 runRealNavLoop 一致。
-      //   此前有两处独立实现，只改一处会导致 --fault4-deg 在纵列环境无效。
       p.servo_f = g_fault4_deg * 0.017453292f;
     }
-
-    // 阵风：20-25s 侧风 3 m/s（以 NED 侧向力体现）；--no-wind 时关闭
     p.wind[1]=(wind_on && t>20 && t<25)?3.0f*P.m:0.0f;
 #ifdef FW_SIL_COAXIAL
     g_coax_motor_loss1 = 1.0f;
@@ -3648,7 +3649,6 @@ int main(int argc, char** argv) {
       g_coax_motor_loss1 = loss;
       if (fault == 5) g_coax_motor_loss2 = loss;
     }
-    SixDOFWrench wr{};
     if (g_coax_plant_model == 0)
     {
       wr = computeCoaxialWrench(p);
@@ -3666,15 +3666,23 @@ int main(int argc, char** argv) {
     }
 #else
     PropulsionState ps{p.motor_wf,p.motor_wt,p.servo_f,p.servo_t};
-    // 故障注入：fault 3 = 单发（前）推力保留 loss；fault 5 = 双发同时损失
     if ((fault == 3 || fault == 5) && t > fault_at) {
       ps.wf *= loss;
       if (fault == 5) ps.wt *= loss;
     }
-    SixDOFWrench wr=computeWrench(ps,P);
+    wr=computeWrench(ps,P);
 #endif
-    p.step(wr,dt);
+  };
 
+  // 模块 5：被控对象积分
+  modules.plant = [&](float t, int k, float dt)
+  {
+    p.step(wr,dt);
+  };
+
+  // 每拍末尾：周期日志 + 姿态统计
+  modules.post = [&](float t, int k)
+  {
     if ((k%200)==0) {
       float r,pitch,yaw; p.euler(r,pitch,yaw);
       if (fabsf(r*57.29578f)>max_roll) max_roll=fabsf(r*57.29578f);
@@ -3690,7 +3698,9 @@ int main(int argc, char** argv) {
                   ch1_output,ch2_output,ch3_output,ch4_output,(int)s.gnss_valid,
                   (int)g_actuator_thrust_loss,(int)g_actuator_servo_jam,(int)kFlightCtrlParams.inertia_comp_mask);
     }
-  }
+  };
+
+  bfs::sil::runSilLoop(dt, steps, modules);
   const double rms_roll = n_att ? std::sqrt(sum_roll2/n_att) : 0.0;
   const double rms_pitch = n_att ? std::sqrt(sum_pitch2/n_att) : 0.0;
   std::printf("[fw_sil_env] seed=%d manual=%d coupled=%d fault=%d mask=%d "

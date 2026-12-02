@@ -22,6 +22,8 @@
 // 仅替换 STM32/Arduino 外设、传感器、执行器反馈，控制链仍是固件原码。
 // ============================================================
 #include "state_data.h"
+#include "sil_flight_state.h" // 飞行状态前置条件集中声明（禁止手抄）
+#include "sil_runner.h"       // 五模块公共运行器
 #include "flight_control.h"
 #include "TandemVec_Propulsion.h"
 #include "TandemVec_Config.h"
@@ -99,41 +101,50 @@ int main(int argc, char **argv) {
   const float w_hover = P.wMax * 0.5f;
   Motor mf(w_hover), mt(w_hover);
 
-  isLinkUp = true;
-  failsafe_in_flight = false;
-  nav_system_initialized = true;
-  // 2026-11-07 修复：首次解锁门（flight_control.cpp `#ifndef FW_SIL_REAL_NAV`）
-  // 要求 `g_ekf_converged && nav_system_initialized`；本 SIL 用注入传感器直接
-  // 构造飞行状态，语义上等价于"EKF 已收敛"。不显式置位时，该入口在 2026-11-05
-  // 升级后一直无法解锁（实测 unlock=0、电机 0%、自由落体），README 里的定高
-  // 数据是加门之前测的。
-  g_ekf_converged = true;
-  g_ekf_converged_s = 10.0f;
-  is_origin_lla_set = true;
-  origin_lat_deg = 28.2; origin_lon_deg = 112.9; origin_alt_m = 50.0;
+  // 首次解锁门要求 g_ekf_converged && nav_system_initialized；本 SIL 用注入传感器
+  // 直接构造飞行状态，语义上等价于"EKF 已收敛"。
+  // 历史：2026-11-05 升级后本入口曾一直无法解锁（unlock=0、自由落体），11-07 修；
+  // 但同一 bug 当时只在 main/singleedf 两处修，guidance/mode_main 漏到 12-03。
+  // 现在前置条件集中在 sil_flight_state.h，守卫禁止再手抄。
+  bfs::sil::declareFlightReady();
 
   const float dt = 0.005f;
   const int steps = int(40.0f / dt);
   bool alt_cmd_sent = false;
 
-  for (int k = 0; k < steps; ++k) {
-    const float t = k * dt;
-    if (manual) {
+  // 五模块闭环：指令输入 → 传感注入 → 固件 → 执行器 → 被控对象
+  SixDOFWrench wr{};
+  bfs::sil::SilModules modules;
+
+  // 模块 1：指令输入（手动阶跃或 AUTO_ALTITUDE）
+  modules.command = [&](float t, int k)
+  {
+    if (manual)
+    {
       const uint16_t roll = (t > 10.0f && t < 15.0f) ? 1600 : 1500;
       const uint16_t pitch = (t > 20.0f && t < 25.0f) ? 1600 : 1500;
       set_rc((t < 1.0f) ? 1000 : 1500, 1000, t >= 0.5f, roll, pitch);
-    } else {
+    }
+    else
+    {
       set_rc((t < 1.0f) ? 1000 : 1500, (t < 2.0f) ? 1300 : 1500, t >= 0.5f);
     }
-    feed_sensors(body);
-    runGNCExecutive();
+  };
 
-    if (!manual && !alt_cmd_sent && t >= 2.0f) {
-      target_altitude = 10.0f;   // 等价于一次定高指令
+  // 模块 3：传感注入
+  modules.sensor = [&](float t, int k)
+  {
+    feed_sensors(body);
+  };
+
+  // 模块 4：执行器响应（含定高指令下发 + 舵机/电机解算）
+  modules.actuator = [&](float t, int k, float dt)
+  {
+    if (!manual && !alt_cmd_sent && t >= 2.0f)
+    {
+      target_altitude = 10.0f; // 等价于一次定高指令
       alt_cmd_sent = true;
     }
-
-    // ch1/ch2: 舵机百分比；ch3/ch4: 电机百分比。
     const float upper = (ch1_output - (50.0f + SC.zero_roll_pct)) *
                         SC.half_travel_deg /
                         (50.0f * (SC.teeth_gimbal / SC.teeth_servo) * SC.dir_roll) *
@@ -142,14 +153,24 @@ int main(int argc, char **argv) {
                         SC.half_travel_deg /
                         (50.0f * (SC.teeth_gimbal / SC.teeth_servo) * SC.dir_pitch) *
                         0.017453292f;
-
+    // 历史定高基线用平方口径（油门线性 → 转速线性），与 guidance 的 √ 口径不同，勿改。
     mf.set((ch3_output / 100.0f) * P.wMax);
     mt.set((ch4_output / 100.0f) * P.wMax);
     PropulsionState ps{mf.step(dt), mt.step(dt), upper, lower};
-    SixDOFWrench wr = computeWrench(ps, P);
-    body.step(wr, dt);
+    wr = computeWrench(ps, P);
+  };
 
-    if ((k % 200) == 0) {
+  // 模块 5：被控对象积分
+  modules.plant = [&](float t, int k, float dt)
+  {
+    body.step(wr, dt);
+  };
+
+  // 每拍末尾：周期日志
+  modules.post = [&](float t, int k)
+  {
+    if ((k % 200) == 0)
+    {
       float r, p, y;
       body.euler(r, p, y);
       std::printf("t=%5.1f alt=%6.2f roll=%7.2f pitch=%7.2f yaw=%7.2f "
@@ -158,6 +179,8 @@ int main(int argc, char **argv) {
                   ch1_output, ch2_output, ch3_output, ch4_output,
                   (int)g_current_flight_mode, (int)g_is_unlocked);
     }
-  }
+  };
+
+  bfs::sil::runSilLoop(dt, steps, modules);
   return 0;
 }

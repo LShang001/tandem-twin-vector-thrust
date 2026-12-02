@@ -7,6 +7,15 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN_DIR="${BIN_DIR:-${TMPDIR:-/tmp}/tv_fcs_fw_sil_coax}"
 CXX="${CXX:-g++}"
 CC="${CC:-gcc}"
+# CC 未显式指定且默认 gcc 不在 PATH 时，从 CXX 同目录推导（MinGW 的 gcc 与 g++ 同目录）。
+# 否则 run_all_airframes.sh 只设 CXX 时共轴这一步会因 `gcc: command not found` 失败。
+if ! command -v "$CC" >/dev/null 2>&1; then
+  cxx_path="$(command -v "$CXX" 2>/dev/null || true)"
+  if [ -n "$cxx_path" ]; then
+    cand="$(dirname "$cxx_path")/$(basename "$cxx_path" | sed 's/g++/gcc/')"
+    [ -x "$cand" ] && CC="$cand"
+  fi
+fi
 OPT="${OPT:--O2}"
 # 宿主 SIL 固定标量 Eigen 路径（与 build_incremental.sh 同口径）。
 EIGEN_SIL_FLAGS="${EIGEN_SIL_FLAGS:--DEIGEN_DONT_VECTORIZE -DEIGEN_DONT_PARALLELIZE}"

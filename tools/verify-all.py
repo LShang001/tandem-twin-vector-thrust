@@ -55,6 +55,11 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
         ("分配层对拍", [PY, "tools/check-allocation-parity.py"], ROOT),
         ("坐标系 @frame 标注", [PY, "tools/check-frame-refs.py"], ROOT),
         ("SIL 覆盖审计", [PY, "tools/check-sil-coverage.py"], ROOT),
+        # 2026-12-03 加：SIL 入口的解锁前置条件必须走 declareFlightReady()，固件首次
+        # 解锁门不得被 SIL 宏旁路。此前 6 个入口手抄前置条件，同一 bug 11-07 修过一次
+        # 只修 2 处，guidance/mode_main 漏到 12-03；且门被 #ifndef FW_SIL_REAL_NAV 旁路，
+        # 6 个脚本编出的 SIL 固件没这道门、5 个有——同一个固件两种行为。
+        ("SIL 解锁前置条件", [PY, "tools/check-sil-prereq.py"], ROOT),
         # 2026-11-09 加：同一个物理串口不能被两个用途抢（DBG 文本 vs 协议二进制）。
         # 调 MAVLink 时往 USB 调试口叠镜像帧，导致抓包三流混杂、误判「不发心跳」。
         ("串口用途冲突", [PY, "tools/check-uart-conflicts.py"], ROOT),

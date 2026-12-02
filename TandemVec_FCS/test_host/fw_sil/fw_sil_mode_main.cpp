@@ -23,6 +23,7 @@
 #include "TandemVec_Config.h"
 #include "flight_control.h"
 #include "state_data.h"
+#include "sil_flight_state.h" // 飞行状态前置条件集中声明（禁止手抄）
 
 #include <cmath>
 #include <cstdio>
@@ -97,16 +98,9 @@ static void tick(float height_m, float north_m, float east_m)
 static void testPositionReentry()
 {
   std::printf("-- A. AUTO_POSITION 重入重锁 --\n");
-  isLinkUp = true;
-  failsafe_in_flight = false;
-  nav_system_initialized = true;
-  is_origin_lla_set = true;
-  origin_lat_deg = 28.2;
-  origin_lon_deg = 112.9;
-  origin_alt_m = 50.0;
-  // 航向可观（导航层会把该标志清零）；默认值 true 是“未证明可观即降级”的安全向默认，
-  // 本场景要验证定点模式本身，所以显式模拟导航层已放行。
-  g_pos_hold_degraded = false;
+  // ★ 2026-12-03 前此处手抄前置条件漏了 g_ekf_converged（场景 B 有、A 没有）：
+  //   0.5 s 解锁请求被首次解锁门拒绝，整段测试在未解锁状态下跑。
+  bfs::sil::declareFlightReady();
   target_altitude = 10.0f;
 
   const float dt = 0.005f;
@@ -162,13 +156,8 @@ static void testPositionReentry()
 static void testRateIntegral()
 {
   std::printf("-- B. RATE_MODE 速率环积分 --\n");
-  isLinkUp = true;
-  failsafe_in_flight = false;
-  nav_system_initialized = true;
-  is_origin_lla_set = true;
-  // 本测试不走真实EKF，显式满足首次解锁门；否则解锁被拒，积分恒0。
-  g_ekf_converged = true;
-  g_nav_tilt_sigma_deg = 1.0f;
+  // 本测试不走真实 EKF，前置条件集中声明（见 sil_flight_state.h）；否则解锁被拒，积分恒 0。
+  bfs::sil::declareFlightReady();
   target_altitude = 10.0f;
 
   const float dt = 0.005f;

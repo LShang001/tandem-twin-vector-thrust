@@ -22,6 +22,8 @@
  *          docs/05-控制与分配/CTL-008-单涵道四燃气舵机型移植-2026-11-05.md
  */
 #include "state_data.h"
+#include "sil_flight_state.h" // 飞行状态前置条件集中声明（禁止手抄）
+#include "sil_runner.h"       // 五模块公共运行器
 #include "flight_control.h"
 #include "TandemVec_Config.h"
 #include "single_edf_plant.h"
@@ -119,23 +121,20 @@ int main(int argc, char **argv)
   }
   Body body;
 
-  isLinkUp = true;
-  failsafe_in_flight = false;
-  nav_system_initialized = true;
-  // 首次解锁门需要 EKF 收敛标志：SIL 用注入传感器直接构造飞行状态，
-  // 语义上等价于"EKF 已收敛"（同 fw_sil_main.cpp 的 2026-11-07 修复）。
-  g_ekf_converged = true;
-  g_ekf_converged_s = 10.0f;
-  is_origin_lla_set = true;
-  origin_lat_deg = 28.2; origin_lon_deg = 112.9; origin_alt_m = 50.0;
+  // 首次解锁门前置条件集中声明（见 sil_flight_state.h）
+  bfs::sil::declareFlightReady();
 
   const float dt = 0.005f;
   const int steps = int(40.0f / dt);
   bool alt_cmd_sent = false;
 
-  for (int k = 0; k < steps; ++k)
+  // 五模块闭环：指令输入 → 传感注入 → 固件 → 执行器 → 被控对象
+  SingleEdfActuators act{};
+  bfs::sil::SilModules modules;
+
+  // 模块 1：指令输入（手动阶跃或 AUTO_ALTITUDE）
+  modules.command = [&](float t, int k)
   {
-    const float t = k * dt;
     if (manual)
     {
       const uint16_t roll = (t > 10.0f && t < 15.0f) ? 1600 : 1500;
@@ -146,21 +145,36 @@ int main(int argc, char **argv)
     {
       set_rc((t < 1.0f) ? 1000 : 1500, (t < 2.0f) ? 1300 : 1500, t >= 0.5f);
     }
-    feed_sensors(body);
-    runGNCExecutive();
+  };
 
+  // 模块 3：传感注入
+  modules.sensor = [&](float t, int k)
+  {
+    feed_sensors(body);
+  };
+
+  // 模块 4：执行器响应（定高指令下发 + 舵 PWM% 反解物理舵角/油门）
+  modules.actuator = [&](float t, int k, float dt)
+  {
     if (!manual && !alt_cmd_sent && t >= 2.0f)
     {
       target_altitude = 10.0f; // 等价于一次定高指令
       alt_cmd_sent = true;
     }
-
     const float ch_pct[4] = {ch1_output, ch2_output, ch3_output, ch4_output};
-    // throttlePercent 是固件在单涵道 mix 出口回填的最终油门（含联锁后的值），
-    // 与下发到推进器的那一路同源（见 flight_control.cpp 单涵道分支末尾）。
-    const SingleEdfActuators act = decode_actuators(ch_pct, throttlePercent);
-    body.step(act, dt);
+    // throttlePercent 是固件单涵道 mix 出口回填的最终油门（含联锁后的值）。
+    act = decode_actuators(ch_pct, throttlePercent);
+  };
 
+  // 模块 5：被控对象积分
+  modules.plant = [&](float t, int k, float dt)
+  {
+    body.step(act, dt);
+  };
+
+  // 每拍末尾：周期日志
+  modules.post = [&](float t, int k)
+  {
     if ((k % 200) == 0)
     {
       float r, p, y;
@@ -168,10 +182,12 @@ int main(int argc, char **argv)
       std::printf("t=%5.1f alt=%6.2f roll=%7.2f pitch=%7.2f yaw=%7.2f "
                   "vane=(%.1f,%.1f,%.1f,%.1f) thr=%.1f%% mode=%d unlock=%d\n",
                   t, -body.pos_d, r * 57.29578f, p * 57.29578f, y * 57.29578f,
-                  ch_pct[0], ch_pct[1], ch_pct[2], ch_pct[3],
+                  ch1_output, ch2_output, ch3_output, ch4_output,
                   throttlePercent,
                   (int)g_current_flight_mode, (int)g_is_unlocked);
     }
-  }
+  };
+
+  bfs::sil::runSilLoop(dt, steps, modules);
   return 0;
 }
