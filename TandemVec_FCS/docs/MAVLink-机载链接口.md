@@ -70,3 +70,34 @@
 | 上行 | 约 4 kB/s（50 Hz 指令） | 约 4% |
 
 余量充足，加消息不必先算带宽。
+
+## 八、验证
+
+判定与打包逻辑抽在 `include/OnboardMavProtocol.h`（纯函数，不依赖串口与全局量），
+固件与宿主测试共用同一份实现。
+
+```
+cd TandemVec_FCS
+g++ -std=c++17 -Iinclude -Ilib/MAVLink test_host/test_onboard_mavlink.cpp -o ../tmp/omav.exe
+../tmp/omav.exe                                          # 42 项断言
+py -3.12 tools/verify_onboard_mavlink.py --exe ../tmp/omav.exe   # 13 项 pymavlink 交叉验证
+```
+
+两层验证的分工：C 侧断言只证明内部自洽；pymavlink 用标准库解析固件真实打包的帧，
+证明对端接进来看到的是同一个意思。帧长、CRC、字段顺序任何一处不对，pymavlink
+直接解不出或字段错位。
+
+实测记录（2026-12-03）：
+
+| 项 | 结果 |
+|---|---|
+| 载荷长度 | 51 字节，以库定义为准（手算字段是 53，v2 扩展字段会被截断，别按字段手算） |
+| 连续 200 帧 | 全部解出，粘包不丢帧 |
+| 帧间插噪声 | 50 帧全部解出 |
+| 半包截断 | 最坏丢一帧后自动恢复；50 Hz 下 20 ms，500 ms 超时窗口内有 25 帧，不影响控制 |
+| CRC 损坏 | 该帧丢弃，后续帧正常 |
+
+制导 SIL 联仿（`build_and_run_guidance.sh`）在本机 MinGW 下编不过——入口用了
+`fcntl`/`O_NONBLOCK` 等 POSIX 接口，需要在 WSL 里跑。机载链 MAVLink 分支本身不在
+SIL 编译集合内（SIL 只编 `flight_control.cpp`、`navigation_task.cpp`、`state_data.cpp`），
+所以这段的验证完全靠上面两层宿主测试，上板抓帧仍是最后一步。

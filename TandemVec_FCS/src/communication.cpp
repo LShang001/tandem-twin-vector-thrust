@@ -31,6 +31,7 @@
 #include "sensor_imu.h"
 #include "mag_reference.h" // 站点磁偏运行时副本（DBG magdec，2026-11-07）
 #include "MAVLink.h"
+#include "OnboardMavProtocol.h" // 机载链帧语义纯函数层（宿主测试共用同一份判定）
 #include "mavlink_rc.h"   // MAVLink RC 输入解析（与 CRSF 二选一，DBG `rcproto` 切换）
 #include "rc_mav_telem.h" // RC=MAVLink 时的遥测下行（ELRS 翻译白名单消息）
 #include "ano_params.h"   // AnoCom 参数在线读写（0xE0/0xE1 完整实现）
@@ -2141,15 +2142,7 @@ static void onboardMavSendHeartbeat()
   case AUTO_POSITION: base_mode |= MAV_MODE_FLAG_AUTO_ENABLED; break;
   case GUIDED:        base_mode |= MAV_MODE_FLAG_GUIDED_ENABLED; break;
   }
-  uint32_t custom_mode = 0U;
-  switch (mode)
-  {
-  case MANUAL:        custom_mode = 0U; break; // STABILIZE
-  case AUTO_ALTITUDE: custom_mode = 2U; break; // ALT_HOLD
-  case AUTO_POSITION: custom_mode = 5U; break; // LOITER
-  case GUIDED:        custom_mode = 4U; break; // GUIDED
-  default:            custom_mode = 0U; break;
-  }
+  uint32_t custom_mode = bfs::onboard_mav::customModeOf(static_cast<uint8_t>(mode));
 
   mavlink_message_t m;
   mavlink_msg_heartbeat_pack(1, MAV_COMP_ID_AUTOPILOT1, &m,
@@ -2185,25 +2178,26 @@ static void onboardMavSendAutopilotVersion()
  */
 static void onboardMavSendPositionTarget()
 {
-  // 只在真正处于 GUIDED 时回传非零值。切出 GUIDED 后 guidance_accel_* 保留
-  // 最后一条指令（全工程只在进入 GUIDED 首拍清零），直接回传会让上位机
-  // 误以为飞控还在追一个早已作废的加速度。
+  // 非制导模式一律给 0：切出制导后 guidance_accel_* 保留最后一条指令
+  // （全工程只在进入制导首拍清零），原样回传会让上位机误以为还在追作废目标。
+  // 打包（含 z 取负）走纯函数层，与宿主测试共用同一份实现。
   const bool guided_active = (g_current_flight_mode == GUIDED);
-  const float a_n = guided_active ? guidance_accel_N_cmd : 0.0f;
-  const float a_e = guided_active ? guidance_accel_E_cmd : 0.0f;
-  const float a_u = guided_active ? guidance_accel_U_cmd : 0.0f;
+  float afx = 0.0f, afy = 0.0f, afz = 0.0f;
+  bfs::onboard_mav::packAccelTarget(guided_active,
+                                    guidance_accel_N_cmd,
+                                    guidance_accel_E_cmd,
+                                    guidance_accel_U_cmd,
+                                    &afx, &afy, &afz);
 
   mavlink_message_t m;
   mavlink_msg_position_target_local_ned_pack(
       1, MAV_COMP_ID_AUTOPILOT1, &m,
       (uint32_t)millis(),
       MAV_FRAME_LOCAL_NED,
-      0x33,                      // 只给加速度
-      0.0f, 0.0f, 0.0f,          // 位置不使用
-      0.0f, 0.0f, 0.0f,          // 速度不使用
-      a_n,                       // afx（北）
-      a_e,                       // afy（东）
-      -a_u,                      // afz（下，故取负）
+      bfs::onboard_mav::kTargetTypeMask, // 只给加速度
+      0.0f, 0.0f, 0.0f,                  // 位置不使用
+      0.0f, 0.0f, 0.0f,                  // 速度不使用
+      afx, afy, afz,
       0.0f, 0.0f);
   onboardMavSend(m);
 }
@@ -2457,44 +2451,37 @@ static void handleGuidanceCommandsMavlink()
     mavlink_set_position_target_local_ned_t sp;
     mavlink_msg_set_position_target_local_ned_decode(&msg, &sp);
 
-    // 坐标系必须是 LOCAL_NED。body 系（8/9）会被当成本地系直接用，
-    // 方向全错且不报错——这是最隐蔽的一类误操作，明确拒收。
-    if (sp.coordinate_frame != MAV_FRAME_LOCAL_NED)
+    // 判定走纯函数层：坐标系 → 掩码 → 数值，顺序固定，
+    // 与宿主机测试 test_onboard_mavlink.cpp 共用同一份实现。
+    bfs::onboard_mav::AccelCommand cmd;
+    const bfs::onboard_mav::UplinkVerdict verdict =
+        bfs::onboard_mav::decodeAccelCommand(
+            sp.coordinate_frame, sp.type_mask, sp.afx, sp.afy, sp.afz,
+            MAX_SAFE_ACCEL_XY, MAX_SAFE_ACCEL_Z, &cmd);
+
+    if (verdict != bfs::onboard_mav::UplinkVerdict::kAccept)
     {
       g_guidance_rx_bad++;
       g_onboard_mav_rx_reject++;
-      onboardMavReportReject("guidance frame rejected: need LOCAL_NED");
+      switch (verdict)
+      {
+      case bfs::onboard_mav::UplinkVerdict::kRejectFrame:
+        // body 系（8/9）被当成本地系用会方向全错且不报错，是最隐蔽的一类误操作
+        onboardMavReportReject("guidance frame rejected: need LOCAL_NED");
+        break;
+      case bfs::onboard_mav::UplinkVerdict::kRejectMask:
+        onboardMavReportReject("guidance frame rejected: accel-only mask required");
+        break;
+      default:
+        onboardMavReportReject("guidance frame rejected: NaN or out of range");
+        break;
+      }
       continue;
     }
 
-    // 只认加速度：位置/速度/偏航/偏航率必须全部 IGNORE
-    const uint16_t kAccelOnlyMask = (1u << 0) | (1u << 1) | (1u << 4) | (1u << 5);
-    if ((sp.type_mask & kAccelOnlyMask) != kAccelOnlyMask)
-    {
-      g_guidance_rx_bad++;   // 带位置/速度目标的帧：不支持，明确拒收
-      g_onboard_mav_rx_reject++;
-      onboardMavReportReject("guidance frame rejected: accel-only mask required");
-      continue;
-    }
-
-    // NED -> 本机口径：afx=N, afy=E, afz=D（向下），转 Up 取负
-    const float acc_N = sp.afx;
-    const float acc_E = sp.afy;
-    const float acc_U = -sp.afz;
-
-    const bool is_valid =
-        isfinite(acc_U) && isfinite(acc_E) && isfinite(acc_N) &&
-        (fabsf(acc_E) < MAX_SAFE_ACCEL_XY) &&
-        (fabsf(acc_N) < MAX_SAFE_ACCEL_XY) &&
-        (fabsf(acc_U) < MAX_SAFE_ACCEL_Z);
-
-    if (!is_valid)
-    {
-      g_guidance_rx_bad++;
-      g_onboard_mav_rx_reject++;
-      onboardMavReportReject("guidance frame rejected: NaN or out of range");
-      continue;
-    }
+    const float acc_N = cmd.n;
+    const float acc_E = cmd.e;
+    const float acc_U = cmd.u;
 
     guidance_accel_U_cmd = acc_U;
     guidance_accel_E_cmd = acc_E;
