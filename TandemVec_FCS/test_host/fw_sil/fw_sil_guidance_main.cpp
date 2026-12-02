@@ -225,6 +225,8 @@ int main(int argc, char **argv)
   g_gyro_bias = (argc > 7) ? (float)std::atof(argv[7]) : 0.0f;
   const float pos_step_n = (argc > 8) ? (float)std::atof(argv[8]) : 0.0f;
   const char *test_mode = (argc > 9) ? argv[9] : "auto";
+  // 时长可传（默认 60 s）：调闭环时用 10 s 快速迭代，不必每次等满一分钟
+  const float sim_seconds = (argc > 10) ? (float)std::atof(argv[10]) : 60.0f;
   const bool mode_fwd = (std::strcmp(test_mode, "fwd") == 0);
   const bool mode_stick_roll = (std::strcmp(test_mode, "stick_roll") == 0);
   const bool mode_stick_rate = (std::strcmp(test_mode, "stick_rate") == 0);
@@ -272,11 +274,16 @@ int main(int argc, char **argv)
   isLinkUp = true;
   failsafe_in_flight = false;
   nav_system_initialized = true;
+  // ★ 首次解锁门要求 g_ekf_converged（flight_control 步骤 2：nav_ready =
+  //   g_ekf_converged && nav_system_initialized）。本入口直接构造理想飞行状态、
+  //   不跑 6 s EKF 收敛，漏掉这一项会让 arm 永远为 0、电机恒 0、plant 自由落体
+  //   （2026-12-03 实测：mode=GUIDED、sf_up=15.79 都对，唯独 arm=0）。
+  g_ekf_converged = true;
   is_origin_lla_set = true;
   origin_lat_deg = 28.2; origin_lon_deg = 112.9; origin_alt_m = 50.0;
 
   const float dt = 0.005f;
-  const int steps = int(60.0f / dt);
+  const int steps = int(sim_seconds / dt);
   bool got_command = false;
   float acc_u = 0.0f, acc_e = 0.0f, acc_n = 0.0f;
   int cmd_count = 0;
@@ -389,11 +396,13 @@ int main(int argc, char **argv)
       float r, p, y;
       body.euler(r, p, y);
       std::printf("t=%5.1f alt=%7.2f vz=%6.2f n=%7.3f e=%7.3f roll=%6.2f pitch=%6.2f "
-                  "rate_r=%6.1f mode=%d m1=%5.1f gU=%7.3f cmd=%d\n",
+                  "rate_r=%6.1f mode=%d m1=%5.1f gU=%7.3f cmd=%d "
+                  "arm=%d sf_up=%7.3f\n",
                   t, -body.pos_d, -body.vel_d, body.pos_n, body.pos_e,
                   r * 57.29578f, p * 57.29578f, body.omega[0] * 57.29578f,
                   (int)g_current_flight_mode, ch3_output, guidance_accel_U_cmd,
-                  cmd_count);
+                  cmd_count,
+                  (int)g_is_unlocked, gnc_tel.specific_force_up_mps2);
       std::fflush(stdout);
     }
   }
