@@ -45,11 +45,16 @@ def load_gnc(gnc_dir):
 
 class Bridge:
     def __init__(self, gnc, rx_port, tx_port, target, kp=1.2, kd=0.9,
-                 planner_kind="pd", minsnap_path="circle", use_ff=True):
+                 planner_kind="pd", minsnap_path="circle", use_ff=True, tracker="pd"):
         self.gs = gnc
         self.planner_kind = planner_kind
         self.minsnap_path = minsnap_path
         self.use_ff = use_ff
+        self.tracker = tracker
+        self.mpc = None
+        if tracker == "mpc":
+            import mpc_tracker
+            self.mpc = mpc_tracker.MPCTracker()
         # 无外部规划器时用标准重力常量作前馈（PD 回落）；有规划器时取其 g0。
         self.g0 = gnc.g0 if gnc is not None else 9.80665
         self.target = np.asarray(target, dtype=float)  # [up, east, north]
@@ -162,7 +167,12 @@ class Bridge:
 
         r_err = r_ref - state["r"]
         v_err = v_ref - state["v"]
-        a_cmd = a_ff + self.kp * r_err + self.kd * v_err
+        if self.tracker == "mpc" and self.mpc is not None:
+            import mpc_tracker
+            self.plan["g0"] = self.g0
+            a_cmd = mpc_tracker.command(self.mpc, self.plan, t_rel, state["r"], state["v"])
+        else:
+            a_cmd = a_ff + self.kp * r_err + self.kd * v_err
 
         # 水平/垂直限幅（与制导侧 ±1 m/s² 保守量级一致，可调）
         a_cmd = np.clip(a_cmd, -6.0, 6.0)
@@ -246,6 +256,8 @@ def main():
                     help="minsnap 航路模板")
     ap.add_argument("--no-ff", action="store_true",
                     help="关闭加速度前馈（对照实验：纯 PD 跟踪动态轨迹的滞后）")
+    ap.add_argument("--tracker", default="pd", choices=["pd", "mpc"],
+                    help="跟踪律：pd=前馈+PD；mpc=线性模型预测跟踪")
     ap.add_argument("--out", default="tmp/guidance_joint.csv")
     a = ap.parse_args()
 
@@ -257,7 +269,8 @@ def main():
         print("[bridge] --planner socp 需要 --gnc-dir", file=sys.stderr)
         return 2
     br = Bridge(gnc, a.rx_port, a.tx_port, a.target, kp=a.kp, kd=a.kd,
-                planner_kind=kind, minsnap_path=a.path, use_ff=not a.no_ff)
+                planner_kind=kind, minsnap_path=a.path, use_ff=not a.no_ff,
+                tracker=a.tracker)
     br.drop = a.drop
     print(f"[bridge] listening 127.0.0.1:{a.rx_port}, sending to :{a.tx_port}, "
           f"target={a.target} planner={kind}"

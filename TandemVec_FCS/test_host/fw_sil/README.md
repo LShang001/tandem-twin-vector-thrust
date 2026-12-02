@@ -86,6 +86,30 @@ py -3.12 test_host/fw_sil/minsnap_planner.py --selftest      # 离线自测
 py -3.12 test_host/fw_sil/run_trajplan.py --bin <fw_sil_guidance.exe>
 ```
 
+### 0.3 跟踪增益优化与模型预测跟踪控制（2026-12-03）
+
+前馈+PD 的 kp/kd 默认（1.2/0.9）偏保守。figure8 下扫增益（[`run_tracker_opt.py`](run_tracker_opt.py)）
+RMS 单调改善；再上线性 MPC（[`mpc_tracker.py`](mpc_tracker.py)）：双积分模型、滚动时域
+N=15、加速度箱约束按固件倾角权限（水平 2 m/s²），condensed QP 用 scipy L-BFGS-B
+解析梯度求解，取首步下发。离线理想双积分自测 RMS 0.018 m。
+
+| 配置 | 跟踪律 | RMS(m) | 沉降(m) |
+|---|---|---|---|
+| kp1.2/kd0.9 | 前馈+PD | 0.414 | 0.105 |
+| kp2.0/kd1.4 | 前馈+PD | 0.394 | 0.089 |
+| kp3.0/kd2.0 | 前馈+PD | 0.341 | 0.041 |
+| kp4.0/kd2.5 | 前馈+PD | 0.243 | 0.034 |
+| MPC | 模型预测 | 0.044 | 0.006 |
+
+MPC 比最优 PD 的 RMS 降 82%、沉降降 82%，且显式处理加速度约束、滚动 anticipates 参考。
+bridge 用 `--tracker mpc` 切换。边界：MPC 优势在外环动态跟踪；固件 GUIDED 内环滞后
+仍是底层限制，MPC 不能超越内环带宽；最大误差含解锁暂态对齐差异，稳态精度以 RMS/沉降为准。
+
+```bash
+py -3.12 test_host/fw_sil/mpc_tracker.py --selftest
+py -3.12 test_host/fw_sil/run_tracker_opt.py --bin <fw_sil_guidance.exe>
+```
+
 ## 1. 运行
 
 ```bash
