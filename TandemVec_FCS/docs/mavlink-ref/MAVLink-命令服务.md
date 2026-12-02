@@ -48,3 +48,5 @@
 | 其他 | ❌ MAV_RESULT_UNSUPPORTED |
 
 **所有命令一律回 COMMAND_ACK**（文档硬性要求）。
+
+> 上表只覆盖地面站口（Serial6）。机载链（Serial5）是另一套独立接口，命令集与拒收语义不同，见 [MAVLink-机载链接口](../MAVLink-机载链接口.md)。

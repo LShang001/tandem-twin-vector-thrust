@@ -222,6 +222,16 @@ static const uint8_t MAX_BYTES_PER_LOOP = 64;
 static const float MAX_SAFE_ACCEL_XY = 10.0f;
 static const float MAX_SAFE_ACCEL_Z = 10.0f;
 
+// ---- 机载链路 MAVLink 解析器通道（2026-12-03）----
+// MAVLink 的解析器状态按 channel 独立保存（MAVLINK_COMM_NUM_BUFFERS=4）。
+//   COMM_0 = Serial6 地面站（mavlink_bridge.cpp）
+//   COMM_1 = Serial1 MAVLink 遥控输入（mavlink_rc.cpp）
+//   COMM_2 = GNSS UBX 解析（sensor_peripheral.cpp）
+//   COMM_3 = 本机载链路（Serial5）
+// 机载链曾用 COMM_1，与 MAVLink RC 共用同一份解析器状态：两条串口同时开
+// MAVLink 时帧头会互相打断，两边都解不出。改用空闲的 COMM_3 彻底隔离。
+static constexpr uint8_t kOnboardMavChan = MAVLINK_COMM_3;
+
 // 串口发送非阻塞保护：TX 缓冲剩余空间不足时跳过本帧发送，避免阻塞控制环。
 // 统计各通道跳过次数，供调试参考（可通过 Serial8 查看）。
 static uint32_t ano_tx_skipped = 0;
@@ -2071,6 +2081,247 @@ void handleDataLogging()
  *        ④ `UPLINK_18FLOAT=0` 编译回 34 B/8 float 旧 G1 接口，字段与字节序逐字节不变。
  * @ref  PROTOCOL-001（Serial6 AnoCom，本帧为 Serial5 私有协议，不在其内）
  */
+// ========================================================================
+//  机载链路 MAVLink 扩展（2026-12-03）
+// ------------------------------------------------------------------------
+//  设计原则：只用标准消息与标准 MAV_CMD，不发明私有消息——这条链的价值
+//  就在于 pymavlink / MAVSDK / QGC 能直接接；发明私有消息等于放弃这个价值，
+//  那还不如直接用第一条私有协议。
+//
+//  下行（飞控 → 箭载机）：
+//    HEARTBEAT                 1 Hz  标准库判断"对端存在"的唯一依据
+//    LOCAL_POSITION_NED       100 Hz 位置 + 速度（NED，z 向下）
+//    ATTITUDE                 100 Hz 欧拉角 + 机体角速度
+//    POSITION_TARGET_LOCAL_NED 10 Hz 本机实际在追的加速度目标（供上位机核对）
+//    COMMAND_ACK              按需   上行命令的应答
+//    STATUSTEXT               按需   拒收/降级理由
+//  上行（箭载机 → 飞控）：
+//    SET_POSITION_TARGET_LOCAL_NED  纯加速度指令（唯一能进控制环的路径）
+//    COMMAND_LONG / PING / TIMESYNC / HEARTBEAT
+// ========================================================================
+
+/**
+ * @brief 机载口 MAVLink 下行唯一出口（非阻塞，缓冲不足整帧丢弃）
+ * @param[in] msg 已打包的消息
+ * @return true 已写入串口；false 缓冲不足跳过
+ * @note 与地面站口的 mavSend 分开：地面站口受 SET_MESSAGE_INTERVAL 门控，
+ *       机载口的频率由本机固定分频决定，不接受远端正改。
+ */
+static bool onboardMavSend(const mavlink_message_t &msg)
+{
+  uint8_t buf[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t len = mavlink_msg_to_send_buffer(buf, &msg);
+  if (ONBOARD_LINK_UART.availableForWrite() < static_cast<int>(len) + 4)
+  {
+    g_onboard_mav_tx_skip++;
+    return false;
+  }
+  ONBOARD_LINK_UART.write(buf, len);
+  g_onboard_mav_tx_frames++;
+  return true;
+}
+
+/**
+ * @brief 机载口 HEARTBEAT（1 Hz）：告诉上位机"飞控在线、当前什么模式"
+ * @note custom_mode 沿用 ArduPilot Copter 编号（0 稳定/2 定高/5 定点/4 制导），
+ *       上位机用标准库即可把数字翻译成模式名，不必自己维护映射表。
+ */
+static void onboardMavSendHeartbeat()
+{
+  const ControlMode mode = g_current_flight_mode;
+  uint8_t base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | MAV_MODE_FLAG_STABILIZE_ENABLED;
+  if (g_is_unlocked)
+  {
+    base_mode |= MAV_MODE_FLAG_SAFETY_ARMED;
+  }
+  switch (mode)
+  {
+  case MANUAL:        base_mode |= MAV_MODE_FLAG_MANUAL_INPUT_ENABLED; break;
+  case AUTO_ALTITUDE:
+  case AUTO_POSITION: base_mode |= MAV_MODE_FLAG_AUTO_ENABLED; break;
+  case GUIDED:        base_mode |= MAV_MODE_FLAG_GUIDED_ENABLED; break;
+  }
+  uint32_t custom_mode = 0U;
+  switch (mode)
+  {
+  case MANUAL:        custom_mode = 0U; break; // STABILIZE
+  case AUTO_ALTITUDE: custom_mode = 2U; break; // ALT_HOLD
+  case AUTO_POSITION: custom_mode = 5U; break; // LOITER
+  case GUIDED:        custom_mode = 4U; break; // GUIDED
+  default:            custom_mode = 0U; break;
+  }
+
+  mavlink_message_t m;
+  mavlink_msg_heartbeat_pack(1, MAV_COMP_ID_AUTOPILOT1, &m,
+                             MAV_TYPE_ROCKET, MAV_AUTOPILOT_ARDUPILOTMEGA,
+                             base_mode, custom_mode,
+                             g_is_unlocked ? MAV_STATE_ACTIVE : MAV_STATE_STANDBY);
+  onboardMavSend(m);
+}
+
+/** @brief 机载口回 AUTOPILOT_VERSION，供上位机首次连接判断固件类型与版本 */
+static void onboardMavSendAutopilotVersion()
+{
+  static const uint8_t custom[8] = {'T', 'V', 'E', 'C', 0, 0, 0, 0};
+  static const uint8_t uid2[18] = {0};
+  mavlink_message_t m;
+  mavlink_msg_autopilot_version_pack(
+      1, MAV_COMP_ID_AUTOPILOT1, &m,
+      0,             // capabilities：不承诺 mission / command-int 等未实现能力
+      0x00010000U,   // flight_sw_version 1.0
+      0, 0, 0,
+      custom, custom, custom,
+      0, 0, 0, uid2);
+  onboardMavSend(m);
+}
+
+/**
+ * @brief 机载口回传本机实际在追的加速度目标（10 Hz）
+ * @note ① type_mask=0x33：位置/速度/偏航/偏航率全部忽略，语义与上行掩码一致，
+ *         上位机可以用同一套字段表读自己发出去的东西被怎么理解。
+ *       ② MAVLink 的 z 向下为正，本机 guidance_accel_U_cmd 向上为正，取负。
+ *       ③ 这份值是"本拍真正进控制环的指令"，不是原始帧——被限幅后的值，
+ *         上位机据此可以看出自己的指令有没有被钳。
+ */
+static void onboardMavSendPositionTarget()
+{
+  // 只在真正处于 GUIDED 时回传非零值。切出 GUIDED 后 guidance_accel_* 保留
+  // 最后一条指令（全工程只在进入 GUIDED 首拍清零），直接回传会让上位机
+  // 误以为飞控还在追一个早已作废的加速度。
+  const bool guided_active = (g_current_flight_mode == GUIDED);
+  const float a_n = guided_active ? guidance_accel_N_cmd : 0.0f;
+  const float a_e = guided_active ? guidance_accel_E_cmd : 0.0f;
+  const float a_u = guided_active ? guidance_accel_U_cmd : 0.0f;
+
+  mavlink_message_t m;
+  mavlink_msg_position_target_local_ned_pack(
+      1, MAV_COMP_ID_AUTOPILOT1, &m,
+      (uint32_t)millis(),
+      MAV_FRAME_LOCAL_NED,
+      0x33,                      // 只给加速度
+      0.0f, 0.0f, 0.0f,          // 位置不使用
+      0.0f, 0.0f, 0.0f,          // 速度不使用
+      a_n,                       // afx（北）
+      a_e,                       // afy（东）
+      -a_u,                      // afz（下，故取负）
+      0.0f, 0.0f);
+  onboardMavSend(m);
+}
+
+/**
+ * @brief 机载口 COMMAND_LONG 分发（每条必回 COMMAND_ACK）
+ * @param[in] src 原始 COMMAND_LONG 消息
+ * @note 解锁与飞行模式仍由遥控硬判定（CH5/CH7），这里明确回 DENIED 并说明理由，
+ *       比回 UNSUPPORTED 准确——上位机能区分"不认识这条命令"和"认识但不许做"，
+ *       不必靠超时猜。
+ */
+static void onboardMavHandleCommandLong(const mavlink_message_t &src)
+{
+  mavlink_command_long_t cmd;
+  mavlink_msg_command_long_decode(&src, &cmd);
+  g_onboard_mav_rx_cmd++;
+
+  uint8_t result = MAV_RESULT_UNSUPPORTED;
+  const char *reason = nullptr;
+
+  switch (cmd.command)
+  {
+  case MAV_CMD_COMPONENT_ARM_DISARM:  // 400
+    result = MAV_RESULT_DENIED;
+    reason = "arm via RC only";
+    break;
+
+  case MAV_CMD_DO_SET_MODE:  // 176
+    // 模式由遥控通道每拍判定，且失控保护/航向不可观也会改模式；
+    // 外部再插一手会与这些保护打架，本版不开放。
+    result = MAV_RESULT_DENIED;
+    reason = "mode via RC only";
+    break;
+
+  case MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN:  // 246
+    result = MAV_RESULT_DENIED;
+    reason = "reboot via GCS only";
+    break;
+
+  case MAV_CMD_REQUEST_MESSAGE:  // 512
+  {
+    const uint32_t mid = (uint32_t)cmd.param1;
+    if (mid == MAVLINK_MSG_ID_AUTOPILOT_VERSION || mid == 0U)
+    {
+      onboardMavSendAutopilotVersion();
+      result = MAV_RESULT_ACCEPTED;
+    }
+    break;
+  }
+
+  default:
+    break;
+  }
+
+  mavlink_message_t ack;
+  mavlink_msg_command_ack_pack(1, MAV_COMP_ID_AUTOPILOT1, &ack,
+                               cmd.command, result, 0, 0, 0, 0);
+  onboardMavSend(ack);
+  if (reason != nullptr)
+  {
+    // 理由同时进地面站口的 STATUSTEXT 队列：现场有人看得到，不必翻上位机日志
+    mavlinkSendStatustext(MAV_SEVERITY_WARNING, reason);
+  }
+}
+
+// 上位机心跳最近时刻（仅用于链路观察，不参与控制权判定）
+static uint32_t s_onboard_peer_last_ms = 0;
+
+/**
+ * @brief 拒收上报节流：被拒帧不能逐帧刷 STATUSTEXT（500 Hz 会打爆队列）
+ * @param[in] why 拒收理由（≤50 B）
+ * @note 每累计 100 次拒收，或距上次上报超过 5 s，才发一条。
+ *       地面站口的 STATUSTEXT 队列只有 4 条，必须省着用。
+ */
+static void onboardMavReportReject(const char *why)
+{
+  static uint32_t s_rej_count = 0;
+  static uint32_t s_last_report_ms = 0;
+  s_rej_count++;
+  const uint32_t now = millis();
+  if (s_rej_count >= 100U || (uint32_t)(now - s_last_report_ms) > 5000U)
+  {
+    s_rej_count = 0;
+    s_last_report_ms = now;
+    // 双路：地面站口入队（现场有人看得到），机载口直发（上位机能立刻知道
+    // 自己的指令为什么没生效，不必靠"看起来没动"去猜）。
+    mavlinkSendStatustext(MAV_SEVERITY_WARNING, why);
+    mavlink_message_t msg;
+    mavlink_msg_statustext_pack(1, MAV_COMP_ID_AUTOPILOT1, &msg,
+                                MAV_SEVERITY_WARNING, why, 0, 0);
+    onboardMavSend(msg);
+  }
+}
+
+/**
+ * @brief 检测退出 GUIDED 的边沿并上报原因（小脑告诉大脑"我降级了"）
+ * @note 上位机看不到遥控器，也无法从状态量分辨"被操作员切走"和"制导超时"。
+ *       这里在模式变化的当拍发一条 STATUSTEXT，把原因直接说清楚。
+ *       100 Hz 每拍只做一次枚举比较，开销可忽略。
+ */
+static void onboardMavDetectModeDrop()
+{
+  static ControlMode s_prev = MANUAL;
+  const ControlMode now = g_current_flight_mode;
+  if (s_prev == GUIDED && now != GUIDED)
+  {
+    const bool timeout =
+        (uint32_t)(millis() - last_guidance_command_millis) > GUIDANCE_CMD_TIMEOUT_MS;
+    const char *txt = timeout ? "GUIDED timeout -> MANUAL"
+                              : "GUIDED exited by RC";
+    mavlink_message_t msg;
+    mavlink_msg_statustext_pack(1, MAV_COMP_ID_AUTOPILOT1, &msg,
+                                MAV_SEVERITY_WARNING, txt, 0, 0);
+    onboardMavSend(msg);
+  }
+  s_prev = now;
+}
+
 /**
  * @brief 机载电脑下行（MAVLink 版，100Hz）：LOCAL_POSITION_NED + ATTITUDE
  *
@@ -2082,11 +2333,29 @@ void handleDataLogging()
  *
  * @note    MAVLink 的 z 轴是 NED 的下（Down），本机 estimated_height / 
  *          estimated_velocity 是 Up 正，所以取负。
- *          通道号 MAVLINK_COMM_1：COMM_0 被 Serial6 地面站占用，
- *          COMM_2 被 sensor_peripheral 的 GNSS 解析占用。
+ *          通道号 kOnboardMavChan（=MAVLINK_COMM_3）：COMM_0 是 Serial6 地面站，
+ *          COMM_1 是 Serial1 的 MAVLink 遥控输入，COMM_2 是 GNSS 解析，
+ *          只剩 COMM_3。机载链曾用 COMM_1，与遥控共用解析器状态会互相打断帧。
  */
 static void sendPositionVelocityDataMavlink()
 {
+  // 低频帧先发：缓冲吃紧时先牺牲高频位置/姿态帧，保住心跳与目标回传——
+  // 心跳一丢，上位机的标准库会直接把整条链判成掉线。
+  static uint32_t s_tick = 0;
+  s_tick++;
+
+  // 模式降级优先上报：上位机需要在第一时间知道控制权已经不在自己这边
+  onboardMavDetectModeDrop();
+
+  if ((s_tick % 100U) == 0U)
+  {
+    onboardMavSendHeartbeat();      // 1 Hz @100 Hz 调用
+  }
+  if ((s_tick % 10U) == 0U)
+  {
+    onboardMavSendPositionTarget(); // 10 Hz
+  }
+
   // 两条帧各 40 B，留够 100 B 余量再发，避免半帧写出
   if (ONBOARD_LINK_UART.availableForWrite() < 100)
   {
@@ -2137,11 +2406,49 @@ static void handleGuidanceCommandsMavlink()
     const uint8_t byte_in = (uint8_t)ONBOARD_LINK_UART.read();
     processed++;
 
-    if (mavlink_parse_char(MAVLINK_COMM_1, byte_in, &msg, &status) !=
+    if (mavlink_parse_char(kOnboardMavChan, byte_in, &msg, &status) !=
         MAVLINK_FRAMING_OK)
     {
       continue;
     }
+
+    // 命令与时间同步先分派：这些不进控制环，但必须应答
+    switch (msg.msgid)
+    {
+    case MAVLINK_MSG_ID_COMMAND_LONG:
+      onboardMavHandleCommandLong(msg);
+      continue;
+
+    case MAVLINK_MSG_ID_PING:  // 4：原样回送 time_usec/seq，上位机测往返延迟
+    {
+      mavlink_ping_t ping;
+      mavlink_msg_ping_decode(&msg, &ping);
+      mavlink_message_t rep;
+      mavlink_msg_ping_pack(1, MAV_COMP_ID_AUTOPILOT1, &rep,
+                            ping.time_usec, ping.seq, msg.sysid, msg.compid);
+      onboardMavSend(rep);
+      continue;
+    }
+
+    case MAVLINK_MSG_ID_TIMESYNC:  // 111：tc1 原样回送，上位机算两机时钟偏差
+    {
+      mavlink_timesync_t ts;
+      mavlink_msg_timesync_decode(&msg, &ts);
+      mavlink_message_t rep;
+      mavlink_msg_timesync_pack(1, MAV_COMP_ID_AUTOPILOT1, &rep,
+                                ts.tc1, 0, msg.sysid, msg.compid);
+      onboardMavSend(rep);
+      continue;
+    }
+
+    case MAVLINK_MSG_ID_HEARTBEAT:  // 1：只记时刻，不据此改变控制权
+      s_onboard_peer_last_ms = millis();
+      continue;
+
+    default:
+      break;
+    }
+
     if (msg.msgid != MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED)
     {
       continue;
@@ -2150,11 +2457,23 @@ static void handleGuidanceCommandsMavlink()
     mavlink_set_position_target_local_ned_t sp;
     mavlink_msg_set_position_target_local_ned_decode(&msg, &sp);
 
+    // 坐标系必须是 LOCAL_NED。body 系（8/9）会被当成本地系直接用，
+    // 方向全错且不报错——这是最隐蔽的一类误操作，明确拒收。
+    if (sp.coordinate_frame != MAV_FRAME_LOCAL_NED)
+    {
+      g_guidance_rx_bad++;
+      g_onboard_mav_rx_reject++;
+      onboardMavReportReject("guidance frame rejected: need LOCAL_NED");
+      continue;
+    }
+
     // 只认加速度：位置/速度/偏航/偏航率必须全部 IGNORE
     const uint16_t kAccelOnlyMask = (1u << 0) | (1u << 1) | (1u << 4) | (1u << 5);
     if ((sp.type_mask & kAccelOnlyMask) != kAccelOnlyMask)
     {
       g_guidance_rx_bad++;   // 带位置/速度目标的帧：不支持，明确拒收
+      g_onboard_mav_rx_reject++;
+      onboardMavReportReject("guidance frame rejected: accel-only mask required");
       continue;
     }
 
@@ -2172,6 +2491,8 @@ static void handleGuidanceCommandsMavlink()
     if (!is_valid)
     {
       g_guidance_rx_bad++;
+      g_onboard_mav_rx_reject++;
+      onboardMavReportReject("guidance frame rejected: NaN or out of range");
       continue;
     }
 
@@ -3997,6 +4318,27 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         }
         serial.print(F(" txskip="));
         serial.println(g_posvel_tx_skipped);
+
+        // 机载链路 MAVLink 模式（DBG `onboard mavlink` 打开后才有意义）
+        serial.print(F("[DBG] onboard_mav proto="));
+        serial.print(g_onboard_link_proto == 1 ? F("mavlink") : F("private"));
+        serial.print(F(" tx="));
+        serial.print(g_onboard_mav_tx_frames);
+        serial.print(F(" txskip="));
+        serial.print(g_onboard_mav_tx_skip);
+        serial.print(F(" cmd="));
+        serial.print(g_onboard_mav_rx_cmd);
+        serial.print(F(" reject="));
+        serial.print(g_onboard_mav_rx_reject);
+        serial.print(F(" peer_age_ms="));
+        if (s_onboard_peer_last_ms == 0)
+        {
+          serial.println(-1);
+        }
+        else
+        {
+          serial.println(static_cast<uint32_t>(millis() - s_onboard_peer_last_ms));
+        }
       }
       else if (strncmp(line, "ubxcfg", 6) == 0) {
         // UBX 接收机自动配置（重跑 / 状态查询 / 固化）

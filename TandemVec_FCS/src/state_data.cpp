@@ -570,6 +570,12 @@ uint32_t g_guidance_rx_bad = 0;
 uint32_t g_guidance_rx_last_ms = 0;
 uint32_t g_posvel_tx_skipped = 0;
 
+// 机载链路 MAVLink 模式统计
+uint32_t g_onboard_mav_tx_frames = 0;
+uint32_t g_onboard_mav_tx_skip = 0;
+uint32_t g_onboard_mav_rx_cmd = 0;
+uint32_t g_onboard_mav_rx_reject = 0;
+
 // --- 7.3 导航与状态估计结果 ---
 float estimated_height = 0.0f;
 float estimated_velocity = 0.0f;

@@ -794,6 +794,13 @@ extern uint32_t g_guidance_rx_bad;      // 安全门拒绝的帧累计
 extern uint32_t g_guidance_rx_last_ms;  // 最近合法帧时刻
 extern uint32_t g_posvel_tx_skipped;    // 74B 下行因 TX 缓冲不足跳过次数
 
+// 机载链路 MAVLink 模式专用统计（DBG health 用；不参与控制）
+// 与上面三组私有帧统计并存：同一个 Serial5，按 g_onboard_link_proto 二选一发送。
+extern uint32_t g_onboard_mav_tx_frames;  // 机载口 MAVLink 下行实际写出帧数
+extern uint32_t g_onboard_mav_tx_skip;    // 机载口 MAVLink 下行因 TX 缓冲不足跳过帧数
+extern uint32_t g_onboard_mav_rx_cmd;     // 机载口收到的 COMMAND_LONG 累计
+extern uint32_t g_onboard_mav_rx_reject;  // 机载口拒收的上行帧累计（掩码/坐标系/数值）
+
 // --- 7.3 导航与状态估计结果 ---
 extern float estimated_height;
 extern float estimated_velocity;
