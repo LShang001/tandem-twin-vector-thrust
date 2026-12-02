@@ -23,6 +23,24 @@ done
 CXX="${CXX:-g++}"
 OUT_BASE="$BIN_DIR/fw_sil_guidance"
 
+# ---- 平台库与编译器（2026-12-03）----
+# Windows 下的 bash 可能解析到 WSL 的 /usr/bin/bash（WindowsApps\bash.exe），
+# 那样会选中 Linux 的 g++：既没有 ws2_32/winmm，也不该带 -l 这两个库。
+# 这里按 uname 判断，Windows 系（Git Bash/MSYS/Cygwin）才加 winsock 库。
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    PLAT_LIBS="-lws2_32 -lwinmm"
+    ;;
+  *)
+    PLAT_LIBS=""
+    if ! command -v "$CXX" >/dev/null 2>&1; then
+      echo "[ERR] 没找到 $CXX。Windows 上请用 Git Bash 运行本脚本，"
+      echo "      或在 PowerShell 里直接调 g++ 编译（见 docs/MAVLink-机载链接口.md）。"
+      exit 2
+    fi
+    ;;
+esac
+
 echo "== 编译制导联合仿真 SIL =="
 # 推力/油门按现役线性 ESC 口径，不启用平方曲线宏。
 $CXX -std=c++17 -O2 -DTANDEMVEC_FIRMWARE \
@@ -35,8 +53,7 @@ $CXX -std=c++17 -O2 -DTANDEMVEC_FIRMWARE \
   lib/DPS310-Pressure-Sensor/src/Dps310.cpp \
   lib/DPS310-Pressure-Sensor/src/DpsClass.cpp \
   lib/MadgwickAHRS-master/src/MadgwickAHRS.cpp \
-  -lws2_32 \
-  -lwinmm \
+  $PLAT_LIBS \
   -o "$OUT_BASE"
 
 OUT="$OUT_BASE"

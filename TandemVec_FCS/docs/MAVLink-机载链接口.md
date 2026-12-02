@@ -97,7 +97,12 @@ py -3.12 tools/verify_onboard_mavlink.py --exe ../tmp/omav.exe   # 13 项 pymavl
 | 半包截断 | 最坏丢一帧后自动恢复；50 Hz 下 20 ms，500 ms 超时窗口内有 25 帧，不影响控制 |
 | CRC 损坏 | 该帧丢弃，后续帧正常 |
 
-制导 SIL 联仿（`build_and_run_guidance.sh`）在本机 MinGW 下编不过——入口用了
-`fcntl`/`O_NONBLOCK` 等 POSIX 接口，需要在 WSL 里跑。机载链 MAVLink 分支本身不在
-SIL 编译集合内（SIL 只编 `flight_control.cpp`、`navigation_task.cpp`、`state_data.cpp`），
-所以这段的验证完全靠上面两层宿主测试，上板抓帧仍是最后一步。
+制导 SIL 联仿（`build_and_run_guidance.sh`）在 Windows 下要注意 bash 的选择：
+`bash` 若解析到 WindowsApps 下的 WSL 启动器，脚本会选中 Linux 的 g++——那边既没有
+`winsock` 库，入口文件也缺 `<fcntl.h>`。两处都已处理：脚本按 `uname` 分支决定是否
+加 `-lws2_32 -lwinmm`，POSIX 分支补了 `fcntl.h`。用 Git Bash 跑，或在 PowerShell 里
+直接调 g++，两条路都通。
+
+机载链 MAVLink 分支本身不在 SIL 编译集合内（SIL 只编 `flight_control.cpp`、
+`navigation_task.cpp`、`state_data.cpp`），所以这段的验证靠上面两层宿主测试，
+上板抓帧仍是最后一步。

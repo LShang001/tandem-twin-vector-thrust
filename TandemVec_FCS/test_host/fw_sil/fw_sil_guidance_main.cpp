@@ -46,6 +46,7 @@ typedef int socklen_t;
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <fcntl.h>   // fcntl / F_SETFL / O_NONBLOCK：UDP 非阻塞（Windows 走 ioctlsocket）
 #endif
 
 static const TandemVecParams &P = kDefaultTandemVecParams;
