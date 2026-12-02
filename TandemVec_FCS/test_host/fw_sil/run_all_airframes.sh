@@ -131,6 +131,39 @@ else
   RESULTS+=("FAIL  单涵道·手动阶跃：构建或运行失败"); fail=1
 fi
 
+echo "======== 模式包线扫描（纵列基型：模式×指令×轨迹） ========"
+# 五模块运行器快速扫描：定高/阶梯/定点阶跃/方形/手动姿态。手动油门直通不控高，
+# 只判姿态峰值与解锁；自动模式判末高度/位置收敛。GUIDED 走 guidance 联仿另验。
+if bash test_host/fw_sil/build_modesweep.sh > "$BIN_DIR/modesweep_build.log" 2>&1; then
+  MSBIN="$BIN_DIR/fw_sil_modesweep"; [ -f "$MSBIN.exe" ] && MSBIN="$MSBIN.exe"
+  # 精确按「字段以 key= 开头」提取，避免 e= 误匹配 mode=1 的尾部。
+  ms_field() { awk -v k="$2" '{for(i=1;i<=NF;i++){if(index($i,k"=")==1){print substr($i,length(k)+2)}}}' "$1" | tail -1; }
+  for sc in hover alt_ladder pos_step pos_square manual_att; do
+    dur=35; [ "$sc" = "pos_square" ] && dur=42   # 方形回原点段 28s 起，需走完
+    "$MSBIN" "$sc" "$dur" "$BIN_DIR/ms_$sc.csv" > "$BIN_DIR/ms_$sc.log" 2>&1
+    S="$BIN_DIR/ms_$sc.log"
+    alt="$(ms_field "$S" alt)"; n="$(ms_field "$S" n)"; e="$(ms_field "$S" e)"
+    mode="$(ms_field "$S" mode)"; arm="$(ms_field "$S" arm)"
+    # 手动姿态取 CSV 里 |roll_deg| 峰值（summary 只报末值，阶跃结束回零）。
+    roll="$(awk -F, 'NR>1{v=$10;if(v<0)v=-v;if(v>m)m=v}END{printf "%.2f",m+0}' "$BIN_DIR/ms_$sc.csv")"
+    ok=1; why=""
+    case "$sc" in
+      hover|alt_ladder)
+        ok=$(awk -v a="$alt" -v m="$mode" -v u="$arm" 'BEGIN{x=a-10;if(x<0)x=-x;print (x<=0.2&&m==2&&u==1)?"1":"0"}'); why="末高度 ${alt} m / mode=${mode}" ;;
+      pos_step)
+        ok=$(awk -v a="$alt" -v n="$n" -v m="$mode" 'BEGIN{x=a-10;if(x<0)x=-x;y=n-5;if(y<0)y=-y;print (x<=0.2&&y<=0.3&&m==1)?"1":"0"}'); why="北向 ${n} m / 高度 ${alt} m / mode=${mode}" ;;
+      pos_square)
+        ok=$(awk -v a="$alt" -v n="$n" -v e="$e" -v m="$mode" 'BEGIN{x=a-10;if(x<0)x=-x;if(n<0)n=-n;if(e<0)e=-e;print (x<=0.2&&n<=0.5&&e<=0.5&&m==1)?"1":"0"}'); why="回原点 n=${n} e=${e} / mode=${mode}" ;;
+      manual_att)
+        ok=$(awk -v r="$roll" -v u="$arm" 'BEGIN{if(r<0)r=-r;print (r>=4&&r<=8&&u==1)?"1":"0"}'); why="roll 峰 ${roll}°（手动不控高）" ;;
+    esac
+    if [ "$ok" = "1" ]; then RESULTS+=("PASS  模式·${sc}：${why}")
+    else RESULTS+=("FAIL  模式·${sc}：${why}"); fail=1; fi
+  done
+else
+  RESULTS+=("FAIL  模式包线：构建失败"); fail=1
+fi
+
 echo
 echo "======== 汇总 ========"
 for line in "${RESULTS[@]}"; do
@@ -138,7 +171,7 @@ for line in "${RESULTS[@]}"; do
 done
 echo
 if [ "$fail" = "0" ]; then
-  echo "=== 三机型 SIL 全部通过 ==="
+  echo "=== 三机型 SIL + 模式包线 全部通过 ==="
 else
   echo "=== 存在失败项，见上方 FAIL 行 ==="
 fi

@@ -44,8 +44,12 @@ def load_gnc(gnc_dir):
 
 
 class Bridge:
-    def __init__(self, gnc, rx_port, tx_port, target, kp=1.2, kd=0.9):
+    def __init__(self, gnc, rx_port, tx_port, target, kp=1.2, kd=0.9,
+                 planner_kind="pd", minsnap_path="circle", use_ff=True):
         self.gs = gnc
+        self.planner_kind = planner_kind
+        self.minsnap_path = minsnap_path
+        self.use_ff = use_ff
         # 无外部规划器时用标准重力常量作前馈（PD 回落）；有规划器时取其 g0。
         self.g0 = gnc.g0 if gnc is not None else 9.80665
         self.target = np.asarray(target, dtype=float)  # [up, east, north]
@@ -92,6 +96,15 @@ class Bridge:
 
     # ---------- 制导 ----------
     def plan_once(self, state):
+        # minimum-snap 多航点动态轨迹（圆/8字/方形），前馈+PD 跟踪。
+        if self.planner_kind == "minsnap":
+            import minsnap_planner
+            wp, st = minsnap_planner.PATHS[self.minsnap_path]()
+            self.plan = minsnap_planner.make_plan(wp, st, g0=self.g0)
+            self.t_plan_t0 = state["t"]
+            print(f"[bridge] minsnap path={self.minsnap_path} "
+                  f"段数={len(st)} tf={self.plan['tf']:.1f}s")
+            return True
         # 无外部规划器（gnc=None）：直接悬停到目标点，只验证 GUIDED 链路代码通，
         # 不验证 SOCP。自动回归用这条，不依赖项目外的 vtvl_sim.py。
         if self.gs is None:
@@ -142,7 +155,7 @@ class Bridge:
         # app_acc=11.24（悬停应为 9.79），t>tf 继续用它作前馈会形成
         # kp*Δr=a_ff 的假平衡（SIL 实测停在 1.21 m）。规划结束后前馈归零，
         # 只留位置/速度反馈把终端误差拉回 0。
-        if t_rel >= float(times[-1]):
+        if t_rel >= float(times[-1]) or not self.use_ff:
             a_ff = np.zeros(3)
         else:
             a_ff = self.plan["app_acc"][idx] - np.array([self.g0, 0.0, 0.0])
@@ -227,14 +240,28 @@ def main():
     ap.add_argument("--kd", type=float, default=0.9)
     ap.add_argument("--drop", type=float, nargs=2, default=None, metavar=("T0", "T1"),
                     help="SIL 时间 [T0,T1) 内停发指令，验证固件 GUIDED 超时保护")
+    ap.add_argument("--planner", default="auto", choices=["auto", "pd", "socp", "minsnap"],
+                    help="auto=有 --gnc-dir 走 SOCP 否则 PD；minsnap=多航点动态轨迹")
+    ap.add_argument("--path", default="circle", choices=["circle", "figure8", "square"],
+                    help="minsnap 航路模板")
+    ap.add_argument("--no-ff", action="store_true",
+                    help="关闭加速度前馈（对照实验：纯 PD 跟踪动态轨迹的滞后）")
     ap.add_argument("--out", default="tmp/guidance_joint.csv")
     a = ap.parse_args()
 
     gnc = load_gnc(a.gnc_dir) if a.gnc_dir else None
-    br = Bridge(gnc, a.rx_port, a.tx_port, a.target, kp=a.kp, kd=a.kd)
+    kind = a.planner
+    if kind == "auto":
+        kind = "socp" if gnc else "pd"
+    if kind == "socp" and gnc is None:
+        print("[bridge] --planner socp 需要 --gnc-dir", file=sys.stderr)
+        return 2
+    br = Bridge(gnc, a.rx_port, a.tx_port, a.target, kp=a.kp, kd=a.kd,
+                planner_kind=kind, minsnap_path=a.path, use_ff=not a.no_ff)
     br.drop = a.drop
     print(f"[bridge] listening 127.0.0.1:{a.rx_port}, sending to :{a.tx_port}, "
-          f"target={a.target} planner={'socp' if gnc else 'pd'}"
+          f"target={a.target} planner={kind}"
+          + (f" path={a.path}" if kind == "minsnap" else "")
           + (f" drop={a.drop}" if a.drop else ""))
     br.run(a.duration, a.out)
 

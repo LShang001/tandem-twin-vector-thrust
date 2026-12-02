@@ -21,13 +21,70 @@
 漏调或调错顺序。`abort_check` 在 plant 之后检测数值失效，`post` 放日志/回传/节流。
 
 已接入五模块运行器的闭环入口：`fw_sil_main`、`fw_sil_singleedf_main`、
-`fw_sil_failsafe_main`、`fw_sil_guidance_main`、`fw_sil_env_main`（--ekf 路径）。
+`fw_sil_failsafe_main`、`fw_sil_guidance_main`、`fw_sil_env_main`（--ekf 路径）、
+`fw_sil_modesweep_main`（模式×指令×轨迹扫描，见 §0.1）。
 `fw_sil_mode_main` 是静态传感器控制律单测（无 plant/执行器），env 的 --real-nav
 路径跑真实 `handleNavigationSystem()`，二者结构特殊，暂未套用该运行器。
 
 飞行状态前置条件集中在 [`sil_flight_state.h`](sil_flight_state.h) 的
 `declareFlightReady()`，守卫 [`tools/check-sil-prereq.py`](../../../tools/check-sil-prereq.py)
 禁止手抄、禁止用 SIL 宏旁路首次解锁门。
+
+### 0.1 飞行模式 × 控制指令 × 轨迹扫描（2026-12-03）
+
+[`fw_sil_modesweep_main.cpp`](fw_sil_modesweep_main.cpp) 用五模块运行器做快速模式
+包线扫描：无 UDP、无实时节流，指令由内置场景时间表给出，逐拍把 plant 轨迹写 CSV。
+驱动 [`run_modesweep.py`](run_modesweep.py) 跑全部场景、绘图、出汇总。
+
+| 场景 | 模式 | 指令 | 验收 |
+|---|---|---|---|
+| hover | AUTO_ALTITUDE | 定高 10 m | 末高度 10±0.2 m |
+| alt_ladder | AUTO_ALTITUDE | 5→10→15→10 m 阶梯 | 各段收敛 |
+| manual_att | MANUAL 姿态 | roll/pitch/yaw 阶跃 | roll/pitch 峰≈5.86° |
+| manual_rate | MANUAL 角速率 | roll 角速率阶跃 | roll 线性斜坡后保持 |
+| pos_step | AUTO_POSITION | 北向 +5 m 阶跃 | 末北向≈5 m |
+| pos_square | AUTO_POSITION | 5 m 边方形航路 | 回到原点附近 |
+| guided | GUIDED | 外部 PD 制导 (10,5,5) | 末端误差 <0.1 m |
+
+```bash
+cd TandemVec_FCS
+BIN_DIR=<ascii_dir> bash test_host/fw_sil/build_modesweep.sh
+py -3.12 test_host/fw_sil/run_modesweep.py --bin <ascii_dir>/fw_sil_modesweep.exe
+# GUIDED 轨迹另跑 guidance SIL + guidance_bridge.py --out tmp/modesweep/guided.csv
+```
+
+两条模式判定坑（实测）：① 固件按 `CH7>1750 && 点火` 自置 `trajectoryPlanningStarted`，
+定点须用 CH7∈[1650,1750]，否则被判 GUIDED、无指令超时回手动；② 手动模式油门直通
+不控高，姿态/角速率阶跃时高度/位置漂移属设计行为，验收只判姿态峰值与解锁。
+
+### 0.2 高级轨迹规划与跟踪：minimum-snap（2026-12-03）
+
+[`minsnap_planner.py`](minsnap_planner.py) 实现 Mellinger & Kumar（ICRA 2011）
+minimum-snap 多航点轨迹生成：分段七次多项式、最小化 snap 积分、航点位置约束 +
+内部节点速度/加速度/jerk 连续、首末静止。逐轴解耦，等式约束 QP 用 KKT 一次求解。
+离线自测验证航点插值（~1e-9）、导数连续（~1e-5）、首末边界（~1e-13）。
+
+接入 [`guidance_bridge.py`](guidance_bridge.py) `--planner minsnap --path circle|figure8|square`，
+复用既有「加速度前馈 + PD」跟踪律 `a_cmd = a_ref + kp·Δr + kd·Δv`，经 UDP 下发给
+固件 GUIDED 环。对照驱动 [`run_trajplan.py`](run_trajplan.py) 跑圆/8字/方形 + 8字无前馈基线。
+
+| 航路 | 跟踪律 | RMS(m) | 沉降(m) |
+|---|---|---|---|
+| circle | 前馈+PD | 0.499 | 0.111 |
+| figure8 | 前馈+PD | 0.415 | 0.105 |
+| square | 前馈+PD | 0.508 | 0.045 |
+| figure8 | 纯PD无前馈 | 0.603 | 0.290 |
+
+加速度前馈使 8字 RMS 降 31%、沉降降 64%。两条工程边界：① 航路时序须让参考加速度
+落入固件倾角权限（~10°→1.7 m/s²），过激进则跟踪滞后大（方形 3s/边时 RMS 曾达 3 m，
+放慢到 5s/边降到 0.5 m）；② 最大误差 ~2.6 m 是解锁瞬间高度下探的共性暂态，非跟踪发散，
+稳态精度看 RMS 与沉降。
+
+```bash
+cd TandemVec_FCS
+py -3.12 test_host/fw_sil/minsnap_planner.py --selftest      # 离线自测
+py -3.12 test_host/fw_sil/run_trajplan.py --bin <fw_sil_guidance.exe>
+```
 
 ## 1. 运行
 
