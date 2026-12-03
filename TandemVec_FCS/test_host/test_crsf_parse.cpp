@@ -7,7 +7,7 @@
  *          CrsfSerial::loop()，只通过公开接口断言（通道值、计数器、链路状态）。
  *          时钟用桩里的 g_sil_time_us 虚拟推进，不依赖真实等待。
  * @theory  N/A（协议解析器回归，不含算法）
- * @frame   通道值按 CRSF 11bit → µs 的 crsf*5/8+880 换算
+ * @frame   无坐标系（纯链路协议换算：CRSF 11bit → µs，crsf*5/8+880）
  * @units   通道 µs；计数器为次数
  * @note    用例 2 是 2026-11-26 长度校验修复的回归锁：修复前短 RC 帧会让
  *          packetChannelsPacked 越界读 _rxBuf 之后的相邻成员。
