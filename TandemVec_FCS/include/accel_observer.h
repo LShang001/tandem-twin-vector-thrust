@@ -66,6 +66,19 @@ struct AccelAxisObserver {
   float noise_a = 1.0f;
   // 比力新息滑动方差（自适应观测噪声），约 1 s 时间常数 @200 Hz
   float noise_est = 1.0f;
+  // 比力观测噪声方差下限 [（m/s²)²]。取值决定「多大程度上信任比力」：
+  // ★ 原下限 0.04（σ=0.2）使比力在两者矛盾时完全压倒位置/速度。实测
+  //   （test_host/test_accel_observer.cpp T15）：真实 a=1.2、比力含 0.4 的
+  //   未建模外力偏置时，估计停在 1.5997（＝比力值），位置/速度的纠正量为零
+  //   ——因为此时 p/v 状态已与观测一致、新息为零，而比力每拍仍把 a 拉向自己。
+  //   这类偏置对应真实的气动阻力等未建模外力，低速小、高速大。
+  //   提高下限相当于承认比力含未知偏置，让运动学约束有机会纠正。
+  static constexpr float kNoiseAMin = 0.5f;
+
+  // 协方差上限（见 step 内说明）
+  static constexpr float kCovPMax = 1e4f;   // 位置 100 m (1σ)
+  static constexpr float kCovVMax = 1e2f;   // 速度 10 m/s (1σ)
+  static constexpr float kCovAMax = 1e2f;   // 加速度 10 m/s² (1σ)
 
   // 顺序标量更新：hrow 为 1x3 观测行向量
   void scalar_update(const float hrow[3], float z, float rvar)
@@ -97,12 +110,20 @@ struct AccelAxisObserver {
             float z_a, bool has_a)
   {
     if (dt <= 0.0f || dt > 0.5f) return;   // 异常周期不推进，防协方差爆掉
+    // ★ 输入有限性过滤：非有限观测一律视为本拍无效。
+    //   必要性见 test_host/test_accel_observer.cpp T9/T10：不加这层时单个 NaN
+    //   会经 innov 直接写进状态并永久保留，输出给上位机后没有任何报警。
+    if (!std::isfinite(z_p)) has_p = false;
+    if (!std::isfinite(z_v)) has_v = false;
+    if (!std::isfinite(z_a)) has_a = false;
     if (!init) {
       xs[0] = has_p ? z_p : 0.0f;
       xs[1] = has_v ? z_v : 0.0f;
       xs[2] = has_a ? z_a : 0.0f;
       init = true;
     }
+    // 预测前快照，供数值保护回滚
+    const float s0 = xs[0], s1 = xs[1], s2 = xs[2];
     // 预测状态
     const float pos = xs[0], vel = xs[1], acc = xs[2];
     xs[0] = pos + vel * dt;
@@ -129,7 +150,7 @@ struct AccelAxisObserver {
     if (has_a) {
       const float innov_a = z_a - xs[2];
       noise_est = 0.995f * noise_est + 0.005f * (innov_a * innov_a);
-      noise_a = noise_est > 0.04f ? noise_est : 0.04f;
+      noise_a = noise_est > kNoiseAMin ? noise_est : kNoiseAMin;
     }
     if (has_p) { const float hrow[3] = {1, 0, 0}; scalar_update(hrow, z_p, noise_p); }
     if (has_v) { const float hrow[3] = {0, 1, 0}; scalar_update(hrow, z_v, noise_v); }
@@ -137,6 +158,20 @@ struct AccelAxisObserver {
     // 加速度限幅：覆盖机动与气动扰动，防观测异常时输出跑飞
     if (xs[2] < -30.0f) xs[2] = -30.0f;
     if (xs[2] > 30.0f) xs[2] = 30.0f;
+    // ★ 协方差上限：长期无有效观测时 covariance 按积分关系四阶增长
+    //   （位置方差 ∝ (a·t²/2)²），100 s 量级可超出 float 有效范围并让后续
+    //   任何观测的增益趋近 1（等于完全信任单拍观测）。取 100 m / 10 m/s /
+    //   10 m/s² 的 1σ 上限，远大于任何合理飞行工况。
+    if (cov[0][0] > kCovPMax) cov[0][0] = kCovPMax;
+    if (cov[1][1] > kCovVMax) cov[1][1] = kCovVMax;
+    if (cov[2][2] > kCovAMax) cov[2][2] = kCovAMax;
+    // ★ 数值保护：状态或协方差若仍被污染（如浮点溢出产生 Inf），回滚本拍。
+    //   宁可丢一拍预测，也不能让 NaN 永久驻留在输出里。
+    if (!std::isfinite(xs[0]) || !std::isfinite(xs[1]) || !std::isfinite(xs[2]))
+    {
+      xs[0] = s0; xs[1] = s1; xs[2] = s2;
+    }
+    if (!std::isfinite(noise_est)) noise_est = 1.0f;
   }
 
   float accel() const { return xs[2]; }
@@ -180,6 +215,9 @@ struct AccelObserver3 {
             float f_n, float f_e, float f_d, float gravity,
             bool has_pos, bool has_vel, bool has_accel)
   {
+    // 重力非有限时 down 轴比力观测失效（f_d + gravity 会变 NaN），
+    // 但水平两轴不受影响，仍可正常更新。
+    if (!std::isfinite(gravity)) has_accel = false;
     // 比力预处理：按 dt 折算一阶低通系数，与调用频率无关。
     // 重力是直流量，低通不改变它，故 down 轴可在滤波后再加重力。
     float fn = f_n, fe = f_e, fd = f_d;
