@@ -683,23 +683,36 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
       // 三状态 [高度, 垂直速度, 推力增益k]，融合高度/速度/比力三路观测。
       // 大噪声时自适应 R_f 降权比力，靠位置/速度观测＋动力学约束 k，
       // 克服"原始比力除指令+低通"在强振动下被带偏的问题。
-      // 补偿公式与限幅沿用 THRUST_ADAPT，保证对照公平。
+      //
+      // ★ 默认开启的安全前提：只有导航高度/速度可用时才启用估计。
+      //   EKF 未收敛或原点未设时，高度/速度观测不可信，退回与关闭时
+      //   完全一致的纯前馈（target_acceleration_z = a_cmd），保证任何机型、
+      //   任何未就绪状态下的行为都不比现状差。
       {
-        static bfs::GuidedThrustKF s_thrust_kf;
-        const float u_raw = guidance_accel_U_cmd + ekf_gravity_mps2;
-        // ★ 闭环估计的要点：预测模型的输入必须是"实际下发的期望比力"，
-        // 即 u_raw/k̂，而不是制导原始指令 u_raw。
-        // 若用 u_raw，则观测到的比力 = k_true·u_raw/k̂，而模型假设 k·u_raw，
-        // 令二者相等得 k̂² = k_true —— 估计器在估自己修正后的结果，
-        // 会稳定收敛到 √k_true（实测 0.6 只估到 0.775，正是这个代数回路）。
-        const float u_actual = u_raw / s_thrust_kf.gain();
-        s_thrust_kf.step(0.005f, u_actual, ekf_gravity_mps2,
-                         current_altitude_for_control, true,
-                         currentVerticalVelocity, true,
-                         -f_ned_down, true);
-        const float k_est = s_thrust_kf.gain();
-        bfs::g_guided_k_debug = k_est;   // 仅诊断：供 SIL 落 CSV 与真值比对
-        target_acceleration_z = u_raw / k_est - ekf_gravity_mps2;
+        const bool nav_ok = nav_system_initialized && is_origin_lla_set;
+        if (!nav_ok)
+        {
+          target_acceleration_z = guidance_accel_U_cmd;   // 原行为：纯前馈
+          bfs::g_guided_k_debug = 1.0f;                   // 未启用估计
+        }
+        else
+        {
+          static bfs::GuidedThrustKF s_thrust_kf;
+          const float u_raw = guidance_accel_U_cmd + ekf_gravity_mps2;
+          // ★ 闭环估计的要点：预测模型的输入必须是"实际下发的期望比力"，
+          // 即 u_raw/k̂，而不是制导原始指令 u_raw。
+          // 若用 u_raw，则观测到的比力 = k_true·u_raw/k̂，而模型假设 k·u_raw，
+          // 令二者相等得 k̂² = k_true —— 估计器在估自己修正后的结果，
+          // 会稳定收敛到 √k_true（实测 0.6 只估到 0.775，正是这个代数回路）。
+          const float u_actual = u_raw / s_thrust_kf.gain();
+          s_thrust_kf.step(0.005f, u_actual, ekf_gravity_mps2,
+                           current_altitude_for_control, true,
+                           currentVerticalVelocity, true,
+                           -f_ned_down, true);
+          const float k_est = s_thrust_kf.gain();
+          bfs::g_guided_k_debug = k_est;   // 仅诊断：供 SIL 落 CSV 与真值比对
+          target_acceleration_z = u_raw / k_est - ekf_gravity_mps2;
+        }
       }
 #endif
 
