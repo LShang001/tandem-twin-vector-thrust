@@ -57,6 +57,13 @@ py -3.12 test_host/fw_sil/run_modesweep.py --bin <ascii_dir>/fw_sil_modesweep.ex
 定点须用 CH7∈[1650,1750]，否则被判 GUIDED、无指令超时回手动；② 手动模式油门直通
 不控高，姿态/角速率阶跃时高度/位置漂移属设计行为，验收只判姿态峰值与解锁。
 
+> ★ 上表「验收」列由 [`run_modesweep_acceptance.sh`](run_modesweep_acceptance.sh) 强制执行
+> （2026-12-04 补）：6 个场景逐项判定 + GUIDED 末端误差 <0.1 m + 零样本必须判失败。
+> 此前该列只是文字，没有任何东西强制执行；`run_all_airframes.sh` 的模式包线块只覆盖
+> 5 个场景，漏 `manual_rate` 与 GUIDED。`manual_rate` 实测 roll 峰 82.84°（角速率指令
+> 积分 5 s，≈16.6°/s），指令回中后保持（9 s 漂移 0.15°）——判据是「斜坡后保持」，
+> 不是姿态角上限。
+
 ### 0.2 高级轨迹规划与跟踪：minimum-snap（2026-12-03）
 
 [`minsnap_planner.py`](minsnap_planner.py) 实现 Mellinger & Kumar（ICRA 2011）
@@ -74,6 +81,11 @@ minimum-snap 多航点轨迹生成：分段七次多项式、最小化 snap 积�
 | figure8 | 前馈+PD | 0.415 | 0.105 |
 | square | 前馈+PD | 0.508 | 0.045 |
 | figure8 | 纯PD无前馈 | 0.603 | 0.290 |
+
+> ★ 上表由 [`run_trajplan_acceptance.sh`](run_trajplan_acceptance.sh) 强制执行（2026-12-04 补）：
+> 前馈 RMS 收益 ≥15%、沉降收益 ≥40%、三条前馈案例 RMS ≤0.80 m / 沉降 ≤0.30 m，
+> 外加 `minsnap_planner.py --selftest` 必须退出 0。2026-12-04 实测前馈收益
+> RMS 32.7% / 沉降 63.4%（circle 0.498、figure8 0.403、square 0.486、无前馈 0.599）。
 
 加速度前馈使 8字 RMS 降 31%、沉降降 64%。两条工程边界：① 航路时序须让参考加速度
 落入固件倾角权限（~10°→1.7 m/s²），过激进则跟踪滞后大（方形 3s/边时 RMS 曾达 3 m，
@@ -95,13 +107,23 @@ N=15、加速度箱约束按固件倾角权限（水平 2 m/s²），condensed Q
 
 | 配置 | 跟踪律 | RMS(m) | 沉降(m) |
 |---|---|---|---|
-| kp1.2/kd0.9 | 前馈+PD | 0.414 | 0.105 |
-| kp2.0/kd1.4 | 前馈+PD | 0.394 | 0.089 |
-| kp3.0/kd2.0 | 前馈+PD | 0.341 | 0.041 |
-| kp4.0/kd2.5 | 前馈+PD | 0.243 | 0.034 |
-| MPC | 模型预测 | 0.044 | 0.006 |
+| kp1.2/kd0.9 | 前馈+PD | 0.407 | 0.109 |
+| kp2.0/kd1.4 | 前馈+PD | 0.386 | 0.091 |
+| kp3.0/kd2.0 | 前馈+PD | 0.338 | 0.042 |
+| kp4.0/kd2.5 | 前馈+PD | 0.320 | 0.033 |
+| MPC | 模型预测 | 0.188 | 0.004 |
 
-MPC 比最优 PD 的 RMS 降 82%、沉降降 82%，且显式处理加速度约束、滚动 anticipates 参考。
+MPC 比最优 PD 的 RMS 降 41%、沉降降 88%（2026-12-04 实测），且显式处理加速度约束、
+滚动 anticipates 参考。
+
+> ★ **本表已按实测重定，原载数字不可复现**。本节原写 kp4.0/kd2.5 = 0.243、MPC = 0.044
+> （并据此称「MPC 比最优 PD 的 RMS 降 82%」）。2026-12-04 复跑得不到这两个值：
+> 当前代码下分别是 0.320 与 0.188。做过一次 A/B——把 `fw_sil_guidance_main.cpp` 与
+> `fw_sil_plant_6dof.h` 换回该表产生时点（commit `c54f4bab`）的版本重跑，得到
+> MPC 0.219 / kp4.0 0.336，**比当前还差**，因此**排除了「同日传感链改动导致」这一解释**。
+> 成因未定位，已登记为 [VER-009](../../../docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md)
+> 的开口项；判据只钉方向与量级（见 §0.4），不钉单次读数——本联仿是实时节流 + UDP，
+> 两次运行之间本身有约 15% 抖动。
 bridge 用 `--tracker mpc` 切换。边界：MPC 优势在外环动态跟踪；固件 GUIDED 内环滞后
 仍是底层限制，MPC 不能超越内环带宽；最大误差含解锁暂态对齐差异，稳态精度以 RMS/沉降为准。
 
@@ -109,6 +131,24 @@ bridge 用 `--tracker mpc` 切换。边界：MPC 优势在外环动态跟踪；�
 py -3.12 test_host/fw_sil/mpc_tracker.py --selftest
 py -3.12 test_host/fw_sil/run_tracker_opt.py --bin <fw_sil_guidance.exe>
 ```
+
+### 0.4 判据由谁强制执行（2026-12-04 补）
+
+本节三张表（§0.1 模式包线、§0.2 minimum-snap、§0.3 增益优化与 MPC）此前都只是
+「实测记录」，没有任何脚本强制执行——驱动脚本只出表与图，退出码恒为 0。
+2026-12-04 补齐四套验收脚本 + 一个结构守卫：
+
+| 对象 | 验收 / 守卫 | 关键判据 |
+|---|---|---|
+| 五模块运行器 | [`run_fivemod_acceptance.sh`](run_fivemod_acceptance.sh) + `tools/check-sil-runner.py` | 六入口构建；无外部输入入口两次运行 stdout 逐字节相同；退出码 0 / 无 NaN / 已解锁；定高 10±0.2 m、手动 roll 峰 4..8° |
+| 模式包线 | [`run_modesweep_acceptance.sh`](run_modesweep_acceptance.sh) | 6 场景逐项 + GUIDED 末端误差 <0.1 m |
+| minimum-snap | [`run_trajplan_acceptance.sh`](run_trajplan_acceptance.sh) | 前馈 RMS 收益 ≥15%、沉降收益 ≥40%、绝对界、离线自测 |
+| 增益优化 + MPC | [`run_tracker_acceptance.sh`](run_tracker_acceptance.sh) | PD 增益递增 RMS 单调不增；MPC ≤0.75×最优 PD 且 ≤0.30 m；离线自测 |
+| 跟踪律鲁棒性 | [`run_robustness_acceptance.sh`](run_robustness_acceptance.sh) | clean 档 MPC 优于 PD；**sensor 档 MPC 不得优于 PD**（优势消失）；sag 档必须复现失配掉高且未触地 |
+
+四套验收都遵循同一条纪律：**零样本必须判失败**（缺 CSV、缺行、样本不足一律 FAIL），
+因为空列表会让循环不执行、等于零判据全部通过（`run_accel_obs_acceptance.sh` 曾踩过）。
+判据登记与最近一次实测见 [VER-009](../../../docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md) §1。
 
 ## 1. 运行
 

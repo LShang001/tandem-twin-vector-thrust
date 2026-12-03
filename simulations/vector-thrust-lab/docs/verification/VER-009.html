@@ -98,10 +98,15 @@
 <h1 id="ver-009-sil-验收脚本判据表2026-11-07">VER-009 SIL
 验收脚本判据表（2026-11-07）</h1>
 <blockquote>
-<p>用途：<code>TandemVec_FCS/test_host/fw_sil/</code> 下 15
-个脚本各自验什么、门槛多少、
-最近一次跑的结果是什么。此前这些信息只散在脚本注释里，
-读验证文档的人看不到，也没法判断「跑过了」和「没跑过」的区别。</p>
+<p>用途：<code>TandemVec_FCS/test_host/fw_sil/</code> 下 23 个
+<code>.sh</code> 与 17 个 <code>.py</code> 里，<strong>验收脚本</strong>
+各自验什么、门槛多少、最近一次跑的结果是什么。此前这些信息只散在脚本注释里，
+读验证文档的人看不到，也没法判断「跑过了」和「没跑过」的区别。
+2026-12-04 补：驱动脚本（<code>run_modesweep.py</code> /
+<code>run_trajplan.py</code> / <code>run_tracker_opt.py</code> /
+<code>run_robustness.py</code>）只出表不判定、退出码恒
+0，所以每套都补了一个<strong>独立验收脚本</strong>，
+判据登记在下表。</p>
 <p>证据等级：全部为 L2 SIL（真实固件源码 + 虚拟 plant/传感器），不是
 HIL、不是实机。</p>
 </blockquote>
@@ -217,6 +222,75 @@ PASS）</td>
 <td><strong>PASS</strong>（2026-12-03）：水平 clean 2.2% / n80 2.4% /
 n80sag 2.2%；垂直big clean 4.0% / n80 6.8% / n80sag 5.3%；滞后全部 0
 ms。收紧阈值自证可失败（clean 水平限 0.5% 时正确报 FAIL 并退出 1）</td>
+</tr>
+<tr>
+<td><code>run_modesweep_acceptance.sh</code></td>
+<td>飞行模式 × 控制指令 × 轨迹扫描（<code>fw_sil_modesweep</code> 6 场景
++ GUIDED 联仿）。2026-12-04 补：此前 README §0.1
+的「验收」列无人强制执行，<code>run_all_airframes.sh</code>
+的模式包线块只覆盖 5 个场景，漏 <code>manual_rate</code> 与 GUIDED</td>
+<td>① hover 末高度 10±0.2 m、mode=2、arm=1 ② alt_ladder 四段末
+|alt−target| ≤0.5 m、末段 ≤0.2 m ③ manual_att roll 峰 4..8° ④
+manual_rate 10–15 s 近似线性增长 ≥5° 且回中后保持（|roll(20s)−roll(16s)|
+&lt;1°）⑤ pos_step 末北向 5±0.3 m、mode=1 ⑥ pos_square 回原点 |n|、|e|
+≤0.5 m ⑦ GUIDED 末端位置误差 &lt;0.1 m ⑧
+<strong>零样本必须判失败</strong></td>
+<td><strong>PASS</strong>（2026-12-04）：hover 10.001 / alt_ladder
+10.007 / pos_step 北向 4.986 / pos_square n=0.045 e=0.189 / manual_att
+roll 峰 5.86° / manual_rate roll 峰 82.84°（≈16.6°/s，指令回中后 9 s
+漂移 0.15°）/ GUIDED 末端误差 0.0024 m</td>
+</tr>
+<tr>
+<td><code>run_trajplan_acceptance.sh</code></td>
+<td>minimum-snap 动态轨迹跟踪：前馈+PD vs 纯 PD 无前馈（真实固件 GUIDED
+环）</td>
+<td>① <code>minsnap_planner.py --selftest</code> 退出 0 ② figure8 前馈
+RMS 收益 ≥15%、沉降收益 ≥40% ③ 三条前馈案例 RMS ≤0.80 m、沉降 ≤0.30 m ④
+<strong>零样本必须判失败</strong></td>
+<td><strong>PASS</strong>（2026-12-04）：circle 0.504 / figure8 0.413 /
+square 0.507 / 无前馈 0.610 m；前馈收益 RMS 32.2%、沉降 63.7%</td>
+</tr>
+<tr>
+<td><code>run_tracker_acceptance.sh</code></td>
+<td>figure8 跟踪增益优化（4 组 PD）+ 线性 MPC 对照</td>
+<td>① <code>mpc_tracker.py --selftest</code> 退出 0 ② PD 增益递增时 RMS
+单调不增（容差 0.005 m）③ MPC RMS ≤0.75×最优 PD ④ MPC RMS ≤0.30 m ⑤
+<strong>零样本必须判失败</strong></td>
+<td><strong>PASS</strong>（2026-12-04）：PD 0.417 / 0.394 / 0.347 /
+0.325，MPC 0.224 m（比值 0.69）。★ ③④ 门限按当前实测标定：README §0.3
+原载 0.243 / 0.044 不可复现，A/B
+已排除「传感链改动」解释，成因未定位（见 GOV-005 §6 开口项）</td>
+</tr>
+<tr>
+<td><code>run_robustness_acceptance.sh</code></td>
+<td>跟踪律鲁棒性对照：模型失配 + 传感器扰动（clean / sensor / sag 三档 ×
+PD / MPC）。★
+分离变量：传感器扰动不影响静平衡可公平比较；质量/推力失配直接掉高，两类混测会让「掉高」掩盖「跟踪精度」</td>
+<td>① clean 档 MPC RMS &lt; 最优 PD ② <strong>sensor 档 MPC 不得优于
+PD</strong>（钉住「优势消失」结论）③ sag 档必须复现失配掉高（末高度
+&lt;9.7 m）且未触地 ④ <strong>零样本必须判失败</strong></td>
+<td><strong>PASS</strong>（2026-12-04）：clean PD 0.318 / MPC
+0.200（改善 +37.1%）；<strong>sensor PD 0.517 / MPC 0.599（改善
+−15.9%，优势反转）</strong>；sag PD 0.961 / MPC 0.706，末高度 9.39 /
+9.61 m（目标 10 m）</td>
+</tr>
+<tr>
+<td><code>run_fivemod_acceptance.sh</code></td>
+<td>五模块公共运行器（<code>sil_runner.h</code>）验收：6 个闭环入口构建
++ 确定性 + 不变量 + 基线。2026-12-04 补：此前只有
+<code>check-sil-prereq.py</code>
+守解锁前置条件，「入口必须走运行器、固件只能由运行器调用、顺序与次数固定」无人守，也没有任何数值判据</td>
+<td>① 结构守卫 <code>tools/check-sil-runner.py</code> 必须通过 ②
+六个入口全部构建通过 ③ <strong>无外部输入的入口同参数连跑两次，stdout
+逐字节相同</strong> ④ 退出码 0、无 NaN、已解锁 ⑤ 定高末高度 10±0.2
+m、手动 roll 峰 4..8°、modesweep hover 10±0.2 m ⑥ guidance
+只判构建与空跑无 NaN（UDP + 实时节流，不参与确定性判定）</td>
+<td><strong>PASS</strong>（2026-12-04）：结构守卫通过；6
+入口构建通过；main / singleedf / failsafe / modesweep / env 共 7
+组两次运行逐字节相同；main 与单涵道定高末高度 10.00 m、unlock=1；env
+末高度 9.22 m；手动场景高度漂移属设计行为（不判高度）。★
+首跑曾因解析缺陷误报 FAIL（<code>alt=%6.2f</code>
+对正数补空格，正则漏匹配只读到负值行），已修正并复跑通过</td>
 </tr>
 </tbody>
 </table>
@@ -1540,7 +1614,7 @@ SIL 里 plant
 想知道「这个仓现在被哪些手段守着」，看这张表就够。表内顺序即执行顺序，
 与 <code>tools/verify-all.py</code> 的 <code>build_checks()</code>
 一一对应（新增守卫必须同时改两处）。</p>
-<h3 id="快档28-项约-50-s">快档（28 项，约 50 s）</h3>
+<h3 id="快档30-项约-70-s">快档（30 项，约 70 s）</h3>
 <table>
 <thead>
 <tr>
@@ -1585,108 +1659,127 @@ SIL 里 plant
 </tr>
 <tr>
 <td>7</td>
+<td>SIL 解锁前置条件</td>
+<td>入口不得手抄解锁前置条件；首次解锁门不得被 SIL 宏旁路——2026-12-03
+新增</td>
+</tr>
+<tr>
+<td>8</td>
+<td>SIL 五模块运行器</td>
+<td>入口必须走
+<code>runSilLoop()</code>；固件只能由运行器调用且恰好一次；五模块顺序固定——2026-12-04
+新增</td>
+</tr>
+<tr>
+<td>9</td>
 <td>串口用途冲突</td>
 <td>同一 UART 不被两个用途占用</td>
 </tr>
 <tr>
-<td>8</td>
+<td>10</td>
 <td>沉淀索引完整性</td>
 <td>每篇 <code>docs/memory/</code> 有触发条件且登记进 AGENTS.md
 索引表</td>
 </tr>
 <tr>
-<td>9</td>
+<td>11</td>
 <td>头文件接线审计</td>
 <td>无「有实现但没人调用」的模块</td>
 </tr>
 <tr>
-<td>10</td>
+<td>12</td>
+<td>构建矩阵可解性</td>
+<td>按 <code>platformio.ini</code> 宏组合复算 ISR 可解性——2026-11-12
+新增</td>
+</tr>
+<tr>
+<td>13</td>
 <td>角度单位审计</td>
 <td>无「弧度当度用」（A-8 教训）</td>
 </tr>
 <tr>
-<td>11</td>
+<td>14</td>
 <td>文档站点收录</td>
 <td>docs/ 下文档要么进站点、要么白名单写明原因；编号唯一</td>
 </tr>
 <tr>
-<td>12</td>
+<td>15</td>
 <td>告警判据 NaN 防护</td>
 <td>阈值比较不被 NaN 静默通过</td>
 </tr>
 <tr>
-<td>13</td>
+<td>16</td>
 <td>注释门禁 GOV-004</td>
 <td>五段式文件头 + <code>@formula</code>/<code>@ref</code></td>
 </tr>
 <tr>
-<td>14</td>
+<td>17</td>
 <td>文档链接完整性</td>
-<td>Markdown 723 处 + HTML 487 处零断链</td>
+<td>Markdown 866 处 + HTML 490 处零断链（2026-12-04 实测）</td>
 </tr>
 <tr>
-<td>15</td>
+<td>18</td>
 <td>文档产物同步</td>
 <td><code>docs/</code> 源与构建产物一致</td>
 </tr>
 <tr>
-<td>16</td>
+<td>19</td>
 <td>文档统计数字</td>
 <td>文档里的数字与实际一致</td>
 </tr>
 <tr>
-<td>17</td>
+<td>20</td>
 <td>文档编号引用</td>
 <td>「见 CTL-001」类引用都指向存在的文档</td>
 </tr>
 <tr>
-<td>18</td>
+<td>21</td>
 <td>代码块路径</td>
 <td>文档里引用的文件路径都存在</td>
 </tr>
 <tr>
-<td>19</td>
+<td>22</td>
 <td>文档可达性</td>
 <td><strong>每篇项目文档都能从入口走到</strong>（无孤儿）——2026-11-10
 新增</td>
 </tr>
 <tr>
-<td>20</td>
+<td>23</td>
 <td>IMU 轴映射</td>
 <td>传感器轴映射与 <code>FrameConventions</code> 一致</td>
 </tr>
 <tr>
-<td>21</td>
+<td>24</td>
 <td>解锁门判据</td>
 <td>CH5 &gt;1500 解锁语义</td>
 </tr>
 <tr>
-<td>22</td>
+<td>25</td>
 <td>仿真域单测（Node）</td>
 <td>11 个文件 92 项</td>
 </tr>
 <tr>
-<td>23</td>
+<td>26</td>
 <td>坐标系实现自检</td>
 <td><code>FrameConventions.h</code> 的置换矩阵</td>
 </tr>
 <tr>
-<td>24</td>
+<td>27</td>
 <td>GCS 单元测试</td>
-<td>上位机 54+ 项</td>
+<td>上位机 pytest 170 项（2026-12-04 收集）</td>
 </tr>
 <tr>
-<td>25</td>
+<td>28</td>
 <td>GCS 能力清单</td>
 <td>后端能力清单与前端调用一致</td>
 </tr>
 <tr>
-<td>26</td>
+<td>29</td>
 <td>GCS 冒烟</td>
 <td>后端启动 + 关键 API 可响应</td>
 </tr>
 <tr>
-<td>27</td>
+<td>30</td>
 <td>GCS 平板可点性</td>
 <td>触控目标 ≥40 px（Playwright 真实视口）</td>
 </tr>
@@ -1713,25 +1806,30 @@ SIL 里 plant
 </thead>
 <tbody>
 <tr>
-<td>28</td>
+<td>30</td>
 <td>三机型 SIL 跑批</td>
 <td>410.9 s</td>
-<td>纵列（定高/手动/3seeds）+ 共轴（40 例矩阵）+
-单涵道（定高/手动）</td>
+<td>纵列（定高/手动/3seeds）+ 共轴（40 例矩阵）+ 单涵道（定高/手动）+
+模式包线 5 场景</td>
 </tr>
 <tr>
-<td>29</td>
+<td>31</td>
 <td>完整宿主回归</td>
 <td>329.3 s</td>
-<td><code>run_all.sh</code> 全部宿主测试（116 个测试程序 / 74 段）</td>
+<td><code>run_all.sh</code> 全部宿主测试（130 个测试程序 / 88
+段，2026-12-04 实测）</td>
 </tr>
 </tbody>
 </table>
 <h3 id="能失败验证情况">能失败验证情况</h3>
 <p>判据：<strong>这个守卫真的报错过吗？</strong>
 「文档里提过这个名字」不算证据， 「造过违规输入、亲眼见过它
-FAIL」才算。当前 <strong>24/31 项做过违规实验</strong> （2026-11-12
-新增的「构建矩阵可解性」用「假 ODR=6400/8000 → FAIL」验证过）。</p>
+FAIL」才算。当前 <strong>25/32 项做过违规实验</strong> （2026-11-12
+新增的「构建矩阵可解性」用「假 ODR=6400/8000 → FAIL」验证过； 2026-12-04
+新增的「SIL 五模块运行器」用 <code>--sil-dir</code>
+指向注入违规的副本验证过： 把入口的 <code>runSilLoop()</code>
+换成手抄循环 → R1/R2 报红，把运行器里的固件调用改成两次 → R4
+报红）。</p>
 <p>有意不做违规实验的：<strong>坐标系 @frame
 标注</strong>——它有意宽松，详见 §2.25，已量化验证。</p>
 <blockquote>
@@ -2919,5 +3017,5 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href=
 架构与场景参数）</li>
 <li><code>docs/04-数学建模/代码理论核查/上板标定与验证清单-2026-11-01.md</code>（上板验证项）</li>
 </ul>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-03 22:55</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
 </html>

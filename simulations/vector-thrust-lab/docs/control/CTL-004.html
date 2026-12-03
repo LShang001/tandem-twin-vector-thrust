@@ -569,5 +569,111 @@ profile 全部通过严格判据 （最差
 0.0057%）。<strong>余留</strong>：<code>alt_err</code>
 等诊断量在手动模式下是历史值，不能当控制等价信号。</li>
 </ol>
-<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-004-固件仿真一体化.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-11-19 01:45</footer></article></body>
+<hr />
+<h2 id="8-sil-五模块公共运行器2026-12-03-收敛2026-12-04-补判据">8 SIL
+五模块公共运行器（2026-12-03 收敛，2026-12-04 补判据）</h2>
+<h3 id="81-为什么要有运行器">8.1 为什么要有运行器</h3>
+<p>6 个闭环入口此前各自手抄一遍「指令 → 传感 → 固件 → 执行器 →
+plant」的循环骨架。 2026-12-03
+实测抄漏两处解锁前置条件（<code>guidance</code> 入口与
+<code>mode_main</code> 场景 A 漏
+<code>g_ekf_converged</code>）：解锁门拒绝 ⇒ 电机不转 ⇒ 自由落体到 −16
+km，而 <code>mode</code>/<code>sf_up</code>
+等遥测全对，极难看出。同类风险对「循环骨架本身」同样成立——手抄一旦回流，
+「所有入口跑同一份
+<code>runGNCExecutive()</code>、调用顺序与次数一致」这条保证会静默失效。</p>
+<h3 id="82-五模块与调用顺序">8.2 五模块与调用顺序</h3>
+<p>公共运行器 <code>test_host/fw_sil/sil_runner.h</code>
+固定每拍顺序，入口只填自己的 hook：</p>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>职责</th>
+<th>hook</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 指令输入</td>
+<td>RC 通道 / 制导指令 / 回放</td>
+<td><code>command(t,k)</code></td>
+</tr>
+<tr>
+<td>2 固件模拟</td>
+<td>真实 <code>runGNCExecutive()</code></td>
+<td>运行器统一调用，入口不提供 hook</td>
+</tr>
+<tr>
+<td>3 传感模拟</td>
+<td>plant 真值 → 传感器读数（含 EKF）</td>
+<td><code>sensor(t,k)</code></td>
+</tr>
+<tr>
+<td>4 执行机构模拟</td>
+<td>固件输出 → 舵机/电机物理响应（含故障注入）</td>
+<td><code>actuator(t,k,dt)</code></td>
+</tr>
+<tr>
+<td>5 被控对象模型</td>
+<td>力/力矩 → 下一步物理状态</td>
+<td><code>plant(t,k,dt)</code></td>
+</tr>
+</tbody>
+</table>
+<p>顺序固定为
+<code>command → sensor → 固件 → actuator → plant → abort_check → post</code>；
+<code>runGNCExecutive()</code>
+在运行器内恰好出现一次。飞行状态前置条件集中在
+<code>test_host/fw_sil/sil_flight_state.h</code> 的
+<code>declareFlightReady()</code>。</p>
+<h3 id="83-两处结构豁免必须写原因">8.3 两处结构豁免（必须写原因）</h3>
+<ul>
+<li><code>fw_sil_mode_main.cpp</code>：静态传感器控制律单测，无
+plant、无执行器模块，不存在五模块闭环。</li>
+<li><code>fw_sil_env_main.cpp</code> 的
+<code>runRealNavLoop</code>：<code>--real-nav</code> 路径要让真实
+<code>handleNavigationSystem()</code> 与固件同拍推进，无法拆成五模块
+hook。</li>
+</ul>
+<h3 id="84-守卫与验收">8.4 守卫与验收</h3>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>工具</th>
+<th>守什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>前置条件</td>
+<td><code>tools/check-sil-prereq.py</code></td>
+<td>入口不得手抄解锁前置条件；首次解锁门不得被 SIL 宏旁路</td>
+</tr>
+<tr>
+<td>运行器</td>
+<td><code>tools/check-sil-runner.py</code></td>
+<td>入口必须 include 并调用
+<code>runSilLoop()</code>；固件只能由运行器调用；调用顺序与次数固定</td>
+</tr>
+<tr>
+<td>数值</td>
+<td><code>test_host/fw_sil/run_fivemod_acceptance.sh</code></td>
+<td>六入口构建通过；无外部输入的入口两次运行 stdout 逐字节相同；退出码
+0、无 NaN、已解锁；定高 10±0.2 m、手动 roll 峰 4..8°</td>
+</tr>
+</tbody>
+</table>
+<p><code>tools/check-sil-runner.py</code>
+已做反例验证（<code>--sil-dir</code> 指向注入违规的副本）： 把入口的
+<code>runSilLoop()</code>
+换成手抄循环、把运行器里的固件调用改成两次，R1/R2/R4 均报红。</p>
+<p><strong>边界</strong>：<code>fw_sil_guidance_main</code>
+不参与确定性判定——它有 UDP 外部输入与实时节流
+（<code>Sleep(4)</code>），两次运行不可能逐字节相同；它的数值行为由
+<code>run_trajplan_acceptance.sh</code> /
+<code>run_tracker_acceptance.sh</code> /
+<code>run_robustness_acceptance.sh</code> 三套验收驱动。</p>
+<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-004-固件仿真一体化.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
 </html>
