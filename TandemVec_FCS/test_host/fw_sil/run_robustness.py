@@ -9,7 +9,7 @@
          每档跑 figure8，对参考轨迹算 RMS/最大/沉降。
 @frame   NED，误差三维欧氏模
 @units   m、s；mass_scale/thrust_scale 无量纲；noise m/s²；delay s；bias deg/s
-@ref     失配对照纪律见 skill control-plant-mismatch-sweep（真值与标称两套参数）。
+@ref     skill control-plant-mismatch-sweep（失配对照纪律：真值与标称两套参数）
 @note    plant 参数未标定，结果只用于 PD 与 MPC 的相对比较，不外推实飞性能。
 
 用法（TandemVec_FCS 目录）：
