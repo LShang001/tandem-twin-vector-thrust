@@ -56,6 +56,8 @@ typedef int socklen_t;
 #include "guided_thrust_kf.h"
 #endif
 
+#include "accel_observer.h"   // 三轴加速度观测器（精度评估用，不参与控制）
+
 static const TandemVecParams &P = kDefaultTandemVecParams;
 // 模型不确定性注入（默认 1.0 = 名义模型）：
 //   g_plant_mass   质量缩放（电池/载荷变化）
@@ -66,6 +68,13 @@ static float g_plant_mass = 1.0f;
 static float g_last_specific_force_up = 0.0f; // 上一拍机体比力（FRD z，向上为负）
 // IMU 加速度噪声注入（真实振动/量化噪声），用于验证加速度闭环会不会被噪声带坏
 static float g_accel_noise_rms = 0.0f;
+// 窄带振动频率（Hz）：>0 用转频+2次谐波，=0 用宽带白噪声（保守上界）
+static float g_vib_narrow_hz = 0.0f;
+// 当前 SIL 时刻（供窄带振动相位用），每拍由 command 模块推进
+static float g_sil_t_now = 0.0f;
+// 垂速观测噪声相对位置噪声的比例：0.3=保守（σ_v=0.09 @σ_p=0.3）；
+// RTK 固定解下真实垂速可达 0.02~0.05 m/s，对应比例 0.07~0.17
+static float g_obs_vscale = 0.3f;
 static std::mt19937 g_rng(20261103u);
 static std::normal_distribution<float> g_gauss(0.0f, 1.0f);
 // 传感器延迟注入（ms）与陀螺零偏（rad/s），模拟真实 IMU 链路
@@ -85,8 +94,20 @@ static const int kObsDelayBuf = 128;   // 0.64 s @200 Hz，足够覆盖导航滞
 static float g_obs_h_hist[kObsDelayBuf] = {0};
 static float g_obs_v_hist[kObsDelayBuf] = {0};
 static int g_obs_hist_idx = 0;
+// 水平位置/速度观测的噪声+滞后缓冲（与垂直同参数，独立索引）
+static float g_obs_pn_hist[kObsDelayBuf] = {0};
+static float g_obs_pe_hist[kObsDelayBuf] = {0};
+static float g_obs_vn_hist[kObsDelayBuf] = {0};
+static float g_obs_ve_hist[kObsDelayBuf] = {0};
+static int g_obs_hist_idx_h = 0;
 // k̂ 对真值时间序列（仅诊断；nullptr = 不记录）
 static FILE *g_klog = nullptr;
+// 三轴加速度估计对真值时间序列（仅诊断；nullptr = 不记录）
+static FILE *g_alog = nullptr;
+// 垂直轴加速度过程噪声覆盖（扫参用；<=0 表示用头文件默认）
+static float g_obs_vert_qa = 0.0f;
+// 比力观测预处理截止频率覆盖（Hz；<0 表示用头文件默认，0=旁路）
+static float g_obs_prefc = -1.0f;
 static const ServoConfig &SC = kDefaultServoConfig;
 
 struct Motor
@@ -173,7 +194,7 @@ static void feed_sensors(const Body &b)
     if (g_obs_noise_rms > 0.0f)
     {
       h_obs += g_obs_noise_rms * g_gauss(g_rng);
-      v_obs += (g_obs_noise_rms * 0.3f) * g_gauss(g_rng);
+      v_obs += (g_obs_noise_rms * g_obs_vscale) * g_gauss(g_rng);
     }
     g_obs_h_hist[g_obs_hist_idx] = h_obs;
     g_obs_v_hist[g_obs_hist_idx] = v_obs;
@@ -186,16 +207,86 @@ static void feed_sensors(const Body &b)
     }
     estimated_height = h_obs;
     estimated_velocity = v_obs;
+
+    // 水平位置/速度同样按 EKF 输出建模（噪声 + 滞后），否则水平加速度
+    // 估计会"白拿"理想水平观测，结论偏乐观。位置噪声同 σ，速度取 0.3σ。
+    float pn_obs = INS_GNSS_Packet.location_north;
+    float pe_obs = INS_GNSS_Packet.location_east;
+    float vn_obs = INS_GNSS_Packet.velocity_north;
+    float ve_obs = INS_GNSS_Packet.velocity_east;
+    if (g_obs_noise_rms > 0.0f)
+    {
+      pn_obs += g_obs_noise_rms * g_gauss(g_rng);
+      pe_obs += g_obs_noise_rms * g_gauss(g_rng);
+      vn_obs += (g_obs_noise_rms * 0.3f) * g_gauss(g_rng);
+      ve_obs += (g_obs_noise_rms * 0.3f) * g_gauss(g_rng);
+    }
+    g_obs_pn_hist[g_obs_hist_idx_h] = pn_obs;
+    g_obs_pe_hist[g_obs_hist_idx_h] = pe_obs;
+    g_obs_vn_hist[g_obs_hist_idx_h] = vn_obs;
+    g_obs_ve_hist[g_obs_hist_idx_h] = ve_obs;
+    g_obs_hist_idx_h = (g_obs_hist_idx_h + 1) % kObsDelayBuf;
+    if (g_obs_delay_steps > 0)
+    {
+      const int ri = (g_obs_hist_idx_h - 1 - g_obs_delay_steps + kObsDelayBuf * 2)
+                     % kObsDelayBuf;
+      pn_obs = g_obs_pn_hist[ri];
+      pe_obs = g_obs_pe_hist[ri];
+      vn_obs = g_obs_vn_hist[ri];
+      ve_obs = g_obs_ve_hist[ri];
+    }
+    INS_GNSS_Packet.location_north = pn_obs;
+    INS_GNSS_Packet.location_east = pe_obs;
+    INS_GNSS_Packet.velocity_north = vn_obs;
+    INS_GNSS_Packet.velocity_east = ve_obs;
   }
 
   // IMU 比力注入（机体 FRD）：本 plant 只有推力，推力沿机体 -z，
   // 故比力 = -F/m（z 分量为负、向上）。加速度闭环修正用得到。
+  //
+  // ★ 必须复现固件的真实采样链，否则噪声模型失真：
+  //   固件 IMU 任务 2 kHz 采样 → ComplementaryFilter(0.02/0.02/0.05) 低通
+  //   （state_data.cpp，fc≈6.4/6.4/16.3 Hz）→ 控制环 200 Hz 取用 icm_accel_*。
+  //   本入口按 200 Hz 运行，故每拍内跑 10 个 2 kHz 子步：振动在子步上按真实
+  //   相位生成、逐子步低通，取末子步输出作为本拍值。
+  //   ★ 不能直接在 200 Hz 上生成 100 Hz 振动：100 Hz 正好是 Nyquist、
+  //     2 次谐波 200 Hz 会混叠成**直流**，实测把 k̂ 从 1.0 带偏到 0.746、
+  //     末高度顶到 10.62 m。白噪声因混叠后统计性质不变而掩盖了该问题。
   icm_accel_x = 0.0f;
   icm_accel_y = 0.0f;
-  float acc_z = g_last_specific_force_up;
-  if (g_accel_noise_rms > 0.0f)
+  const float acc_z_base = g_last_specific_force_up;
+  static float s_acc_lpf_x = 0.0f, s_acc_lpf_y = 0.0f, s_acc_lpf_z = 0.0f;
+  static bool s_acc_lpf_init = false;
+  if (!s_acc_lpf_init)
   {
-    acc_z += g_accel_noise_rms * g_gauss(g_rng);
+    s_acc_lpf_z = acc_z_base;
+    s_acc_lpf_init = true;
+  }
+  constexpr int kImuSub = 10;              // 2 kHz / 200 Hz
+  constexpr float kSubDt = 1.0f / 2000.0f;
+  float acc_z = s_acc_lpf_z;
+  for (int j = 0; j < kImuSub; ++j)
+  {
+    float raw_z = acc_z_base;
+    if (g_accel_noise_rms > 0.0f)
+    {
+      if (g_vib_narrow_hz > 0.0f)
+      {
+        // 窄带振动：转频 + 2 次谐波（真实螺旋桨/电机谱）。
+        // 两个等幅正弦叠加 RMS = 幅值，故各取 rms/√2 使总 RMS = 设定值。
+        const float tj = g_sil_t_now + (float)j * kSubDt;
+        const float w = 2.0f * 3.14159265f * g_vib_narrow_hz;
+        const float amp = g_accel_noise_rms * 0.7071f;
+        raw_z += amp * std::sin(w * tj) + amp * std::sin(2.0f * w * tj + 1.1f);
+      }
+      else
+      {
+        raw_z += g_accel_noise_rms * g_gauss(g_rng);   // 宽带白噪声（保守上界）
+      }
+    }
+    // 与固件逐位同系数（2 kHz 下的 α）
+    s_acc_lpf_z += 0.05f * (raw_z - s_acc_lpf_z);
+    acc_z = s_acc_lpf_z;
   }
   // 延迟：最近 N 步的环形缓冲
   g_accel_hist[g_accel_hist_idx] = acc_z;
@@ -289,6 +380,42 @@ int main(int argc, char **argv)
       std::fprintf(g_klog, "t,k_est,k_true\n");
     }
   }
+  // argv[14]：三轴加速度估计对真值日志路径（可选，评估观测器精度）
+  if (argc > 14 && argv[14] != nullptr && argv[14][0] != '\0')
+  {
+    g_alog = std::fopen(argv[14], "w");
+    if (g_alog == nullptr)
+    {
+      std::printf("[guidance-sil] 无法写 alog: %s\n", argv[14]);
+    }
+    else
+    {
+      std::fprintf(g_alog, "t,an_est,an_true,ae_est,ae_true,aup_est,aup_true\n");
+    }
+  }
+  // argv[15]：垂直轴加速度过程噪声 q_a（扫参用，缺省用头文件默认）
+  if (argc > 15 && argv[15] != nullptr)
+  {
+    g_obs_vert_qa = (float)std::atof(argv[15]);
+  }
+  // argv[16]：窄带振动基频 Hz（>0 用转频+谐波；0=宽带白噪声）
+  if (argc > 16 && argv[16] != nullptr)
+  {
+    g_vib_narrow_hz = (float)std::atof(argv[16]);
+  }
+  // argv[18]：比力观测预处理截止频率 Hz（<0=用默认 3Hz，0=旁路）
+  if (argc > 18 && argv[18] != nullptr)
+  {
+    g_obs_prefc = (float)std::atof(argv[18]);
+  }
+  // argv[17]：垂速观测噪声相对位置噪声的比例（默认 0.3；RTK 下可 0.1）
+  if (argc > 17 && argv[17] != nullptr && std::atof(argv[17]) > 0.0)
+  {
+    g_obs_vscale = (float)std::atof(argv[17]);
+  }
+  std::printf("[guidance-sil] vib=%s%.1fHz accel_lpf=6.4/6.4/16.3Hz(固件等效)\n",
+              g_vib_narrow_hz > 0.0f ? "narrow " : "white ",
+              (double)g_vib_narrow_hz);
   const bool mode_fwd = (std::strcmp(test_mode, "fwd") == 0);
   const bool mode_stick_roll = (std::strcmp(test_mode, "stick_roll") == 0);
   const bool mode_stick_rate = (std::strcmp(test_mode, "stick_rate") == 0);
@@ -366,6 +493,7 @@ int main(int argc, char **argv)
     // 推进虚拟时钟：millis() 由 g_sil_time_us 给值，不推进则恒 0，
     // GUIDED 500 ms 指令超时保护永不触发，断流注入无法验证。
     g_sil_time_us = static_cast<uint32_t>(t * 1.0e6f);
+    g_sil_t_now = t;   // 供窄带振动相位
     // k̂ 对真值记录：k_true = 推力缩放 / 质量缩放（垂直通道合并后的乘性增益）。
     // 只写文件、不影响控制；未启用 KF 时 g_guided_k_debug 恒 1.0。
     if (g_klog != nullptr && k % 20 == 0)
@@ -436,6 +564,48 @@ int main(int argc, char **argv)
   // 模块 4：执行器响应（模式统计 + 舵机/电机解算 → 力/力矩）
   modules.actuator = [&](float t, int k, float dt)
   {
+    // ── 三轴加速度观测器精度评估（只读，不参与控制）──────────────────
+    // 时序：此处固件已跑完，icm_accel 与导航状态都是本拍值；plant 尚未推进，
+    // 故 body.acc_*_true 正是本拍观测所对应的真值，两者对齐。
+    // 输入与固件 navigation_task.cpp 完全同源：机体比力投影到 NED + 权威重力。
+    if (g_alog != nullptr)
+    {
+      static bfs::AccelObserver3 s_obs_eval;
+      static bool s_obs_qa_set = false;
+      if (!s_obs_qa_set)
+      {
+        if (g_obs_vert_qa > 0.0f) s_obs_eval.set_vertical_qa(g_obs_vert_qa);
+        if (g_obs_prefc >= 0.0f) s_obs_eval.set_prefilter_fc(g_obs_prefc);
+        s_obs_qa_set = true;
+      }
+      const float qw_ = body.q.w, qx_ = body.q.x, qy_ = body.q.y, qz_ = body.q.z;
+      // body→NED（与 plant deriv、flight_control 同一套约定）
+      const float r11 = 1.0f - 2.0f * (qy_ * qy_ + qz_ * qz_);
+      const float r12 = 2.0f * (qx_ * qy_ - qw_ * qz_);
+      const float r13 = 2.0f * (qx_ * qz_ + qw_ * qy_);
+      const float r21 = 2.0f * (qx_ * qy_ + qw_ * qz_);
+      const float r22 = 1.0f - 2.0f * (qx_ * qx_ + qz_ * qz_);
+      const float r23 = 2.0f * (qy_ * qz_ - qw_ * qx_);
+      const float r31 = 2.0f * (qx_ * qz_ - qw_ * qy_);
+      const float r32 = 2.0f * (qy_ * qz_ + qw_ * qx_);
+      const float r33 = 1.0f - 2.0f * (qx_ * qx_ + qy_ * qy_);
+      const float fn = r11 * icm_accel_x + r12 * icm_accel_y + r13 * icm_accel_z;
+      const float fe = r21 * icm_accel_x + r22 * icm_accel_y + r23 * icm_accel_z;
+      const float fd = r31 * icm_accel_x + r32 * icm_accel_y + r33 * icm_accel_z;
+      s_obs_eval.step(dt,
+                      INS_GNSS_Packet.location_north, INS_GNSS_Packet.location_east,
+                      -estimated_height,
+                      INS_GNSS_Packet.velocity_north, INS_GNSS_Packet.velocity_east,
+                      -estimated_velocity,
+                      fn, fe, fd, P.g, true, true, true);
+      if (k % 10 == 0)
+      {
+        std::fprintf(g_alog, "%.4f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n", t,
+                     (double)s_obs_eval.accel_north(), (double)body.acc_n_true,
+                     (double)s_obs_eval.accel_east(), (double)body.acc_e_true,
+                     (double)s_obs_eval.accel_up(), (double)(-body.acc_d_true));
+      }
+    }
     if (g_current_flight_mode != s_prev_mode)
     {
       if (s_prev_mode == GUIDED && g_current_flight_mode == MANUAL) g_mode_drops++;
@@ -517,6 +687,11 @@ int main(int argc, char **argv)
   {
     std::fclose(g_klog);
     g_klog = nullptr;
+  }
+  if (g_alog != nullptr)
+  {
+    std::fclose(g_alog);
+    g_alog = nullptr;
   }
 
 #ifdef _WIN32

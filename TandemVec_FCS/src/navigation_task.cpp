@@ -46,6 +46,7 @@ void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us);
 #include "math_utils.h"
 #include "QuaternionMath.h"
 #include "imu_odr_config.h"   // IMU 采样率唯一真源（健康判据的期望速率由它派生）
+#include "accel_observer.h"   // 三轴运动加速度观测器（只读观测量，供上位机制导）
 
 #include "ins_gnss_dynamic_weight.h"
 #include "ins_rtk_vertical_trust.h"
@@ -2212,6 +2213,39 @@ void handleNavigationSystem()
         static_cast<float>(nav_ekf.gravity_mps2());
     const Eigen::Vector3f accel_ned = specific_force_ned + gravity_ned;
     s_gnss_imu_dv_accum += accel_ned * nav_update_dt_s;
+
+    // ── 三轴运动加速度观测器（只读观测量，供上位机制导使用）────────────
+    // 把比力（快但带振动）与 EKF 位置/速度（干净但滞后）融合成低噪声、
+    // 无滞后的加速度估计。结果只写全局观测量供遥测上报，**不参与任何控制
+    // 计算**，因此不改变现有控制行为。见 include/accel_observer.h。
+    {
+      static bfs::AccelObserver3 s_accel_obs;
+      const Eigen::Vector3f vel_ned = nav_ekf.ned_vel_mps();
+      // 位置观测要有可信原点；速度/比力只要导航初始化即可用
+      const bool pos_ok = is_origin_lla_set;
+      s_accel_obs.step(nav_update_dt_s,
+                       relative_north, relative_east, relative_down,
+                       vel_ned(0), vel_ned(1), vel_ned(2),
+                       specific_force_ned(0), specific_force_ned(1),
+                       specific_force_ned(2),
+                       static_cast<float>(nav_ekf.gravity_mps2()),
+                       pos_ok, true, true);
+      bfs::g_accel_est_north_mps2 = s_accel_obs.accel_north();
+      bfs::g_accel_est_east_mps2 = s_accel_obs.accel_east();
+      bfs::g_accel_est_up_mps2 = s_accel_obs.accel_up();
+      bfs::g_accel_est_valid = pos_ok ? 1.0f : 0.0f;
+      bfs::g_accel_noise_north_mps2 = s_accel_obs.noise_north();
+      bfs::g_accel_noise_east_mps2 = s_accel_obs.noise_east();
+      bfs::g_accel_noise_up_mps2 = s_accel_obs.noise_up();
+    }
+  }
+  else
+  {
+    // 导航未初始化：观测量归零并置无效，避免上位机拿到上一状态残值
+    bfs::g_accel_est_north_mps2 = 0.0f;
+    bfs::g_accel_est_east_mps2 = 0.0f;
+    bfs::g_accel_est_up_mps2 = 0.0f;
+    bfs::g_accel_est_valid = 0.0f;
   }
 
   const bool gnss_data_fresh_for_nav = isGnssDataFreshForNav();

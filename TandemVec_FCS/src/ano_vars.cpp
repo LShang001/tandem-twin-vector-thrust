@@ -25,6 +25,8 @@
 #include "ano_vars.h"
 #include "AnoComProtocol.h"
 #include "state_data.h"
+#include "accel_observer.h"      // 三轴加速度观测量
+#include "guided_thrust_kf.h"    // 垂直推力增益 k̂
 
 // 注册表（宏展开，顺序即变量 ID）
 // ★ 名称 ≤16 字符（0xF3 帧 PAR_NAME 定长 16B，超长截断导致 GCS 按名匹配失败）
@@ -196,6 +198,26 @@ extern const AnoVarEntry kAnoVars[] = {
     // [3] = 任一通道饱和次数：三个机型分支都累加，是对比不同机型/不同
     // 调参下"执行器够不够用"的唯一可比指标。
     ANO_VAR_U32("sat_cnt_any",        g_alloc_sat_count[3]),
+
+    // ---- 三轴运动加速度观测量（2026-12-03，供上位机制导算法）----
+    // 由 include/accel_observer.h 的 [位置,速度,加速度] KF 融合比力与 EKF
+    // 位置/速度得到：低噪声、无低通滞后。**只是观测量，不参与控制**。
+    // 口径与上位机制导指令一致：N/E 为 NED 水平轴，up 向上为正、已扣重力。
+    // acc_valid=0 表示导航未就绪或原点未设，此时三个加速度恒 0，不可用。
+    ANO_VAR_FLOAT("acc_n",            bfs::g_accel_est_north_mps2),
+    ANO_VAR_FLOAT("acc_e",            bfs::g_accel_est_east_mps2),
+    ANO_VAR_FLOAT("acc_up",           bfs::g_accel_est_up_mps2),
+    ANO_VAR_FLOAT("acc_valid",        bfs::g_accel_est_valid),
+    // 各轴观测噪声水平（比力新息 RMS）：上位机据此判断该轴估计能否使用。
+    // 噪声远大于该轴真实加速度幅度时不可用（典型：定高垂直轴遇强振动）。
+    // ★ 名称用 sd 而非 noise：MAVLink NAMED_VALUE_FLOAT 名限 9 字符，
+    //   acc_noise_n/e/up 会被截成同一个 acc_noise 而冲突。
+    ANO_VAR_FLOAT("acc_sd_n",         bfs::g_accel_noise_north_mps2),
+    ANO_VAR_FLOAT("acc_sd_e",         bfs::g_accel_noise_east_mps2),
+    ANO_VAR_FLOAT("acc_sd_up",        bfs::g_accel_noise_up_mps2),
+    // 垂直推力增益估计（GUIDED 垂直补偿用的 k̂）：上位机可据此判断当前
+    // 质量/推力偏差，未来做水平前馈时也需要它。未启用估计或导航未就绪时为 1。
+    ANO_VAR_FLOAT("thrust_k",         bfs::g_guided_thrust_gain),
 };
 static_assert(sizeof(kAnoVars) / sizeof(kAnoVars[0]) <= ANO_VARS_MAX_COUNT,
               "ano_vars: 注册表超上限");

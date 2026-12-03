@@ -76,17 +76,20 @@ def load(path):
     return {k: np.array([float(r[k]) for r in rows]) for k in rows[0]}
 
 
-def run_case(bin_path, tag, dist, trk, outdir, obs_noise=0.0, obs_delay=0.0):
+def run_case(bin_path, tag, dist, trk, outdir, obs_noise=0.0, obs_delay=0.0,
+             vert_qa=0.0, vib_hz=0.0, vscale=0.3, prefc=-1.0):
     _, mass, thrust, noise, delay, bias = dist
     name, kp, kd, tracker = trk
     wp, st = minsnap_planner.figure8_waypoints()
     tf = float(np.sum(st))
     csv_path = os.path.join(outdir, f"rob_{tag}_{name}.csv")
     klog_path = os.path.join(outdir, f"k_{tag}_{name}.csv")
+    alog_path = os.path.join(outdir, f"a_{tag}_{name}.csv")
     sil = subprocess.Popen(
         [bin_path, "7001", "7002", f"{mass}", f"{thrust}", f"{noise}",
          f"{delay}", f"{bias}", "0", "auto", str(tf + 12),
-         f"{obs_noise}", f"{obs_delay}", klog_path],
+         f"{obs_noise}", f"{obs_delay}", klog_path, alog_path, f"{vert_qa}",
+         f"{vib_hz}", f"{vscale}", f"{prefc}"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2.0)
     cmd = [sys.executable, os.path.join(HERE, "guidance_bridge.py"),
@@ -143,6 +146,14 @@ def main():
                     help="改用加速度噪声扫描档（1/2/4 m/s²），验证大振动噪声下补偿是否被带偏")
     ap.add_argument("--k-sweep", action="store_true",
                     help="改用 k̂ 精度扫描档，验证估计值能否收敛到真值")
+    ap.add_argument("--vert-qa", type=float, default=0.0,
+                    help="垂直轴加速度过程噪声 q_a（扫参用，0=用固件默认）")
+    ap.add_argument("--prefc", type=float, default=-1.0,
+                    help="比力观测预处理截止频率Hz（-1=默认3Hz，0=旁路）")
+    ap.add_argument("--vscale", type=float, default=0.3,
+                    help="垂速观测噪声/位置噪声比例（0.3保守，0.1近似RTK）")
+    ap.add_argument("--vib-hz", type=float, default=0.0,
+                    help="窄带振动基频 Hz（转频+2次谐波，真实谱）；0=宽带白噪声")
     ap.add_argument("--outdir", default=os.path.join(HERE, "..", "..", "tmp", "modesweep"))
     a = ap.parse_args()
     if a.noise_sweep:
@@ -169,7 +180,8 @@ def main():
         tag = dist[0]
         for trk in TRACKERS:
             t, err, tf, rms, mx, settle, alt_end, kstat = run_case(
-                a.bin, tag, dist, trk, outdir, a.obs_noise, a.obs_delay)
+                a.bin, tag, dist, trk, outdir, a.obs_noise, a.obs_delay,
+                a.vert_qa, a.vib_hz, a.vscale, a.prefc)
             curves[(tag, trk[0])] = (t, err, tf)
             k_est, k_true = kstat
             rows.append((tag, trk[0], f"{rms:.3f}", f"{mx:.3f}", f"{settle:.3f}",

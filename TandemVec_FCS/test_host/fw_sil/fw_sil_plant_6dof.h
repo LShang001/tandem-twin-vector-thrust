@@ -34,6 +34,8 @@ struct SilBody6Dof
   float vel_n, vel_e, vel_d;
   float pos_n, pos_e, pos_d;
   float mass_now;
+  // 真值 NED 加速度（含气动阻力），每步 step 末尾刷新；仅供观测器精度评估
+  float acc_n_true = 0.0f, acc_e_true = 0.0f, acc_d_true = 0.0f;
 
   SilBody6Dof()
       : q(1, 0, 0, 0), omega{0, 0, 0}, vel_n(0), vel_e(0), vel_d(0),
@@ -104,6 +106,14 @@ struct SilBody6Dof
     vel_n = y[3]; vel_e = y[4]; vel_d = y[5];
     q = qNorm(Quat4f{y[6], y[7], y[8], y[9]});
     omega[0] = y[10]; omega[1] = y[11]; omega[2] = y[12];
+
+    // 真值 NED 加速度（含气动阻力）：用积分后的最终状态重算一次导数。
+    // 供加速度观测器精度评估用，不参与 plant 动力学本身。
+    float dy_true[13];
+    deriv(y, w.Fx, Mb, dy_true);
+    acc_n_true = dy_true[3];
+    acc_e_true = dy_true[4];
+    acc_d_true = dy_true[5];
   }
 
   void euler(float &roll, float &pitch, float &yaw) const
