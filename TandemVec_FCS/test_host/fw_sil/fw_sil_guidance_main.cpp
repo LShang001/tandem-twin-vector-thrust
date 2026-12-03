@@ -371,7 +371,7 @@ int main(int argc, char **argv)
     if (g_klog != nullptr && k % 20 == 0)
     {
 #ifdef BFS_GUIDED_THRUST_KF
-      const float k_est_dbg = bfs::g_guided_k_debug;
+      const float k_est_dbg = bfs::g_guided_thrust_gain;
 #else
       const float k_est_dbg = 1.0f;   // 未启用估计器：落 1.0 表示"未估计"
 #endif

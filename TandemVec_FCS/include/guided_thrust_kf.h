@@ -29,9 +29,10 @@
 
 namespace bfs {
 
-// 仅诊断用：最近一次 k 估计，供 SIL 落 CSV 与 k̂ 对真值比较。
-// 不参与任何控制计算；默认 1.0 表示"未启用/未更新"。
-inline float g_guided_k_debug = 1.0f;
+// 当前生效的推力增益估计：垂直与水平通道共用同一个 k̂（都源于 T/m）。
+// 由 GUIDED 分支每拍写入；导航未就绪时为 1.0（等于不修正）。
+// 除供控制使用外，SIL 也读它落 CSV 与真值比对。
+inline float g_guided_thrust_gain = 1.0f;
 
 struct GuidedThrustKF {
   float xs[3] = {0.0f, 0.0f, 1.0f};  // [高度, 垂直速度, 推力增益k]

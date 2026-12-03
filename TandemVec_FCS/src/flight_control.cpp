@@ -693,7 +693,7 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
         if (!nav_ok)
         {
           target_acceleration_z = guidance_accel_U_cmd;   // 原行为：纯前馈
-          bfs::g_guided_k_debug = 1.0f;                   // 未启用估计
+          bfs::g_guided_thrust_gain = 1.0f;                // 未启用估计
         }
         else
         {
@@ -710,7 +710,7 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
                            currentVerticalVelocity, true,
                            -f_ned_down, true);
           const float k_est = s_thrust_kf.gain();
-          bfs::g_guided_k_debug = k_est;   // 仅诊断：供 SIL 落 CSV 与真值比对
+          bfs::g_guided_thrust_gain = k_est;   // 供垂直与水平通道共用
           target_acceleration_z = u_raw / k_est - ekf_gravity_mps2;
         }
       }
@@ -1581,6 +1581,16 @@ void generate_attitude_target(const ControlInputs_t &inputs, ControlMode mode, Q
     s_prev_mode_for_trim = mode;
 #endif
     // --- 制导计算机输出期望物理加速度 (Target Acceleration) ---
+    // ★ 水平两轴**刻意不做**推力增益补偿（与垂直的处理不同），依据是 SIL 实测：
+    //   垂直的失配是"偏置"——a_cmd=0 时实际加速度仍是 (k−1)·g，即使不发指令也会
+    //   持续下沉，所以必须估 k 并修（不修就掉高 0.6 m）。
+    //   水平的失配是"纯增益缩放"——a_cmd=0 时无偏差，k∈[0.6,1.6] 内闭环始终稳定，
+    //   只是 PD 等效增益乘以 k：k>1 反而收敛更快（k=1.49 档 RMS 0.084，优于无失配
+    //   的 0.45），k<1 时因能力上限饱和（水平可用加速度 = 2.6·k）。
+    //   实测把水平指令除以 k̂（A/B 对照，同一批档）：k10 0.452→0.436、k08t 0.966→0.958
+    //   基本不变，k15 从 0.084 恶化到 0.123。收益为零、还削弱 k>1 时的收敛，故不做。
+    //   若将来制导改为带轨迹前馈的结构（前馈项按"实际=指令"设计），前馈会差 k 倍，
+    //   那时才需要把 k̂ 一并乘到水平前馈上，而不是乘在 PD 输出上。
     float target_accel_n = guidance_accel_N_cmd;
     float target_accel_e = guidance_accel_E_cmd;
 
