@@ -686,15 +686,20 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
       // 补偿公式与限幅沿用 THRUST_ADAPT，保证对照公平。
       {
         static bfs::GuidedThrustKF s_thrust_kf;
-        const float u_cmd = guidance_accel_U_cmd + ekf_gravity_mps2;
-        s_thrust_kf.step(0.005f, u_cmd, ekf_gravity_mps2,
+        const float u_raw = guidance_accel_U_cmd + ekf_gravity_mps2;
+        // ★ 闭环估计的要点：预测模型的输入必须是"实际下发的期望比力"，
+        // 即 u_raw/k̂，而不是制导原始指令 u_raw。
+        // 若用 u_raw，则观测到的比力 = k_true·u_raw/k̂，而模型假设 k·u_raw，
+        // 令二者相等得 k̂² = k_true —— 估计器在估自己修正后的结果，
+        // 会稳定收敛到 √k_true（实测 0.6 只估到 0.775，正是这个代数回路）。
+        const float u_actual = u_raw / s_thrust_kf.gain();
+        s_thrust_kf.step(0.005f, u_actual, ekf_gravity_mps2,
                          current_altitude_for_control, true,
                          currentVerticalVelocity, true,
                          -f_ned_down, true);
         const float k_est = s_thrust_kf.gain();
-        target_acceleration_z =
-            (guidance_accel_U_cmd + ekf_gravity_mps2) / k_est -
-            ekf_gravity_mps2;
+        bfs::g_guided_k_debug = k_est;   // 仅诊断：供 SIL 落 CSV 与真值比对
+        target_acceleration_z = u_raw / k_est - ekf_gravity_mps2;
       }
 #endif
 

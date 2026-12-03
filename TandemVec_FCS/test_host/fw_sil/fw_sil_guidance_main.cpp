@@ -51,6 +51,11 @@ typedef int socklen_t;
 #include <fcntl.h>   // fcntl / F_SETFL / O_NONBLOCK：UDP 非阻塞（Windows 走 ioctlsocket）
 #endif
 
+// 仅诊断：读 KF 的 k̂（未启用 KF 的变体里该符号不存在，落 CSV 时写 1.0）
+#ifdef BFS_GUIDED_THRUST_KF
+#include "guided_thrust_kf.h"
+#endif
+
 static const TandemVecParams &P = kDefaultTandemVecParams;
 // 模型不确定性注入（默认 1.0 = 名义模型）：
 //   g_plant_mass   质量缩放（电池/载荷变化）
@@ -80,6 +85,8 @@ static const int kObsDelayBuf = 128;   // 0.64 s @200 Hz，足够覆盖导航滞
 static float g_obs_h_hist[kObsDelayBuf] = {0};
 static float g_obs_v_hist[kObsDelayBuf] = {0};
 static int g_obs_hist_idx = 0;
+// k̂ 对真值时间序列（仅诊断；nullptr = 不记录）
+static FILE *g_klog = nullptr;
 static const ServoConfig &SC = kDefaultServoConfig;
 
 struct Motor
@@ -269,6 +276,19 @@ int main(int argc, char **argv)
   g_obs_delay_s = (argc > 12) ? (float)std::atof(argv[12]) : 0.0f;
   if (g_obs_noise_rms < 0.0f) g_obs_noise_rms = 0.0f;
   if (g_obs_delay_s < 0.0f) g_obs_delay_s = 0.0f;
+  // argv[13]：k̂ 对真值日志路径（可选，便于验证估计器收敛精度）
+  if (argc > 13 && argv[13] != nullptr && argv[13][0] != '\0')
+  {
+    g_klog = std::fopen(argv[13], "w");
+    if (g_klog == nullptr)
+    {
+      std::printf("[guidance-sil] 无法写 klog: %s\n", argv[13]);
+    }
+    else
+    {
+      std::fprintf(g_klog, "t,k_est,k_true\n");
+    }
+  }
   const bool mode_fwd = (std::strcmp(test_mode, "fwd") == 0);
   const bool mode_stick_roll = (std::strcmp(test_mode, "stick_roll") == 0);
   const bool mode_stick_rate = (std::strcmp(test_mode, "stick_rate") == 0);
@@ -346,6 +366,18 @@ int main(int argc, char **argv)
     // 推进虚拟时钟：millis() 由 g_sil_time_us 给值，不推进则恒 0，
     // GUIDED 500 ms 指令超时保护永不触发，断流注入无法验证。
     g_sil_time_us = static_cast<uint32_t>(t * 1.0e6f);
+    // k̂ 对真值记录：k_true = 推力缩放 / 质量缩放（垂直通道合并后的乘性增益）。
+    // 只写文件、不影响控制；未启用 KF 时 g_guided_k_debug 恒 1.0。
+    if (g_klog != nullptr && k % 20 == 0)
+    {
+#ifdef BFS_GUIDED_THRUST_KF
+      const float k_est_dbg = bfs::g_guided_k_debug;
+#else
+      const float k_est_dbg = 1.0f;   // 未启用估计器：落 1.0 表示"未估计"
+#endif
+      std::fprintf(g_klog, "%.4f,%.5f,%.5f\n", t, (double)k_est_dbg,
+                   (double)(g_thrust_scale / g_plant_mass_scale));
+    }
     float au, ae, an;
     if (try_recv_command(rx, au, ae, an))
     {
@@ -480,6 +512,12 @@ int main(int argc, char **argv)
   };
 
   if (bfs::sil::runSilLoop(dt, steps, modules) != 0) any_nan = true;
+
+  if (g_klog != nullptr)
+  {
+    std::fclose(g_klog);
+    g_klog = nullptr;
+  }
 
 #ifdef _WIN32
   closesocket(rx);

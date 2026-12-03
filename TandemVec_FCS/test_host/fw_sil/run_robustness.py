@@ -52,6 +52,16 @@ NOISE_SWEEP = [
     ("n80", 1.00, 1.00, 8.0, 0.0, 0.0),
     ("n80sag", 1.15, 0.92, 8.0, 0.0, 0.0),
 ]
+
+# k̂ 精度扫描：不同「推力/质量」组合对应不同真值 k=thrust_scale/mass_scale。
+# 判据是估计值能否收敛到真值，而不只是"轨迹看起来更好"。
+K_SWEEP = [
+    ("k10", 1.00, 1.00, 0.0, 0.0, 0.0),   # k_true=1.00 无失配
+    ("k08", 1.15, 0.92, 0.0, 0.0, 0.0),   # k_true=0.80 电池加重 + 推力偏小
+    ("k06", 1.50, 0.90, 0.0, 0.0, 0.0),   # k_true=0.60 限幅下沿
+    ("k12", 0.83, 1.00, 0.0, 0.0, 0.0),   # k_true=1.20 电池减重
+    ("k15", 0.67, 1.00, 0.0, 0.0, 0.0),   # k_true=1.49 大幅减重
+]
 # 跟踪律：最优 PD 增益 vs MPC
 TRACKERS = [
     ("pd_opt", 4.0, 2.5, "pd"),
@@ -71,10 +81,11 @@ def run_case(bin_path, tag, dist, trk, outdir, obs_noise=0.0, obs_delay=0.0):
     wp, st = minsnap_planner.figure8_waypoints()
     tf = float(np.sum(st))
     csv_path = os.path.join(outdir, f"rob_{tag}_{name}.csv")
+    klog_path = os.path.join(outdir, f"k_{tag}_{name}.csv")
     sil = subprocess.Popen(
         [bin_path, "7001", "7002", f"{mass}", f"{thrust}", f"{noise}",
          f"{delay}", f"{bias}", "0", "auto", str(tf + 12),
-         f"{obs_noise}", f"{obs_delay}"],
+         f"{obs_noise}", f"{obs_delay}", klog_path],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2.0)
     cmd = [sys.executable, os.path.join(HERE, "guidance_bridge.py"),
@@ -102,7 +113,18 @@ def run_case(bin_path, tag, dist, trk, outdir, obs_noise=0.0, obs_delay=0.0):
     mx = float(np.max(err[act]))
     settle = float(np.mean(err[t > tf + 3])) if (t > tf + 3).any() else float("nan")
     alt_end = float(tr["r_up"][-1])   # 末高度：区分"跟踪误差"与"掉高"
-    return tr["t_rel"], err, tf, rms, mx, settle, alt_end
+    # k̂ 精度：末段 20% 的估计均值对真值（判"估计器是否真的估准"，而非只是巧合有效）
+    k_est_end = k_true = float("nan")
+    if os.path.isfile(klog_path):
+        with open(klog_path, newline="", encoding="utf-8") as fh:
+            kl = list(csv.DictReader(fh))
+        if kl:
+            kk = np.array([float(r["k_est"]) for r in kl])
+            kt = np.array([float(r["k_true"]) for r in kl])
+            n = max(1, len(kk) // 5)
+            k_est_end = float(np.mean(kk[-n:]))
+            k_true = float(kt[-1])
+    return tr["t_rel"], err, tf, rms, mx, settle, alt_end, (k_est_end, k_true)
 
 
 def main():
@@ -118,10 +140,14 @@ def main():
                     help="导航观测滞后(s)")
     ap.add_argument("--noise-sweep", action="store_true",
                     help="改用加速度噪声扫描档（1/2/4 m/s²），验证大振动噪声下补偿是否被带偏")
+    ap.add_argument("--k-sweep", action="store_true",
+                    help="改用 k̂ 精度扫描档，验证估计值能否收敛到真值")
     ap.add_argument("--outdir", default=os.path.join(HERE, "..", "..", "tmp", "modesweep"))
     a = ap.parse_args()
     if a.noise_sweep:
         DISTURB[:] = NOISE_SWEEP
+    if a.k_sweep:
+        DISTURB[:] = K_SWEEP
     if a.only:
         keep = set(a.only.split(","))
         DISTURB[:] = [d for d in DISTURB if d[0] in keep]
@@ -141,17 +167,22 @@ def main():
     for dist in DISTURB:
         tag = dist[0]
         for trk in TRACKERS:
-            t, err, tf, rms, mx, settle, alt_end = run_case(
+            t, err, tf, rms, mx, settle, alt_end, kstat = run_case(
                 a.bin, tag, dist, trk, outdir, a.obs_noise, a.obs_delay)
             curves[(tag, trk[0])] = (t, err, tf)
-            rows.append((tag, trk[0], f"{rms:.3f}", f"{mx:.3f}", f"{settle:.3f}", f"{alt_end:.2f}"))
+            k_est, k_true = kstat
+            rows.append((tag, trk[0], f"{rms:.3f}", f"{mx:.3f}", f"{settle:.3f}",
+                         f"{alt_end:.2f}", f"{k_est:.4f}", f"{k_true:.4f}"))
+            kmsg = (f" k̂={k_est:.4f}/{k_true:.4f}" if not np.isnan(k_est) else "")
             print(f"[run] {tag:6s} {trk[0]:7s} RMS={rms:.3f} max={mx:.3f} "
-                  f"沉降={settle:.3f} 末高度={alt_end:.2f}")
+                  f"沉降={settle:.3f} 末高度={alt_end:.2f}{kmsg}")
 
     print("\n=== 扰动档 × 跟踪律（figure8，对参考轨迹）===")
-    print(f"{'扰动档':8s} {'跟踪律':8s} {'RMS(m)':>8s} {'最大(m)':>8s} {'沉降(m)':>8s} {'末高度m':>8s}")
+    print(f"{'扰动档':8s} {'跟踪律':8s} {'RMS(m)':>8s} {'最大(m)':>8s} "
+          f"{'沉降(m)':>8s} {'末高度m':>8s} {'k̂':>8s} {'k真值':>8s}")
     for r_ in rows:
-        print(f"{r_[0]:8s} {r_[1]:8s} {r_[2]:>8s} {r_[3]:>8s} {r_[4]:>8s} {r_[5]:>8s}")
+        print(f"{r_[0]:8s} {r_[1]:8s} {r_[2]:>8s} {r_[3]:>8s} {r_[4]:>8s} "
+              f"{r_[5]:>8s} {r_[6]:>8s} {r_[7]:>8s}")
     print("\n=== MPC 相对最优 PD 的 RMS 改善 ===")
     for tag, *_ in DISTURB:
         pd_l = [r_[2] for r_ in rows if r_[0] == tag and r_[1] == "pd_opt"]
@@ -164,7 +195,7 @@ def main():
 
     with open(os.path.join(outdir, "robustness_summary.csv"), "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["扰动档", "跟踪律", "RMS_m", "最大_m", "沉降_m", "末高度_m"])
+        w.writerow(["扰动档", "跟踪律", "RMS_m", "最大_m", "沉降_m", "末高度_m", "k_est", "k_true"])
         w.writerows(rows)
 
     fig, axes = plt.subplots(1, len(DISTURB), figsize=(5.0 * len(DISTURB), 4.6),

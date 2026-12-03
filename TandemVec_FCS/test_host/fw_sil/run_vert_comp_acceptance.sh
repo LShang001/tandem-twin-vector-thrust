@@ -90,7 +90,7 @@ def settle(sub):
         return None
     with open(p, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
-            return float(row["沉降_m"])
+            return float(row["沉降_m"]), float(row["k_est"]), float(row["k_true"])
     return None
 
 vals = {k: settle(k) for k in
@@ -100,22 +100,36 @@ if missing:
     print(f"[FAIL] 缺少结果: {missing}")
     sys.exit(1)
 
+def sv(k):
+    return vals[k][0]
+
 print(f"{'档位':14s} {'关闭':>8s} {'低通':>8s} {'KF':>8s}")
-print(f"{'clean':14s} {vals['clean_none']:8.3f} {vals['clean_thrust']:8.3f} {vals['clean_kf']:8.3f}")
-print(f"{'噪声8+失配':14s} {vals['n80_none']:8.3f} {vals['n80_thrust']:8.3f} {vals['n80_kf']:8.3f}")
+print(f"{'clean':14s} {sv('clean_none'):8.3f} {sv('clean_thrust'):8.3f} {sv('clean_kf'):8.3f}")
+print(f"{'噪声8+失配':14s} {sv('n80_none'):8.3f} {sv('n80_thrust'):8.3f} {sv('n80_kf'):8.3f}")
 
 fail = []
 # 判据①：clean 档开补偿不得比不开差超过 0.02 m（零副作用）
 for name in ("clean_thrust", "clean_kf"):
-    d = vals[name] - vals["clean_none"]
+    d = sv(name) - sv("clean_none")
     if d > 0.02:
         fail.append(f"{name} 在 clean 档退化 {d:+.3f} m（>0.02）")
 # 判据②：噪声8+失配下 KF 沉降须比关闭改善 ≥25%
-gain = (vals["n80_none"] - vals["n80_kf"]) / vals["n80_none"]
+gain = (sv("n80_none") - sv("n80_kf")) / sv("n80_none")
 if gain < 0.25:
     fail.append(f"KF 在 n80sag 仅改善 {gain*100:.1f}%（要求 ≥25%）")
+# 判据③：k̂ 必须真的估准（相对误差 <2%），否则"轨迹变好"可能只是巧合。
+# 这条能抓住闭环代数回路：把 u_raw 当模型输入时 k_true=0.8 只估到 0.894（误差 12%）。
+for sub, expect in (("clean_kf", 1.0), ("n80_kf", 0.7967)):
+    _, k_est, k_true = vals[sub]
+    if k_true <= 0:
+        continue
+    rel = abs(k_est - k_true) / k_true
+    if rel > 0.02:
+        fail.append(f"{sub} 的 k̂={k_est:.4f} 偏离真值 {k_true:.4f} 达 {rel*100:.1f}%（要求 <2%）")
+    else:
+        print(f"[ok] {sub} k̂={k_est:.4f} / 真值 {k_true:.4f}（误差 {rel*100:.2f}%）")
 # 信息项：低通是否反转（不作为失败判据，仅提示）
-rev = vals["n80_thrust"] > vals["n80_none"]
+rev = sv("n80_thrust") > sv("n80_none")
 print(f"\n[info] KF 改善 {gain*100:.1f}%；低通相对关闭 "
       f"{'收益反转（负收益）' if rev else '仍为正收益'}")
 if fail:
