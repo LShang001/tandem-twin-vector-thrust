@@ -191,6 +191,33 @@ seed 1–3）</td>
 154–180°、final_alt=nan</strong>——后者是 README:117-118 已记录的
 plant/控制发散，不代表实机结论</td>
 </tr>
+<tr>
+<td><code>run_vert_comp_acceptance.sh</code></td>
+<td>GUIDED 垂直加速度补偿三估计器对照（关闭 / 低通辨识 / KF），观测按
+EKF 级建模（高度 0.3 m 噪声 + 50 ms 滞后）</td>
+<td>① clean 档开补偿不得比关闭差 &gt;0.02 m ② 噪声 8 m/s² + 失配档 KF
+沉降改善 ≥25% ③ <strong>k̂ 相对真值误差
+&lt;2%</strong>（防闭环代数回路：用未修正指令作模型输入时会收敛到
+√k_true）</td>
+<td><strong>PASS</strong>（2026-12-03）：clean 关闭 0.034 / 低通 0.032 /
+KF 0.032；噪声8+失配 关闭 0.616 / 低通 0.760 / KF 0.067（改善
+89.1%）。k̂=1.0004（真值 1.0，误差 0.04%）与 0.7967（真值 0.8，误差
+0.41%）</td>
+</tr>
+<tr>
+<td><code>run_accel_obs_acceptance.sh</code></td>
+<td>三轴运动加速度观测器精度（只读观测量，给上位机制导用）。振动按固件真实滤波链注入（2
+kHz 子步 + 16.3 Hz 低通，窄带 100 Hz），观测 0.3 m / 0.09 m/s + 50 ms
+滞后</td>
+<td>① 水平轴 clean &lt;6%、n80 &lt;8% ② <strong>垂直轴按真值 &gt;0.3
+m/s² 分段</strong>（定高静默时真值仅 0.09，相对误差无意义）clean
+&lt;8%、n80 &lt;12% ③ 滞后 ≤60 ms ④
+<strong>零样本必须判失败</strong>（曾出现跑批全失败、空列表仍打印
+PASS）</td>
+<td><strong>PASS</strong>（2026-12-03）：水平 clean 2.2% / n80 2.4% /
+n80sag 2.2%；垂直big clean 4.0% / n80 6.8% / n80sag 5.3%；滞后全部 0
+ms。收紧阈值自证可失败（clean 水平限 0.5% 时正确报 FAIL 并退出 1）</td>
+</tr>
 </tbody>
 </table>
 <h2 id="2-未在本轮执行">2 未在本轮执行</h2>
@@ -2892,5 +2919,5 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href=
 架构与场景参数）</li>
 <li><code>docs/04-数学建模/代码理论核查/上板标定与验证清单-2026-11-01.md</code>（上板验证项）</li>
 </ul>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-11-19 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-03 22:48</footer></article></body>
 </html>
