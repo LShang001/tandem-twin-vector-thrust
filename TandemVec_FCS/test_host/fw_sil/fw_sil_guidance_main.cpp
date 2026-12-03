@@ -70,6 +70,16 @@ static const int kDelayBuf = 64;
 static float g_accel_hist[kDelayBuf] = {0};
 static int g_accel_hist_idx = 0;
 static int g_delay_steps = 0;
+// 导航观测（高度/垂速）噪声与延迟：真实飞行里这两路来自 EKF（气压+GNSS+IMU 融合），
+// 本身带噪声与几十毫秒滞后。若 SIL 直接喂真值，加速度补偿会因"观测过于理想"而虚高，
+// 估不出真实可用性。默认 0 = 保持原行为（真值直通），仅在对比实验里打开。
+static float g_obs_noise_rms = 0.0f;   // 高度观测噪声 σ（m）；垂速按 0.3 倍折算
+static float g_obs_delay_s = 0.0f;
+static int g_obs_delay_steps = 0;
+static const int kObsDelayBuf = 128;   // 0.64 s @200 Hz，足够覆盖导航滞后
+static float g_obs_h_hist[kObsDelayBuf] = {0};
+static float g_obs_v_hist[kObsDelayBuf] = {0};
+static int g_obs_hist_idx = 0;
 static const ServoConfig &SC = kDefaultServoConfig;
 
 struct Motor
@@ -144,6 +154,31 @@ static void feed_sensors(const Body &b)
   if (g_accel_noise_rms > 0.0f)
   {
     estimated_velocity += (g_accel_noise_rms * 0.05f) * g_gauss(g_rng);
+  }
+
+  // 导航观测通道：高度/垂速按 EKF 输出建模（噪声 + 滞后）。
+  // 真实飞行中这两路由气压计/GNSS/IMU 融合得到，带可观噪声与几十毫秒滞后；
+  // 直接喂真值会让加速度估计器"白拿"理想观测，结论偏乐观。
+  if (g_obs_noise_rms > 0.0f || g_obs_delay_steps > 0)
+  {
+    float h_obs = estimated_height;
+    float v_obs = estimated_velocity;
+    if (g_obs_noise_rms > 0.0f)
+    {
+      h_obs += g_obs_noise_rms * g_gauss(g_rng);
+      v_obs += (g_obs_noise_rms * 0.3f) * g_gauss(g_rng);
+    }
+    g_obs_h_hist[g_obs_hist_idx] = h_obs;
+    g_obs_v_hist[g_obs_hist_idx] = v_obs;
+    g_obs_hist_idx = (g_obs_hist_idx + 1) % kObsDelayBuf;
+    if (g_obs_delay_steps > 0)
+    {
+      int ri = (g_obs_hist_idx - 1 - g_obs_delay_steps + kObsDelayBuf * 2) % kObsDelayBuf;
+      h_obs = g_obs_h_hist[ri];
+      v_obs = g_obs_v_hist[ri];
+    }
+    estimated_height = h_obs;
+    estimated_velocity = v_obs;
   }
 
   // IMU 比力注入（机体 FRD）：本 plant 只有推力，推力沿机体 -z，
@@ -229,6 +264,11 @@ int main(int argc, char **argv)
   const char *test_mode = (argc > 9) ? argv[9] : "auto";
   // 时长可传（默认 60 s）：调闭环时用 10 s 快速迭代，不必每次等满一分钟
   const float sim_seconds = (argc > 10) ? (float)std::atof(argv[10]) : 60.0f;
+  // 导航观测噪声/滞后（默认 0 = 真值直通，保持既有行为）
+  g_obs_noise_rms = (argc > 11) ? (float)std::atof(argv[11]) : 0.0f;
+  g_obs_delay_s = (argc > 12) ? (float)std::atof(argv[12]) : 0.0f;
+  if (g_obs_noise_rms < 0.0f) g_obs_noise_rms = 0.0f;
+  if (g_obs_delay_s < 0.0f) g_obs_delay_s = 0.0f;
   const bool mode_fwd = (std::strcmp(test_mode, "fwd") == 0);
   const bool mode_stick_roll = (std::strcmp(test_mode, "stick_roll") == 0);
   const bool mode_stick_rate = (std::strcmp(test_mode, "stick_rate") == 0);
@@ -236,6 +276,11 @@ int main(int argc, char **argv)
   g_delay_steps = (int)(g_accel_delay_s / 0.005f);
   if (g_delay_steps < 0) g_delay_steps = 0;
   if (g_delay_steps > kDelayBuf - 1) g_delay_steps = kDelayBuf - 1;
+  g_obs_delay_steps = (int)(g_obs_delay_s / 0.005f);
+  if (g_obs_delay_steps < 0) g_obs_delay_steps = 0;
+  if (g_obs_delay_steps > kObsDelayBuf - 1) g_obs_delay_steps = kObsDelayBuf - 1;
+  std::printf("[guidance-sil] obs_noise=%.3f m obs_delay=%.3f s\n",
+              g_obs_noise_rms, g_obs_delay_s);
   g_plant_mass = P.m * g_plant_mass_scale;
   std::printf("[guidance-sil] mass_scale=%.3f thrust_scale=%.3f (m=%.3f kg)\n",
               g_plant_mass_scale, g_thrust_scale, g_plant_mass);

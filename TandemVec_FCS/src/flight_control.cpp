@@ -125,6 +125,9 @@ static constexpr float s_guid_accel_trim_leak = BFS_GUIDED_ACCEL_TRIM_LEAK;
 #ifdef BFS_RATE_PHASE_LEAD
 #include "RatePhaseLead.h"        // 速率相位超前（opt-in，默认关闭）
 #endif
+#ifdef BFS_GUIDED_THRUST_KF
+#include "guided_thrust_kf.h"     // GUIDED 垂直推力增益 KF 估计（opt-in，默认关闭）
+#endif
 #include "mavlink_bridge.h"    // MAVLink STATUSTEXT 事件桥接（2026-08-10）
 
 #include <cmath>
@@ -633,7 +636,7 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
       // 如果上位机发 0，代表垂直匀速运动；如果上位机发 >0，代表向上加速。
       target_acceleration_z = guidance_accel_U_cmd;
 
-#if defined(BFS_GUIDED_ACCEL_TRIM) || defined(BFS_GUIDED_THRUST_ADAPT)
+#if defined(BFS_GUIDED_ACCEL_TRIM) || defined(BFS_GUIDED_THRUST_ADAPT) || defined(BFS_GUIDED_THRUST_KF)
       // ── 加速度观测与慢积分/增益自适应（默认关，宏开启后生效）───────────
       // 动机：油门-推力映射存在不确定性（质量变化、电池电压下降、ESC 个体
       // 差异、气动阻力），纯前馈无法精确复现制导下发的运动学加速度。
@@ -675,7 +678,27 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
       const float a_meas_up = -(f_ned_down + ekf_gravity_mps2);
 #endif
 
-#ifdef BFS_GUIDED_THRUST_ADAPT
+#ifdef BFS_GUIDED_THRUST_KF
+      // ── 推力增益 KF 估计（状态估计器版，替代低通辨识）─────────────────
+      // 三状态 [高度, 垂直速度, 推力增益k]，融合高度/速度/比力三路观测。
+      // 大噪声时自适应 R_f 降权比力，靠位置/速度观测＋动力学约束 k，
+      // 克服"原始比力除指令+低通"在强振动下被带偏的问题。
+      // 补偿公式与限幅沿用 THRUST_ADAPT，保证对照公平。
+      {
+        static bfs::GuidedThrustKF s_thrust_kf;
+        const float u_cmd = guidance_accel_U_cmd + ekf_gravity_mps2;
+        s_thrust_kf.step(0.005f, u_cmd, ekf_gravity_mps2,
+                         current_altitude_for_control, true,
+                         currentVerticalVelocity, true,
+                         -f_ned_down, true);
+        const float k_est = s_thrust_kf.gain();
+        target_acceleration_z =
+            (guidance_accel_U_cmd + ekf_gravity_mps2) / k_est -
+            ekf_gravity_mps2;
+      }
+#endif
+
+#if defined(BFS_GUIDED_THRUST_ADAPT) && !defined(BFS_GUIDED_THRUST_KF)
       // ── 推力增益在线辨识（乘性前馈修正）─────────────────────────────
       // 期望视加速度 a_ff = a_cmd + g；实测视比力 f_up = -f_ned_down。
       // 执行器/质量/电压偏差会让 k = f_up / a_ff 偏离 1，用低带宽一阶估计 k̂，
