@@ -4,7 +4,8 @@
 @file    verify-all.py
 @module  工具/总守卫（一键确认全仓一致性未退化）
 @brief   依次运行所有一致性/规范性守卫，汇总成一张表并给出总退出码
-@details 输入：`--quick`（跳过耗时的 SIL 跑批）、`--include-sil`（含三机型 SIL）；
+@details 输入：`--include-sil`（加三机型 SIL 跑批）、`--include-host`（加完整宿主回归）；
+         ` --quick` 是默认快档，与两个慢档互斥（不是「跳过 SIL」的开关）；
          处理：按序调用各守卫脚本，记录退出码与耗时，任何一项失败即整体失败；
          输出：逐项 PASS/FAIL 表 + 汇总 + 退出码。
 @theory  本脚本不重复实现任何检查，只做编排。每项守卫各自负责一类"矛盾"：
@@ -13,13 +14,13 @@
            分配层   computeBTrue ⇄ computeEffectMatrix 3×3 是否等价
            坐标系   @frame 是否都标注了所属坐标系（MOD-002 §0.5 第 1 条）
            注释     GOV-004 五段式与引用标注格式
-           仿真域   Node 91 项单测
+           仿真域   Node 92 项单测
            坐标系实现 test_frame_conventions（det/正交/往返）
 @ref     MOD-002 §0（坐标系正本）、AGENTS.md §命令
 @frame   N/A（编排器，不解算任何量）
 @units   秒（耗时）
 @note    ★ 设计原则：**一项失败不中断**，跑完再汇总——否则一次只能看到一个问题。
-          ★ 快档约 1–2 分钟（前六项），慢档加三机型 SIL 约 10–20 分钟。
+          ★ 快档约 1–2 分钟；慢档加三机型 SIL 约 10–20 分钟、完整宿主回归约 15 分钟。
           ★ 本脚本只报"哪一项红了"，具体诊断去跑那一项自己的输出。
 @see     tools/check-param-parity.py、tools/check-propulsion-parity.py、
          tools/check-allocation-parity.py、tools/check-frame-refs.py、
@@ -60,6 +61,12 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
         # 只修 2 处，guidance/mode_main 漏到 12-03；且门被 #ifndef FW_SIL_REAL_NAV 旁路，
         # 6 个脚本编出的 SIL 固件没这道门、5 个有——同一个固件两种行为。
         ("SIL 解锁前置条件", [PY, "tools/check-sil-prereq.py"], ROOT),
+        # 2026-12-04 加：五模块公共运行器。2026-12-03 把 6 个入口的手抄循环收敛到
+        # sil_runner.h 之后，只有解锁前置条件有守卫，「入口必须走运行器、固件只能由
+        # 运行器调用、调用顺序与次数固定」这条架构约束此前无人守。手抄循环一旦回流，
+        # 「所有入口跑同一份 runGNCExecutive()」的保证静默失效（同 12-03 抄漏前置条件
+        # 的那类问题）。反例验证：--sil-dir 指向注入违规的副本，R1/R2/R4 均报红。
+        ("SIL 五模块运行器", [PY, "tools/check-sil-runner.py"], ROOT),
         # 2026-11-09 加：同一个物理串口不能被两个用途抢（DBG 文本 vs 协议二进制）。
         # 调 MAVLink 时往 USB 调试口叠镜像帧，导致抓包三流混杂、误判「不发心跳」。
         ("串口用途冲突", [PY, "tools/check-uart-conflicts.py"], ROOT),
@@ -93,7 +100,7 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
           "g++ -std=c++17 -ITandemVec_FCS/include "
           "TandemVec_FCS/test_host/test_frame_conventions.cpp "
           "-o tmp/_frame_check.exe && tmp/_frame_check.exe"], ROOT),
-        # GCS（上位机）单元测试：68 项、约 0.4 s，足够快，放进快档。
+        # GCS（上位机）单元测试：170 项、约 0.4 s，足够快，放进快档。
         # 2026-11-08 加：此前 GCS 测试只有人记得才跑，不在任何守卫里。
         ("GCS 单元测试", [PY, "-m", "pytest", "tests/", "-q"],
          ROOT / "TandemVec_FCS" / "GCS"),
