@@ -41,11 +41,19 @@ PORT = 8097
 
 
 def _free_port(start: int = PORT) -> int:
-    """找一个空闲端口，避免和正在运行的服务撞车"""
+    """找一个空闲端口，避免和正在运行的服务撞车
+    ★ 必须用 bind 测试而不是 connect：connect 只能发现"有人在监听"的端口。
+      实测 8097 被 verge-mihomo 当作出站连接的源端口占用（ESTABLISHED，无
+      LISTENING），connect_ex 连不上就误判为空闲，随后 uvicorn bind 报
+      WinError 10013 而冒烟失败。bind 与真正的使用方式一致，能覆盖该情形。
+    """
     for p in range(start, start + 40):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            if s.connect_ex(('127.0.0.1', p)) != 0:
+            try:
+                s.bind(('127.0.0.1', p))
                 return p
+            except OSError:
+                continue
     return start
 
 

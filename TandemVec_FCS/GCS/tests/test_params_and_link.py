@@ -22,16 +22,17 @@ import params as pm
 
 
 def test_param_count_matches_firmware():
-    """参数总数 = 169（与固件 ANO_PARAMS_COUNT 一致；共轴 15 + 单涵道 21 个硬件参数）"""
+    """参数总数 = 193（与固件 ANO_PARAMS_COUNT 一致；共轴 15 + 单涵道 21 个硬件参数，其余为表尾追加）"""
     names = pm.expected_names()
-    assert len(names) == 169
+    assert len(names) == 193
     assert names.index('rate_pitch.kd') == 38
-    assert len(set(names)) == 169
+    assert len(set(names)) == 193
     # 首个与末个（线上名 ≤20B 协议限制：filter_alpha→falpha，滤波数组短名）
     assert names[0] == 'att_roll.kp'
     # ★ 2026-08-10 全面审查修复：尾部顺序对齐固件注册表
     #   （inertia_comp_mask@117 → spd2_alpha[0..2]@118-120 → ★2026-08-11 rc 曲线@121-127）
-    assert names[-1] == 'sedf.dt_s'
+    # sedf 段仍固定在 148-168；此后追加的新段（lr.* 等）在其后，不影响旧 ID
+    assert names.index('sedf.dt_s') == 168
     assert names[117] == 'inertia_comp_mask'
     assert names[121:133] == ['rc_rate', 'rc_expo[0]', 'rc_expo[1]', 'rc_expo[2]',
                               'rc_super[0]', 'rc_super[1]', 'rc_super[2]',
@@ -309,7 +310,7 @@ def test_param_name_to_id_mapping():
     assert names.index('att_roll.kp') == 0
     assert names.index('att_pitch.kp') == 9
     assert names.index('rate_roll.kd') == 29
-    assert len(names) == 169
+    assert len(names) == 193
     assert names.index('rate_pitch.kd') == 38
     # ★ 2026-10-30 共轴参数只在表尾追加，旧 ID 不得移动；★task-10 分配器 142-147（共轴 PID 并入通用表后前移）
     assert names.index('coax.max_corr_deg') == 133
