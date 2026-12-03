@@ -48,6 +48,8 @@ EXEMPT: dict[str, str] = {
     "imu_factory.cpp": "器件检测与实例化，需真实 SPI；SIL 不实例化驱动",
     "communication.cpp": "AnoCom/串口遥测，与算法无关；SIL 直接读内部状态量",
     "mavlink_bridge.cpp": "MAVLink 桥，与算法无关；SIL 不启用",
+    "mavlink_rc.cpp": "MAVLink RC 解析，协议层；由 test_host/test_mavlink_rc.cpp 直接编译覆盖，SIL 不启用该输入源",
+    "rc_mav_telem.cpp": "MAVLink 遥测回传，只发帧、不改全局状态；SIL 不启用（注意：尚无宿主测试覆盖，改动该文件须补测）",
     "can_bus.cpp": "CAN 外设，当前机型未使用",
     "ubx_config.cpp": "GNSS 接收机配置下发，需真实接收机；SIL 用 UBX 帧生成器",
     "main.cpp": "固件入口与 setup/loop，SIL 有自己的 main（fw_sil_*_main.cpp）",
