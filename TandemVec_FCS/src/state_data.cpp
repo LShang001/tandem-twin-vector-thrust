@@ -898,6 +898,32 @@ void applyFlightCtrlParams()
         kFlightCtrlParams.rate_yaw.out_min = -yaw_full_deg_s2;
     }
 #endif
+    // ★ 2026-12-05 防御：上面三处机型派生限幅都是
+    //   「物理量相除 → 直接写 out_max/out_min」，没有任何零值或有限性检查。
+    //   参数链路 0xE1 写入只拒 NaN/Inf、不拒 0（范围校验在 GCS 侧），所以一条
+    //   coax.inertia_roll_kgm2=0 就能让 t_hover/0 变成 Inf，setOutputLimits 收到
+    //   Inf 后 PID 输出限幅形同不存在——角加速度指令不再被物理权限约束。
+    //   这里统一兜一层：任一轴的限幅非有限或符号反了，就退回与 GCS
+    //   rate_*.out_max 上限一致的安全值。参数合法时这条分支不执行，行为零变化。
+    {
+        constexpr float kSafeRateLimitDegS2 = 10000.0f;
+        auto sanitize_rate_limit = [](float &lo, float &hi)
+        {
+            const bool ok = std::isfinite(hi) && std::isfinite(lo) &&
+                            hi > 0.0f && lo < 0.0f;
+            if (!ok)
+            {
+                hi = kSafeRateLimitDegS2;
+                lo = -kSafeRateLimitDegS2;
+            }
+        };
+        sanitize_rate_limit(kFlightCtrlParams.rate_roll.out_min,
+                            kFlightCtrlParams.rate_roll.out_max);
+        sanitize_rate_limit(kFlightCtrlParams.rate_pitch.out_min,
+                            kFlightCtrlParams.rate_pitch.out_max);
+        sanitize_rate_limit(kFlightCtrlParams.rate_yaw.out_min,
+                            kFlightCtrlParams.rate_yaw.out_max);
+    }
     auto applyPid = [](PositionPID &pid, const PidTuneParams &p)
     {
         pid.setParams(p.kp, p.ki, p.kd);

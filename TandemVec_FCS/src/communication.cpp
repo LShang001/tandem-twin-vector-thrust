@@ -5476,6 +5476,14 @@ void debugFlashCommand(Uart &serial, char *args)
     // 批量导出页数据：flash export <startPage> <count>
     // 每页输出完整 2048B 原始数据（v2 页内打包多帧 I/P 混合），
     // python 工具按 magic 同步切帧解析。输出为原始字节。
+    // ★ 2026-12-05 补解锁护栏（与 erase / test 一致）：
+    //   单次最多 1000 页 × 2048 B = 2 MB，按 USB 实测 ~125 KB/s 需十余秒；
+    //   内层 while 只用 delay(1)+kickIwdg() 排空，不返回调度器，控制环与导航
+    //   在这段时间完全不跑。看门狗被喂所以不会复位，等于静默停摆。
+    //   原实现缺这道检查，空中误发一条 DBG 命令即可触发。
+    if (g_is_unlocked) {
+      serial.println(F("[DBG] export refused while UNLOCKED (blocks scheduler, ground use only)"));
+    } else {
     uint32_t startPage, count;
     if (sscanf(args + 6, "%lu %lu", &startPage, &count) == 2 &&
         startPage < W25N01GV_TOTAL_PAGES && count > 0) {
@@ -5518,6 +5526,7 @@ void debugFlashCommand(Uart &serial, char *args)
     } else {
       serial.println(F("[DBG] usage: flash export <startPage> <count>"));
     }
+    }   // end !g_is_unlocked
   }
   else {
     serial.println(F("[DBG] flash subcommands: id | erase | stat | dump <page> | test | export <page> <count>"));

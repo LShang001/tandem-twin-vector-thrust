@@ -146,6 +146,15 @@ public:
       servo_jam_ = true;
     }
 
+    // ★ F3 与 F4 的 NaN 处理**故意不对称**，不要"顺手统一"（2026-12-05 通读复查）：
+    //   F4 把非有限输入判成"条件成立"，因为它的动作是 ControlledDescent（有界
+    //   下降），继续不动比乱修更危险——NaN 本身说明姿态解算已失效。
+    //   F3 的动作是 ThrustBoost（抬油门）。若同样把 NaN 判成成立，EKF 一发散就
+    //   会在真实满油悬停的状态下追加推力，可能直接爬升失控。因此这里保持
+    //   "NaN 不触发"：竖向速度误差不可信时宁可漏报，也不做基于坏数据的加推力。
+    //   代价：垂直速度估计 NaN 期间 F3 完全失效且外部无感知。若将来需要对外
+    //   区分"当前无故障"与"当前判不了"，应另加 validity 输出，而不是改这里的
+    //   比较方向。
     const bool thrust_bad =
         thrust_detection_enabled &&
         throttle_frac > cfg_.thrust_throttle &&

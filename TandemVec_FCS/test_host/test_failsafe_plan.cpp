@@ -105,8 +105,9 @@ static void testChannelInvariants()
 
         for (int i = 0; i < fs::kMaxChannels; ++i)
         {
-          CHECK(plan.channels[i] == fs::kPwmLow || plan.channels[i] == fs::kPwmMid,
-                "通道值只允许 988 或 1500");
+          CHECK(plan.channels[i] == fs::kPwmLow || plan.channels[i] == fs::kPwmMid ||
+                    plan.channels[i] == fs::kPwmHigh,
+                "通道值只允许 988 / 1500 / 2000");
         }
         CHECK(plan.channels[fs::kChRoll] == fs::kPwmMid, "CH1 滚转必须归中");
         CHECK(plan.channels[fs::kChPitch] == fs::kPwmMid, "CH2 俯仰必须归中");
@@ -117,8 +118,20 @@ static void testChannelInvariants()
         const uint16_t expected = plan.in_flight ? fs::kPwmMid : fs::kPwmLow;
         CHECK(plan.channels[fs::kChThrottle] == expected,
               "CH3 必须随判定取 1500（空中定高）或 988（地面）");
-        CHECK(plan.channels[fs::kChArm] == expected, "CH5 必须随判定保持解锁或锁定");
         CHECK(plan.channels[fs::kChMode] == expected, "CH7 必须随判定切 AUTO_ALTITUDE 或最低");
+        if (plan.in_flight)
+        {
+          // 2026-12-05 回归防线：解锁判据是严格大于 kArmUnlockedUs，
+          // 空中 CH5 必须在通道值本身上就满足"已解锁"，不能靠
+          // failsafe_in_flight 旁路兜底——否则 linkUpCallback() 清标志后
+          // 到下一帧真实 RC 之间存在上锁窗口（空中掉推力）。
+          CHECK(plan.channels[fs::kChArm] > fs::kArmUnlockedUs,
+                "空中 CH5 必须严格大于解锁阈值（判据本身的语义）");
+        }
+        else
+        {
+          CHECK(plan.channels[fs::kChArm] == fs::kPwmLow, "地面 CH5 必须压最低（锁定）");
+        }
 
         // 9..15 号通道同样必须压最低（不得留断链前杆位）。
         for (int i = 9; i < fs::kMaxChannels; ++i)

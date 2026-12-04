@@ -1,11 +1,12 @@
 /**
  * @file    FailsafeLinkLossPlan.h
  * @module  固件/链路与失效保护（纯平台无关决策函数）
- * @brief   CRSF 断链瞬间的通道合成：判定“是否在空中”并生成 988/1500 通道表
+ * @brief   CRSF 断链瞬间的通道合成：判定“是否在空中”并生成 988/1500/2000 通道表
  * @details 判据收敛为单一事实源（固件回调与宿主测试共用同一份代码）：在空中 =
  *         已解锁 AND（油门有动力 OR 已离地）。未解锁一律判地面；空中时
- *         CH1/CH2/CH4 归中、CH3 归中、CH5 保持解锁、CH7 落 AUTO_ALTITUDE 中档、
- *         其余通道压最低；输出只可能是 988 或 1500，不产生中间值。
+ *         CH1/CH2/CH4 归中、CH3 归中、CH5 写高位 kPwmHigh（明确解锁）、
+ *         CH7 落 AUTO_ALTITUDE 中档、其余通道压最低；
+ *         输出只可能是 988、1500 或 2000，不产生中间值。
  * @frame  N/A（纯通道脉宽决策，不涉坐标系）
  * @units  µs（PWM 通道脉宽）、m（离地高度判据 kAirborneHeightM=0.5）
  *
@@ -22,10 +23,12 @@
  *
  * 不变量：
  *   - 未解锁（CH5 ≤ 1500）时任何输入组合都不得判为在空中；
- *   - 空中时 CH1/CH2/CH4 归中、CH3 归中（AUTO 下 = 定高）、CH5 保持解锁、
+ *   - 空中时 CH1/CH2/CH4 归中、CH3 归中（AUTO 下 = 定高）、CH5 写 kPwmHigh、
  *     CH7 落 AUTO_ALTITUDE 中档、其余通道压最低（含 CH6 点火、CH8 手动 TVC）；
  *   - 地面时全 988（电机锁定）；
- *   - 输出通道值只可能是 988 或 1500，不产生中间值。
+ *   - 空中 CH5 的取值必须满足判据 `> kArmUnlockedUs`——即"保持解锁"要在
+ *     通道值本身上成立，不能只靠 failsafe_in_flight 旁路；
+ *   - 输出通道值只可能是 988、1500 或 2000，不产生中间值。
  *
  * @ref  CTL-001 §8.6（模式与安全联锁）、VER-004（共轴机型原始固件对照）
  * @note 本文件不得包含 Arduino/串口/全局状态依赖，宿主测试直接编译。
@@ -45,6 +48,17 @@ constexpr int kMaxChannels = 16;
 constexpr uint16_t kPwmLow = 988;
 /** 通道中位值 */
 constexpr uint16_t kPwmMid = 1500;
+/**
+ * 通道高位（明确"已解锁"值）
+ * ★ 2026-12-05 新增：原先空中把 CH5 写成 kPwmMid(1500) 并注释"保持解锁"，
+ *   但解锁判据是**严格大于** kArmUnlockedUs(1500)（见本文件 isInFlightAtLinkLoss
+ *   与 flight_control.cpp 的 inputs.is_unlocked，宿主测试也断言"恰好 1500 必须判
+ *   未解锁"）。于是 CH5=1500 按判据其实是锁定值，断链期间能保持解锁全靠
+ *   failsafe_in_flight 旁路。而 linkUpCallback() 一清该标志，raw_rc_values[4]
+ *   仍是断链时写的 1500 → 链路恢复瞬间判为锁定，直到下一帧真实 RC 覆盖，
+ *   空中会出现一次短暂掉推力窗口。改用明确大于阈值的 2000。
+ */
+constexpr uint16_t kPwmHigh = 2000;
 
 /** 解锁阈值：CH5 严格大于该值视为已解锁（与 getControlMode 的判据同口径） */
 constexpr uint16_t kArmUnlockedUs = 1500;
@@ -122,7 +136,11 @@ inline void computeLinkLossPlan(const Inputs &in, Plan &out)
   out.channels[kChThrottle] = out.in_flight ? kPwmMid : kPwmLow;
 
   // 解锁开关：空中保持解锁（绝不允许空中上锁）；地面保持锁定。
-  out.channels[kChArm] = out.in_flight ? kPwmMid : kPwmLow;
+  // ★ 2026-12-05：空中用 kPwmHigh 而不是 kPwmMid。解锁判据是严格大于
+  //   kArmUnlockedUs(1500)，写 1500 按判据就是锁定值，只靠 failsafe_in_flight
+  //   旁路兜着；链路恢复时该标志先被清、而 raw_rc_values 仍是这份计划写下的值，
+  //   会出现一次上锁窗口。写 2000 才能让"保持解锁"在判据上真正成立。
+  out.channels[kChArm] = out.in_flight ? kPwmHigh : kPwmLow;
 
   // 模式开关：空中落 AUTO_ALTITUDE 中档；地面压最低。
   out.channels[kChMode] = out.in_flight ? kPwmMid : kPwmLow;

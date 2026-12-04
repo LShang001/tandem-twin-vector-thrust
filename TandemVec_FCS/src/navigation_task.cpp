@@ -2640,8 +2640,16 @@ void handleNavigationSystem()
         static_cast<int32_t>(millis() - s_bias_jump_hold_until_ms) < 0;
     // GNSS 失锁 >2 s 时冻结加计零偏更新：无外部速度/位置基准，
     // 继续让零偏跟踪会把姿态/振动误差吸收进零偏。
+    // ★ 2026-12-05 修正判据变量（原实现这道防线实际不存在）：
+    //   原先用 gnss_measurement_age_s，而它在函数开头被初始化为
+    //   BFS_NAVIGATION_GNSS_DELAY_S(0.015)，只有本拍真拿到 epoch 才被更新成
+    //   真实年龄。也就是说越接近失锁、该值越恒等于 0.015，`> 2.0` 永远不成立，
+    //   gnss_bias_freeze 恒 false —— 注释描述的"失锁冻结"从未生效过。
+    //   改用 g_gnss_outage_age_s：它由 aid_tracker 的 Gnss 源 age 维护（本文件
+    //   末段），失锁时持续增长、从未定位过为 1e5，正是本判据要的量。该量在
+    //   本拍稍后才更新，此处取到的是上一拍值，@200 Hz 即 5 ms 滞后，可忽略。
     const bool gnss_bias_freeze =
-        !gnss_instant_valid_for_nav && gnss_measurement_age_s > 2.0f;
+        !gnss_instant_valid_for_nav && g_gnss_outage_age_s > 2.0f;
     // 2026-10-23 组合故障 A/B 发现：把“非激励”加计零偏 Q 压到 0.001
     // 会在阶跃+温漂场景产生 30 km 级位置发散；撤销该宽门控。
     // 只在跳变保持/失锁冻结时使用 0.0001，其余恢复正常 0.010。
