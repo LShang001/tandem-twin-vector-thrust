@@ -40,9 +40,40 @@ struct AccelCommand
     float u = 0.0f;
 };
 
-/** @brief 纯加速度帧要求的 type_mask：位置/速度/偏航/偏航率全忽略 */
+/**
+ * @brief 纯加速度帧要求**必须置位**的 type_mask 位
+ *
+ * 位定义（lib/MAVLink common.h `POSITION_TARGET_TYPEMASK_*`）：
+ *   bit0 X_IGNORE / bit1 Y_IGNORE / bit2 Z_IGNORE
+ *   bit3 VX_IGNORE / bit4 VY_IGNORE / bit5 VZ_IGNORE
+ * 位置与速度共六位全忽略才是 0x3F。本常量只取其中四位（X/Y 位置 + Y/Z 速度），
+ * 是历史兼容口径：本机不读位置与速度字段，缺 Z_IGNORE/VX_IGNORE 不影响语义。
+ * 保持子集判定是为了不打断已经在用 0x33 的对端。
+ *
+ * ★ 2026-12-05：原注释写"位置/速度/偏航/偏航率全忽略"，与这四位实际覆盖不符，
+ *   已改正。真正的漏洞不在缺位，而在下面两条新增的排除校验。
+ */
 inline constexpr uint16_t kAccelOnlyMask =
     (1u << 0) | (1u << 1) | (1u << 4) | (1u << 5);
+
+/**
+ * @brief 加速度忽略位：置了任何一位就说明对端**没有**提供加速度
+ *
+ * bit6 AX_IGNORE / bit7 AY_IGNORE / bit8 AZ_IGNORE。
+ * 旧实现只做「必须含 kAccelOnlyMask」的子集判定，多余位一律放行，于是
+ * type_mask=0xFFF（"位置/速度/加速度/推力/yaw 全忽略"）这种标准写法也能通过，
+ * 固件反过来把 afx/afy/afz 当有效指令采纳——对端本意是"这帧没有加速度指令"，
+ * 常见填 0，等于给了一条零加速度指令。这里明确拒收。
+ */
+inline constexpr uint16_t kAccelIgnoreMask =
+    (1u << 6) | (1u << 7) | (1u << 8);
+
+/**
+ * @brief 推力语义位：FORCE_SET 表示"用推力代替加速度"
+ *
+ * bit9。本机只接受加速度指令，置了该位说明对端发的是推力，按加速度解释是错的。
+ */
+inline constexpr uint16_t kForceSetBit = (1u << 9);
 
 /** @brief 本机唯一接受的坐标系（MAV_FRAME_LOCAL_NED = 1） */
 inline constexpr uint8_t kAcceptedFrame = 1u;
@@ -73,6 +104,15 @@ inline UplinkVerdict decodeAccelCommand(uint8_t coordinate_frame,
         return UplinkVerdict::kRejectFrame;
     }
     if ((type_mask & kAccelOnlyMask) != kAccelOnlyMask)
+    {
+        return UplinkVerdict::kRejectMask;
+    }
+    // ★ 2026-12-05 补：必须真的"只给加速度"。
+    //   ① 置了加速度忽略位 → 对端没提供加速度，绝不能拿 afx/afy/afz 当指令；
+    //   ② 置了 FORCE_SET → 对端发的是推力，按加速度解释方向/量纲都不对。
+    //   子集判定只保证"该忽略的忽略了"，不保证"该给的给了"，这两条补上另一半。
+    if ((type_mask & kAccelIgnoreMask) != 0U ||
+        (type_mask & kForceSetBit) != 0U)
     {
         return UplinkVerdict::kRejectMask;
     }

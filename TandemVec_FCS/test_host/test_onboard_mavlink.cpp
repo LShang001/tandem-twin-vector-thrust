@@ -112,6 +112,50 @@ static void testMaskBits()
   // 带位置目标（典型误用：想让它飞过去）
   const UplinkVerdict vpos = verdictOf(MAV_FRAME_LOCAL_NED, 0x0C, 0.0f, 0.0f, 0.0f, &cmd);
   CHECK(vpos == UplinkVerdict::kRejectMask, "T3 只给位置不给加速度必须拒");
+
+  // ---- T3b：必须真的"只给加速度"（2026-12-05 补）----
+  // 旧实现只做子集判定，多余位一律放行，于是 0xFFF（位置/速度/加速度/推力/yaw
+  // 全忽略）这种标准写法也能通过，固件把 afx/afy/afz 当有效指令采纳——对端本意
+  // 是"这帧没有加速度指令"（通常填 0），等于下发了一条零加速度指令。
+  {
+    // ① 全忽略帧必须拒
+    CHECK(verdictOf(MAV_FRAME_LOCAL_NED, 0xFFF, 1.0f, 0.0f, 0.0f, &cmd) ==
+              UplinkVerdict::kRejectMask,
+          "T3b 0xFFF（含加速度忽略位）必须拒收");
+
+    // ② 逐位验证三个加速度忽略位，且被拒时不得写出 cmd
+    const uint16_t accel_ignores[3] = {1u << 6, 1u << 7, 1u << 8};
+    for (int i = 0; i < 3; ++i)
+    {
+      AccelCommand untouched;
+      untouched.n = 7.0f;
+      untouched.e = 8.0f;
+      untouched.u = 9.0f;
+      const uint16_t mask = static_cast<uint16_t>(0x33 | accel_ignores[i]);
+      CHECK(verdictOf(MAV_FRAME_LOCAL_NED, mask, 1.0f, 2.0f, 3.0f, &untouched) ==
+                UplinkVerdict::kRejectMask,
+            "T3b 置任一加速度忽略位必须拒收");
+      CHECK(untouched.n == 7.0f && untouched.e == 8.0f && untouched.u == 9.0f,
+            "T3b 拒收时不得写出指令");
+    }
+
+    // ③ FORCE_SET（推力语义）必须拒：本机只接受加速度
+    CHECK(verdictOf(MAV_FRAME_LOCAL_NED, static_cast<uint16_t>(0x33 | (1u << 9)),
+                    1.0f, 0.0f, 0.0f, &cmd) == UplinkVerdict::kRejectMask,
+          "T3b FORCE_SET（推力）必须拒收");
+
+    // ④ 标准全忽略位 0x3F（位置+速度全忽略）必须仍通过——不能把正常用法拒掉
+    CHECK(verdictOf(MAV_FRAME_LOCAL_NED, 0x3F, 1.0f, 2.0f, -3.0f, &cmd) ==
+              UplinkVerdict::kAccept,
+          "T3b 0x3F（位置速度全忽略）必须通过");
+    CHECK(cmd.n == 1.0f && cmd.e == 2.0f && cmd.u == 3.0f,
+          "T3b 0x3F 的解码结果正确（z 取负转 up）");
+
+    // ⑤ 兼容口径：老对端只发 0x33 仍须通过
+    CHECK(verdictOf(MAV_FRAME_LOCAL_NED, 0x33, 0.0f, 0.0f, 0.0f, &cmd) ==
+              UplinkVerdict::kAccept,
+          "T3b 0x33（历史兼容口径）必须仍通过");
+  }
 }
 
 static void testValueGuards()
