@@ -524,20 +524,35 @@ void mavlinkBridgeTick()
     // ================================================================
 
     // LOCAL_POSITION_NED 50Hz —— QGC「本地坐标」面板只读这条
+    // ★ 2026-12-05 修正符号：LOCAL_POSITION_NED 的 z/vz 按 MAVLink 定义是 NED
+    //   down 为正，而 relative_down / velocity_down 本身就是 down 正
+    //   （navigation_task.cpp 里由 takeoff_to_current_ned(2)、relative_ned(2) 直接赋值）。
+    //   原代码传 -relative_down 相当于发 up 正，与消息定义相反；GCS 解析侧按规范
+    //   取负显示高度（server/mavlink_service.py: rel_h_m = -msg.z），双重取负使得
+    //   飞机上升时界面显示为下降。
     if ((s_tick % 4U) == 1U)
     {
         mavlink_message_t m;
         mavlink_msg_local_position_ned_pack(
             1, MAV_COMP_ID_AUTOPILOT1, &m, (uint32_t)millis(),
-            relative_north, relative_east, -relative_down,
+            relative_north, relative_east, relative_down,
             (float)INS_GNSS_Packet.velocity_north,
             (float)INS_GNSS_Packet.velocity_east,
-            (float)(-INS_GNSS_Packet.velocity_down));
+            (float)INS_GNSS_Packet.velocity_down);
         mavSend(m);
     }
 
     // ATTITUDE_TARGET 20Hz —— QGC「目标姿态」面板
-    // type_mask=0xE7：只认 q，忽略体轴角速率与推力（本机是角速率指令）
+    // ★ 2026-12-05 修正 type_mask（原为 0xE7，语义与意图相反）：
+    //   lib/MAVLink 的 ATTITUDE_TARGET_TYPEMASK 枚举为
+    //     bit0/1/2 = BODY_ROLL/PITCH/YAW_RATE_IGNORE (1/2/4)
+    //     bit5     = THRUST_BODY_SET   (32)
+    //     bit6     = THROTTLE_IGNORE   (64)
+    //     bit7     = ATTITUDE_IGNORE  (128)
+    //   0xE7 = 1+2+4+32+64+128 含 ATTITUDE_IGNORE，即告诉接收端"忽略本帧姿态"，
+    //   而本机正是要下发目标姿态（rollTarget/pitchTarget 算出的 q）。同时它把
+    //   THRUST_BODY_SET 也置上，等于声明 thrust 字段是 3D 推力。
+    //   改为 0x47 = 1+2+4+64：忽略三轴体角速率、忽略油门，保留姿态。
     if ((s_tick % 10U) == 6U)
     {
         mavlink_message_t m;
@@ -553,7 +568,7 @@ void mavlinkBridgeTick()
         q[3] = cr * cp * sy - sr * sp * cy;
         mavlink_msg_attitude_target_pack(
             1, MAV_COMP_ID_AUTOPILOT1, &m, (uint32_t)millis(),
-            0xE7, q, 0.0f, 0.0f, 0.0f, 0.0f);
+            0x47, q, 0.0f, 0.0f, 0.0f, 0.0f);
         mavSend(m);
     }
 

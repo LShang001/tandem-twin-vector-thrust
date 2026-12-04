@@ -172,6 +172,25 @@ struct AccelAxisObserver {
       xs[0] = s0; xs[1] = s1; xs[2] = s2;
     }
     if (!std::isfinite(noise_est)) noise_est = 1.0f;
+    // ★ 协方差污染保护（2026-12-05 补，通读复查发现）。
+    //   仅保护状态是不够的：上面的上限判断 `cov > kCovPMax` 对 NaN 恒为 false，
+    //   协方差一旦被污染就会永久停在 NaN——此后 scalar_update 的 sgain 是 NaN、
+    //   `sgain < 1e-9` 也判 false，每拍都把状态改坏再被上面的状态回滚救回来，
+    //   于是输出冻结在最后一个有效值、而 g_accel_est_valid 仍报 1，
+    //   上位机拿到的是"看起来正常但永不更新"的加速度。
+    //   处理：协方差整体重置并置 init=false，下一拍用当前观测重新起；
+    //   状态保持本拍回滚值，避免输出跳变。
+    bool cov_finite = true;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        if (!std::isfinite(cov[i][j])) cov_finite = false;
+    if (!cov_finite)
+    {
+      cov[0][0] = 0.1f; cov[0][1] = 0.0f; cov[0][2] = 0.0f;
+      cov[1][0] = 0.0f; cov[1][1] = 0.1f; cov[1][2] = 0.0f;
+      cov[2][0] = 0.0f; cov[2][1] = 0.0f; cov[2][2] = 4.0f;
+      init = false;
+    }
   }
 
   float accel() const { return xs[2]; }

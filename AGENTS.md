@@ -46,6 +46,7 @@ py -3.12 tools/check-cppcheck.py      # 仅改固件源码时跑，约 35 s，�
 | [`2026-11-29-SIL与直调库重复符号回归.md`](docs/memory/2026-11-29-SIL与直调库重复符号回归.md) | SIL/直调库链接报 `multiple definition`（`g_ins_hf_vibration`/`setNavigationOriginFromLlaRad`）；在 `fw_sil_stubs.cpp` 加/改全链路桩；`--trace-ctrl` 没产出 trace |
 | [`2026-12-03-GUIDED垂直加速度补偿与推力增益估计.md`](docs/memory/2026-12-03-GUIDED垂直加速度补偿与推力增益估计.md) | GUIDED 掉高或垂直跟踪有稳态偏差；改 `BFS_GUIDED_THRUST_ADAPT`/`ACCEL_TRIM`/`THRUST_KF`；设计垂直加速度或推力增益估计器；用 SIL 评估自适应补偿 |
 | [`2026-12-03-三轴运动加速度观测器与SIL振动建模.md`](docs/memory/2026-12-03-三轴运动加速度观测器与SIL振动建模.md) | 给上位机提供运动加速度观测；改 `accel_observer.h` 或 `navigation_task.cpp` 观测器更新点；加速度估计滞后或起飞段偏差大；在 SIL 里注入振动/噪声做评估；怀疑 k̂ 被振动带偏 |
+| [`2026-12-05-固件全量通读与缺陷清单.md`](docs/memory/2026-12-05-固件全量通读与缺陷清单.md) | 动任何固件模块前想快速了解全貌；排查"看起来正常但行为不对"的现象；准备修解锁门/外部加速度门控/flash export/气压融合/备份姿态 dt 前先读对应条目；新增提交评审是否踩到既有坑 |
 | [`2026-11-26-状态灯实际模式与台架验收.md`](docs/memory/2026-11-26-状态灯实际模式与台架验收.md) | 改 WS2812/RGB 状态灯配色或优先级；增减告警源；调 `ws*` 调试命令；给状态灯做上板验收 |
 | [`2026-11-25-ELRS-MAVLink模式RC接入.md`](docs/memory/2026-11-25-ELRS-MAVLink模式RC接入.md) | 接 ELRS 的 MAVLink RC；串口有字节但 CRSF/MAVLink 都解不出帧；切 RC 输入协议 |
 | [`2026-11-24-EKF惰性表达式悬垂与全链路SIL口径.md`](docs/memory/2026-11-24-EKF惰性表达式悬垂与全链路SIL口径.md) | 写返回 Eigen 表达式的 lambda；排查 SIL 时好时坏、定高读数 10.52 m 或退出码 134；用 SIL 推断实飞协方差行为；用 WSL 跑 SIL |

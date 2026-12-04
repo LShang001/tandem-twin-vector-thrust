@@ -305,6 +305,37 @@ int main()
     check(est > a_true, "T15 记录：比力偏置被当作真实加速度（结构性限制）");
   }
 
+  // ---- T16 协方差被污染后必须自愈（2026-12-05 补）----
+  // 2026-12-05 通读复查发现：此前只对状态 xs 做 isfinite 回滚，对协方差没有。
+  // 协方差上限判断 `cov > kCovPMax` 对 NaN 恒为 false，一旦污染就永久停在 NaN：
+  // 此后每拍 sgain 是 NaN、`sgain < 1e-9` 也判 false，状态每拍被改坏又被上面的
+  // 回滚救回，表现为「输出冻结在最后一个有效值、而 valid 仍报 1」——上位机看到
+  // 一个永不更新的加速度却以为它有效。
+  {
+    bfs::AccelAxisObserver obs;
+    for (int i = 0; i < 40; ++i)
+      obs.step(0.005f, 0.0f, true, 0.0f, true, 1.0f, true);
+    const float before = obs.accel();
+    // 人为把协方差整块污染成 NaN（模拟浮点溢出/增益异常）
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) obs.cov[i][j] = std::numeric_limits<float>::quiet_NaN();
+    obs.step(0.005f, 0.0f, true, 0.0f, true, 1.0f, true);
+    // 污染后必须自愈：协方差恢复有限、且后续观测重新生效
+    bool cov_ok = true;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        if (!std::isfinite(obs.cov[i][j])) cov_ok = false;
+    check(cov_ok, "T16 协方差污染后恢复为有限值");
+    for (int i = 0; i < 20; ++i)
+      obs.step(0.005f, 0.0f, true, 0.0f, true, 1.0f, true);
+    const float after = obs.accel();
+    check(std::isfinite(after), "T16 污染后输出仍有限");
+    // 恢复后必须重新跟踪观测（若协方差一直是 NaN，这里会停在污染前的值不动）
+    check(std::fabs(after - 1.0f) < 0.1f, "T16 污染后重新跟上比力观测");
+    std::printf("      T16 污染前 est=%.4f 恢复后 est=%.4f\n", (double)before,
+                (double)after);
+  }
+
   std::printf("\n加速度观测器测试：%s（失败 %d 项）\n",
               g_fail_count == 0 ? "全部通过" : "存在失败", g_fail_count);
   return g_fail_count == 0 ? 0 : 1;
