@@ -1160,6 +1160,13 @@ void handleImuTask()
       // 0x02 只验证「通道值进得去」，0x04 连解析器本身一起验。
       crsf.injectBytes(f.crsf.bytes, f.crsf.len);
     }
+    if (f.baro.valid)
+    {
+      // 气压注入：语义同 baro_altitude（相对起飞点向上为正）。
+      // 注意 DPS310 驱动在 HIL 模式下已停写，否则这里会被 71Hz 的真实读数覆盖。
+      baro_altitude = f.baro.alt_up_m;
+      baro_altitude_raw = f.baro.alt_up_m;
+    }
     if (f.gnss.valid)
     {
       // GNSS 注入：只做数据搬运，质量门限、降级融合、锚点重置全部走

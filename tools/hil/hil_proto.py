@@ -26,6 +26,7 @@ TYPE_UP_IMU = 0x01
 TYPE_UP_RC = 0x02
 TYPE_UP_GNSS = 0x03
 TYPE_UP_CRSF = 0x04
+TYPE_UP_BARO = 0x05
 TYPE_DOWN_STATUS = 0x81
 UP_IMU_LEN = 24    # 6 x float32
 UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
@@ -105,6 +106,18 @@ def pwm_to_crsf(pwm_us: int) -> int:
     """PWM 988–2012 µs → CRSF 172–1811，与固件同一公式（含四舍五入）。"""
     x = max(988, min(2012, int(pwm_us)))
     return int(round((x - 988.0) * 1638.0 / 1024.0 + 172.0)) & 0x07FF
+
+
+def build_up_baro(alt_up_m: float) -> bytes:
+    """上行气压帧：单个 float，语义同固件 baro_altitude（相对起飞点向上为正）。
+
+    HIL 用它取代真实 DPS310：真实器件静止在桌面上读数恒 0，而气压观测在
+    EKF 里对 GNSS 高度是 73:1 的权重，会把高度死死压在 0。
+    """
+    payload = struct.pack('<f', float(alt_up_m))
+    body = bytes([TYPE_UP_BARO, len(payload)]) + payload
+    c = crc16(body)
+    return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
 
 
 def build_up_crsf(channels) -> bytes:

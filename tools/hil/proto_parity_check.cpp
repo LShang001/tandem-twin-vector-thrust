@@ -158,7 +158,26 @@ int main()
         crc = (crc & 0x80) ? static_cast<uint8_t>((crc << 1) ^ 0xD5) : static_cast<uint8_t>(crc << 1);
     }
     crsfBody[25] = crc;
-    printf("crsf_hex=");
+    // 气压帧取样
+  {
+    float baroAlt = 3.25f;
+    uint8_t bbody[6];
+    bbody[0] = hil_link::kTypeUpBaro;
+    bbody[1] = 4;
+    memcpy(&bbody[2], &baroAlt, 4);
+    const uint16_t bc = hil_link::crc16(bbody, 6);
+    uint8_t bframe[10];
+    bframe[0] = hil_link::kHead0;
+    bframe[1] = hil_link::kHead1;
+    memcpy(&bframe[2], bbody, 6);
+    bframe[8] = static_cast<uint8_t>(bc >> 8);
+    bframe[9] = static_cast<uint8_t>(bc & 0xFF);
+    printf("baro_hex=");
+    for (int i = 0; i < 10; ++i) printf("%02X", bframe[i]);
+    printf("\n");
+  }
+
+  printf("crsf_hex=");
     for (int i = 0; i < 26; ++i) printf("%02X", crsfBody[i]);
     printf("\n");
   }

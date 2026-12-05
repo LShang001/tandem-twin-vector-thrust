@@ -37,6 +37,7 @@ constexpr uint8_t kTypeUpImu = 0x01;
 constexpr uint8_t kTypeUpRc = 0x02;
 constexpr uint8_t kTypeUpGnss = 0x03;
 constexpr uint8_t kTypeUpCrsf = 0x04;  ///< CRSF 原始字节透传（长度可变）
+constexpr uint8_t kTypeUpBaro = 0x05;  ///< 气压高度（float，相对起飞点向上为正）
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kUpImuLen = 24;    // 6 x float32
 constexpr uint8_t kUpRcLen = 32;     // 16 x uint16（PWM 微秒）
@@ -122,13 +123,21 @@ struct CrsfFrame
   bool valid = false;
 };
 
-/// 一次 poll 的汇总：四条上行可能在同一批字节里先后到达
+/// 气压注入（HIL 上行 0x05）：单个 float，语义同 baro_altitude
+struct BaroFrame
+{
+  float alt_up_m = 0.0f;
+  bool valid = false;
+};
+
+/// 一次 poll 的汇总：五条上行可能在同一批字节里先后到达
 struct UpFrame
 {
   ImuFrame imu;
   RcFrame rc;
   GnssFrame gnss;
   CrsfFrame crsf;
+  BaroFrame baro;
 };
 
 /// 上行 GNSS 载荷布局（小端）：
@@ -181,6 +190,7 @@ inline UpFrame poll(class Uart &serial)
   out.rc.valid = false;
   out.gnss.valid = false;
   out.crsf.valid = false;
+  out.baro.valid = false;
 
   while (serial.available() > 0)
   {
@@ -266,6 +276,11 @@ inline UpFrame poll(class Uart &serial)
         memcpy(out.crsf.bytes, &buf[0], need);
         out.crsf.len = need;
         out.crsf.valid = true;
+      }
+      else if (calc == recv && type == kTypeUpBaro && need == 4)
+      {
+        out.baro.alt_up_m = readF32(&buf[0]);
+        out.baro.valid = true;
       }
       else
       {

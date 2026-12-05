@@ -1280,6 +1280,13 @@ bool resetBaroAltitudeReference()
  */
 void handleDPS310()
 {
+  // ★ HIL 模式跳过：气压改由上位机按 plant 真值注入（协议 0x05）。
+  //   不跳的话 DPS310 是真实器件、静止在桌面上，会以 71Hz 把注入值覆盖回 0。
+  if (g_hil_mode)
+  {
+    dps310_read_success = true;
+    return;
+  }
   dps310_read_success = readDPS310Data(); // 读取并处理DPS310数据
 
   if (!dps310_read_success)

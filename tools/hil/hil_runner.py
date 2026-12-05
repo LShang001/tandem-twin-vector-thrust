@@ -345,6 +345,9 @@ def main(argv):
                     help="闭环 plant：dll=固件 SIL 同款（默认），simple=内置简化模型")
     ap.add_argument("--rc-proto", choices=["custom", "crsf"], default="custom",
                     help="遥控注入协议：custom=0x02 直接写通道，crsf=0x04 透传 CRSF 帧（走固件真实解析器）")
+    ap.add_argument("--baro", action="store_true", default=True,
+                    help="注入气压高度（默认开；HIL 的气压必须来自 plant，不能用静止的真实 DPS310）")
+    ap.add_argument("--no-baro", dest="baro", action="store_false")
     ap.add_argument("--gnss", action="store_true",
                     help="注入 GNSS（从 plant 位置反算）。不注入则 EKF 只能靠无 GNSS 退化路径")
     ap.add_argument("--gnss-hz", type=float, default=10.0, help="GNSS 注入频率 Hz")
@@ -381,6 +384,9 @@ def main(argv):
     origin = (olat, olon, oalt)
     gnss_sent = 0
     last_gnss = 0.0
+    baro_sent = 0
+    last_baro = 0.0
+    baro_hz = 71.0
     prev_pos = [None, None, None]
 
     plant = None
@@ -422,6 +428,11 @@ def main(argv):
                     # 拿抖动 dt 积分等于给 plant 引入随机扰动。
                     gyro, accel = plant.step(st, dt)
                     # GNSS 注入：从 plant 真值反算 LLA 与 NED 速度
+                    if args.baro and (now - last_baro) >= 1.0 / args.baro_hz:
+                        last_baro = now
+                        # 气压：plant 真值转成「相对起飞点向上为正」，与固件 baro_altitude 同语义
+                        r.ser.write(hil_proto.build_up_baro(-plant.out[11]))
+                        baro_sent += 1
                     if args.gnss and (now - last_gnss) >= 1.0 / args.gnss_hz:
                         last_gnss = now
                         o = plant.out
@@ -448,7 +459,7 @@ def main(argv):
         r.close()
 
     print(f"\n统计: IMU {s['sent']} 帧、遥控 {s['rc_sent']} 帧、"
-          f"GNSS {gnss_sent} 帧、收到状态 {s['recv']} 帧、"
+          f"GNSS {gnss_sent} 帧、气压 {baro_sent} 帧、收到状态 {s['recv']} 帧、"
           f"0xF1 {s['f1_recv']} 帧、Serial5 {s['s5_recv']} 帧、"
           f"CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
     if last_status is None:

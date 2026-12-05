@@ -3767,12 +3767,9 @@ void handleNavigationSystem()
   // ====================================================================
   // 气压高度标量量测更新 (对标 GNSS 位置 D 分量观测)
   // ====================================================================
-  // ★ HIL 模式下跳过：HIL 只模拟 IMU/GNSS，DPS310 是真实器件、静止在桌面上，
-  //   高度恒 0。而气压 R=0.1225 对 GNSS 高度（R≥9）是 73:1 的权重（见
-  //   platformio.ini 的 BFS_BARO_HEALTH_GATE 注释），会把 EKF 高度死死压在 0，
-  //   表现就是 plant 已下落 20 m、飞控 estimated_height 还在 ±2 m 摆动。
-  //   真实飞行时气压是有效观测，这条门只对 HIL 生效，不影响实飞。
-  if (!g_hil_mode)
+  // ★ HIL 模式下气压由上位机注入（协议 0x05，见 sensor_imu 的 f.baro.valid 分支），
+  //   DPS310 驱动在 handleDPS310 里已停写。所以这里不再需要跳过——HIL 现在有
+  //   和实飞同频（71 Hz）的气压观测，高度环带宽才够。
   {
     static int baro_ekf_update_counter = 0;
     if (++baro_ekf_update_counter >= 8 &&
