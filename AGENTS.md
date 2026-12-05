@@ -16,6 +16,7 @@ node --test "simulations/vector-thrust-lab/tests/*.test.mjs"
 py -3.12 tools/sync-params.py --check
 py -3.12 tools/build-docs.py --check
 py -3.12 tools/check-links.py
+py -3.12 tools/check-doc-stats.py     # 文档事实：统计数字 + 源码常量 + env 引用 + 过时表述
 py -3.12 tools/check-code-comments.py --check
 py -3.12 tools/check-cppcheck.py      # 仅改固件源码时跑，约 35 s，只查 TandemVec_FCS/src
 ```
@@ -71,7 +72,7 @@ py -3.12 tools/check-cppcheck.py      # 仅改固件源码时跑，约 35 s，�
 
 - revo 是唯一开发、编译和提交机；其他节点只读或在明确授权下接收产物。改动前获取 `origin/main`、看 `git status --short` 并逐个检查领先提交；不覆盖其他会话工作，不用 `reset --hard` 或 `push --force`。跨机同步按 [GOV-003 §6](docs/00-项目治理/GOV-003-多Agent协作规范.md)，先核对对端真实 HEAD 和未提交内容，再按快进流程同步并验回 HEAD。
 - 同步前 `git diff --check`，仅提交任务涉及的路径；在 `main` 分段中文提交，尾注 `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`，完成后快进推送。GitHub 代理见 [GOV-003](docs/00-项目治理/GOV-003-多Agent协作规范.md) 与本机网络配置；已知 revo 本地代理为 `http://127.0.0.1:7897`。
-- **联动清单**：改固件默认值，同步参数定义、静态断言和宿主默认值断言；改参数注册数量/顺序，同步 `ANO_PARAMS_COUNT`、GCS 表和 ID 断言、文档；改协议帧，同步固件/GCS/对端解析，并按实测抓帧验证。改默认值或参数数量必须跑完整宿主回归。
+- **联动清单**：改固件默认值，同步参数定义、静态断言和宿主默认值断言；改源码常量（波特率、分片粒度、参数数量）或删改 env，同时在 `tools/check-doc-stats.py` 的 FACTS/RETIRED 里登记，让文档漂移由守卫抓；改参数注册数量/顺序，同步 `ANO_PARAMS_COUNT`、GCS 表和 ID 断言、文档；改协议帧，同步固件/GCS/对端解析，并按实测抓帧验证。改默认值或参数数量必须跑完整宿主回归。
 
 ## 约定与知识沉淀协议
 

@@ -54,6 +54,30 @@ def count_host_segments() -> int:
     return len(re.findall(r"^run_one ", text, re.MULTILINE))
 
 
+def count_dbg_baud() -> int:
+    """实测 DBG 串口波特率（main.cpp 的 BFS_DBG_UART_BAUD 默认值）。"""
+    f = ROOT / "TandemVec_FCS" / "src" / "main.cpp"
+    if not f.exists():
+        return -1
+    m = re.search(
+        r"#define\s+BFS_DBG_UART_BAUD\s+(\d+)",
+        f.read_text(encoding="utf-8", errors="replace"),
+    )
+    return int(m.group(1)) if m else -1
+
+
+def count_vars_chunk() -> int:
+    """实测 vars list 每拍行数（communication.cpp 里 anoVarsListStep 的第二个实参）。"""
+    f = ROOT / "TandemVec_FCS" / "src" / "communication.cpp"
+    if not f.exists():
+        return -1
+    m = re.search(
+        r"anoVarsListStep\(\*s_dbg_port,\s*(\d+)\)",
+        f.read_text(encoding="utf-8", errors="replace"),
+    )
+    return int(m.group(1)) if m else -1
+
+
 def count_fw_params() -> int:
     """实测固件参数总数（ano_params.h 的 ANO_PARAMS_COUNT）。"""
     h = ROOT / "TandemVec_FCS" / "src" / "ano_params.h"
@@ -146,6 +170,23 @@ FACTS = [
             r"`ano_params\.cpp`\s*(\d+)\s*项注册表",
         ],
     },
+    {
+        # 2026-12-05：DBG 串口从 921600 改 4000000，README/hardware-reference 各写一处。
+        "name": "DBG 串口波特率",
+        "actual": count_dbg_baud,
+        "patterns": [
+            r"Serial8 \(UART8\) \| PE0/PE1 \| (\d+) \|",
+            r"USB Type-C 调试输出（(\d+) baud",
+        ],
+    },
+    {
+        # 2026-12-05：分片粒度 8 -> 32 -> 64 行/拍，hilmon 说明里写过旧值。
+        "name": "vars list 每拍行数",
+        "actual": count_vars_chunk,
+        "patterns": [
+            r"`vars list` 改为分片输出：固件每拍最多发 (\d+) 行",
+        ],
+    },
 ]
 
 
@@ -166,6 +207,87 @@ def iter_markdown():
         if any(part in SKIP_PARTS or part.startswith(".") for part in p.parts):
             continue
         yield p
+
+
+# 历史快照：描述当时现场，不参与「过时表述」比对
+EXEMPT_DOC_PREFIXES = (
+    "docs/memory/",              # 踩坑记录
+    "docs/07-验证与确认/",        # 验证记录与对照表
+    "docs/00-项目治理/GOV-005",   # 项目全景与历史
+)
+
+# 已被实现或废弃的说法：出现在当前文档即报错。
+# 每条给「触发正则 + 原因 + 改法」。加新规则直接往列表里追加。
+RETIRED = [
+    (r"参数不持久化",
+     "参数持久化 2026-12-05 已实现（param save/load/erase）",
+     "改为「param save 写 Flash、上电自动加载」"),
+    (r"param save`? 只回校验帧",
+     "param save 现在真写 Flash（bank2 扇区 0）",
+     "改为「param save 写入内部 Flash」"),
+    (r"参数 UI 不写 Flash",
+     "参数持久化已实现",
+     "改为「param save/load/erase 可用」"),
+    (r"`vars list`.*每拍最多发 8 行",
+     "分片粒度已改为 64 行/拍",
+     "改为「每拍最多发 64 行」"),
+]
+
+
+def _is_exempt_doc(md: Path) -> bool:
+    rel = md.relative_to(ROOT).as_posix()
+    return any(rel.startswith(p) for p in EXEMPT_DOC_PREFIXES)
+
+
+def check_env_refs() -> list[str]:
+    """文档里出现的 [env:xxx] 必须在 platformio.ini 里真实存在。
+
+    2026-12-05 教训：env 合并删掉 _Dbg/_Flight 后，多处文档仍引用旧名，
+    而链接检查、站点同步、统计数字三项守卫都发现不了——它们只看结构和数字。
+    """
+    ini = ROOT / "TandemVec_FCS" / "platformio.ini"
+    if not ini.exists():
+        return []
+    known = set(
+        re.findall(r"^\[env:([A-Za-z0-9_]+)\]",
+                   ini.read_text(encoding="utf-8", errors="replace"),
+                   re.MULTILINE)
+    )
+    if not known:
+        return ["platformio.ini 里解析不到任何 [env:]，env 引用检查可能失效"]
+
+    problems: list[str] = []
+    for md in iter_markdown():
+        if _is_exempt_doc(md):
+            continue
+        text = md.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"\[env:([A-Za-z0-9_]+)\]", text):
+            if m.group(1) not in known:
+                line_no = text[: m.start()].count("\n") + 1
+                problems.append(
+                    f"env 引用：{md.relative_to(ROOT)}:{line_no} 引用了不存在的 "
+                    f"[env:{m.group(1)}]（历史记录请放 docs/memory/）"
+                )
+    return problems
+
+
+def check_retired() -> list[str]:
+    """过时表述扫描：RETIRED 里的说法出现在当前文档即报错。"""
+    problems: list[str] = []
+    for md in iter_markdown():
+        if _is_exempt_doc(md):
+            continue
+        text = md.read_text(encoding="utf-8", errors="replace")
+        for pat, why, fix in RETIRED:
+            for m in re.finditer(pat, text):
+                if _is_history_line(text.splitlines()[text[: m.start()].count("\n")]):
+                    continue
+                line_no = text[: m.start()].count("\n") + 1
+                problems.append(
+                    f"过时表述：{md.relative_to(ROOT)}:{line_no} 出现「{m.group(0)}」"
+                    f"——{why}；{fix}"
+                )
+    return problems
 
 
 def main() -> int:
@@ -207,6 +329,9 @@ def main() -> int:
                             )
         print(f"[实测] {fact['name']} = {actual}（文档命中 {hits} 处）")
 
+    problems.extend(check_env_refs())
+    problems.extend(check_retired())
+
     print()
     if problems:
         print(f"[FAIL] {len(problems)} 处统计数字与实际不符：")
@@ -216,7 +341,7 @@ def main() -> int:
         print("修法：把文档数字改成实测值，并同步实测日期。")
         return 1
 
-    print("[PASS] 所有已知统计数字与实测一致")
+    print("[PASS] 文档事实一致（统计数字 + 源码常量 + env 引用 + 过时表述）")
     return 0
 
 
