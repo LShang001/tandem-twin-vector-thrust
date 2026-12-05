@@ -455,11 +455,19 @@ def main(argv):
                         last_gnss = now
                         o = plant.out
                         lat, lon, alt = ned_to_lla(o[9], o[10], o[11], origin)
-                        # 速度用位置差分；精度给合理值让质量门限通过
-                        vn = (o[9] - prev_pos[0]) / dt if prev_pos[0] is not None else 0.0
-                        ve = (o[10] - prev_pos[1]) / dt if prev_pos[1] is not None else 0.0
-                        vd = (o[11] - prev_pos[2]) / dt if prev_pos[2] is not None else 0.0
+                        # ★ 速度必须用 GNSS 自己的采样间隔做差分，不能用 plant 步长 dt。
+                        #   GNSS 默认 10 Hz（0.1 s 一次），拿 5 ms 去除等于把位置噪声
+                        #   放大 20 倍——实测注入的垂速在 -1.9~+6.1 m/s 乱跳，
+                        #   EKF 垂速跟着噪，垂直速度环 PID 一路撞在 -18.75/+12.5 限幅上。
+                        gdt = (now - prev_gnss_t) if prev_gnss_t is not None else 0.0
+                        if gdt > 0.001 and prev_pos[0] is not None:
+                            vn = (o[9] - prev_pos[0]) / gdt
+                            ve = (o[10] - prev_pos[1]) / gdt
+                            vd = (o[11] - prev_pos[2]) / gdt
+                        else:
+                            vn = ve = vd = 0.0
                         prev_pos = [o[9], o[10], o[11]]
+                        prev_gnss_t = now
                         r.ser.write(hil_proto.build_up_gnss(
                             lat, lon, alt, (vn, ve, vd),
                             acc=(0.5, 1.0, 0.1), fix=3, num_sv=16))

@@ -50,6 +50,7 @@ def run_closedloop(port: str, baud: int, seconds: float) -> None:
     last_rc = 0.0
     gyro, accel = (0.0, 0.0, 0.0), (0.0, 0.0, -plant.g)
     prev = [None, None, None]
+    prev_gnss_t = None
     last_gnss = 0.0
     frames = 0
     while time.time() - t0 < seconds:
@@ -66,10 +67,16 @@ def run_closedloop(port: str, baud: int, seconds: float) -> None:
                 from hil_runner import ned_to_lla
                 o = plant.out
                 lat, lon, alt = ned_to_lla(o[9], o[10], o[11], (28.2, 112.9, 50.0))
-                vn = (o[9] - prev[0]) / dt if prev[0] is not None else 0.0
-                ve = (o[10] - prev[1]) / dt if prev[1] is not None else 0.0
-                vd = (o[11] - prev[2]) / dt if prev[2] is not None else 0.0
+                # GNSS 速度按真实采样间隔差分，不能拿 plant 步长 dt（会把噪声放大 20 倍）
+                gdt = (now - prev_gnss_t) if prev_gnss_t is not None else 0.0
+                if gdt > 0.001 and prev[0] is not None:
+                    vn = (o[9] - prev[0]) / gdt
+                    ve = (o[10] - prev[1]) / gdt
+                    vd = (o[11] - prev[2]) / gdt
+                else:
+                    vn = ve = vd = 0.0
                 prev = [o[9], o[10], o[11]]
+                prev_gnss_t = now
                 r.ser.write(hil_proto.build_up_gnss(lat, lon, alt, (vn, ve, vd),
                                                    acc=(0.5, 1.0, 0.1), fix=3, num_sv=16))
     print(f"  闭环 {frames} 帧状态，plant pos_d={plant.out[11]:.3f} m")
