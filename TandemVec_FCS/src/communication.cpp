@@ -1403,9 +1403,6 @@ void handleAnoCom()
         dv[7] = baro_ekf_fused ? 1.0f : 0.0f;    // 本帧是否融合
         dv[8] = ch3_output;                      // 最终油门 %
         dv[9] = static_cast<float>(g_nav_static_flag);  // 静止标志位
-        // 注：下面这些塞进第二帧诊断（10 个字段放不下），见 0x83
-        dv[9] = static_cast<float>(g_nav_static_flag);
-        (void)0;
         uint8_t db[64];
         const uint16_t dlen = hil_link::buildDiag(db, dv);
         Serial8.write(db, dlen);
