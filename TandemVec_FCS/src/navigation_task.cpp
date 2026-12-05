@@ -2047,8 +2047,15 @@ void handleNavigationSystem()
     {
       static Eigen::Vector3d s_static_pos_anchor = Eigen::Vector3d::Zero();
       static bool s_static_pos_anchor_valid = false;
+      // ★ HIL 模式下必须禁用这条相对位置保持。
+      //   它的前提是「静止确认」，而静止判据基于 IMU 方差——plant 自由落体时
+      //   比力恒为 0（失重，物理上正确），方差也是 0，飞控会把下落误判成静止；
+      //   再叠加「油门<3% + 假原点」，就把位置死锚在原点，把气压与 GNSS 观测
+      //   全部覆盖掉。实测现象：plant 已落地 15 m，estimated_height 仍纹丝不动，
+      //   油门一上来锚定解除再想追已经追不上。
+      //   真实飞行不会自由落体，这条门只对 HIL 关闭。
       const bool static_pos_hold =
-          is_static_confirmed && throttlePercent < 3.0f &&
+          !g_hil_mode && is_static_confirmed && throttlePercent < 3.0f &&
           nav_initialized_with_fake_origin;
       if (static_pos_hold)
       {
