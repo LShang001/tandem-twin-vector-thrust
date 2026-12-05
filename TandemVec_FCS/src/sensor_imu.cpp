@@ -1144,12 +1144,23 @@ void handleImuTask()
     if (f.rc.valid)
     {
       // 遥控注入：写 raw_rc_values 并置链路有效，让解锁判据（CH5>1500）与
-      // 各模式开关走真实逻辑，不需要接真遥控器。上位机需持续注入，断开即超时上锁。
+      // 各模式开关走真实逻辑，不需要接真遥控器。
       for (int i = 0; i < 16; ++i)
       {
         raw_rc_values[i] = f.rc.ch[i];
       }
       isLinkUp = true;
+      g_hil_last_rc_ms = millis();
+    }
+    else if (hil_link::rcTimedOut(millis(), g_hil_last_rc_ms))
+    {
+      // ★ 安全兜底：上位机崩溃/拔线/进程被杀时不会再有 RC 帧进来。
+      //   没有这一条，isLinkUp 会永远停在 true，飞控保持解锁——
+      //   台架上等于「人走了、飞机还在解锁等着」。
+      //   与真实遥测链路同一语义：超时即断链，后续由 flight_control 的
+      //   isLinkUp 门控走安全分支。
+      isLinkUp = false;
+      g_hil_last_rc_ms = 0U;  // 复位，下次收到帧重新起算
     }
     return;
   }

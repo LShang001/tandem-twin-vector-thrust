@@ -581,6 +581,7 @@ float estimated_height = 0.0f;
 
 // HIL 硬件在环模式（见 state_data.h 声明）。int 而非 bool 便于 Debug 观察。
 bool g_hil_mode = false;
+uint32_t g_hil_last_rc_ms = 0;
 float estimated_velocity = 0.0f;
 float fused_north_pos = 0.0f, fused_north_vel = 0.0f;
 float fused_east_pos = 0.0f, fused_east_vel = 0.0f;

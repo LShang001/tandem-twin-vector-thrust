@@ -808,6 +808,10 @@ extern float estimated_velocity;
 // HIL 硬件在环模式开关（2026-12-05）：Serial8 改收 DETA100 帧、回 HIL 状态帧。
 // 默认 false＝Serial8 仍是 DBG 控制台，Serial4 仍是真实传感器口，行为不变。
 extern bool g_hil_mode;
+
+// HIL 遥控注入的最后一次收帧时刻（millis）。0 = 还没收到过。
+// 用途：上位机崩溃/拔线时让 isLinkUp 自动转 false，避免飞控保持解锁。
+extern uint32_t g_hil_last_rc_ms;
 extern float fused_north_pos, fused_north_vel;
 extern float fused_east_pos, fused_east_vel;
 

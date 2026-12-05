@@ -40,6 +40,23 @@ constexpr uint8_t kUpRcLen = 32;     // 16 x uint16（PWM 微秒）
 constexpr uint8_t kDownLen = 40;     // 10 x float32
 constexpr uint8_t kMaxPayload = 64;
 
+// 遥控注入超时（ms）：超过这么久没有新的 RC 帧就把链路判为断开。
+// 与真实遥控链路的超时语义一致；上位机崩溃/拔线时靠它把 isLinkUp 拉回 false，
+// 否则飞控会停在解锁状态等一个永远不会来的指令。
+constexpr uint32_t kRcTimeoutMs = 500;
+
+/**
+ * @brief 遥控注入超时判定（纯函数，供宿主单测与固件共用）
+ * @param now_ms  当前 millis()
+ * @param last_ms 最后一次收到 RC 帧的 millis()；0 表示还没收到过，不判超时
+ * @return true = 已超时，应把 isLinkUp 判为断开
+ * @note  用无符号差值，millis() 49.7 天回绕时仍然正确。
+ */
+inline bool rcTimedOut(uint32_t now_ms, uint32_t last_ms)
+{
+  return last_ms != 0U && (uint32_t)(now_ms - last_ms) > kRcTimeoutMs;
+}
+
 // 标准 CRC16-CCITT（多项式 0x1021，初值 0），与上位机同一实现。
 inline uint16_t crc16(const uint8_t *data, uint16_t len)
 {
