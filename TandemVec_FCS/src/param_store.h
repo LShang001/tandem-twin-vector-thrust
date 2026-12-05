@@ -1,6 +1,7 @@
 /**
  * @file param_store.h
  * @brief 飞控参数内部 Flash 持久化（STM32H743 bank2 扇区 0）
+ * @module  固件/存储/param-store
  *
  * 存储位置：0x08100000-0x0811FFFF（bank2 首个 128KB 扇区，扇区号 0）。
  * 与磁标定持久化（bank2 扇区 7，0x081E0000，见 lib/MagCal/MagCalStore.h）分离，

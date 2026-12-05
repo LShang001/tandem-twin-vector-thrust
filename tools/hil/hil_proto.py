@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+@file    hil_proto.py
+@brief   HIL 链路协议编解码（与固件 hil_link.h 严格对应）
+@module  tools/hil/hil-proto
+
+为什么不用 DETA100：那份协议的 CRC16 表在源文件里只填 128 项（C 自动补 0，
+不是标准 CCITT），且 IMU timestamp / Geodetic vAcc / Status filterStatus 三处
+字段与 CRC16 存储区重叠。复用它等于把缺陷继承进台架。本协议自带标准
+CRC16-CCITT 全表，帧头 0xAA 0x55 与 DBG 的 ASCII 文本天然可区分，上下行对称。
+
+帧格式：
+    上行（电脑→飞控）：AA 55 01 18 <6×float32 LE> CRC16(大端)
+    下行（飞控→电脑）：AA 55 81 28 <10×float32 LE> CRC16(大端)
+CRC16 覆盖范围：type + len + payload（不含两个帧头字节），与固件一致。
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass
+
+HEAD0 = 0xAA
+HEAD1 = 0x55
+TYPE_UP_IMU = 0x01
+TYPE_DOWN_STATUS = 0x81
+UP_IMU_LEN = 24    # 6 x float32
+DOWN_LEN = 40      # 10 x float32
+
+# 与固件 hil_link.h 的 kDownLen 字段顺序严格一致
+DOWN_FIELDS = [
+    "tvc_front_deg", "tvc_rear_deg", "mot_front_pct", "mot_rear_pct",
+    "dw", "roll_rad", "pitch_rad", "yaw_rad", "height_m", "dw_raw",
+]
+
+
+def crc16(data: bytes) -> int:
+    """标准 CRC16-CCITT（多项式 0x1021，初值 0），逐位实现与固件一致。"""
+    crc = 0
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return crc
+
+
+def build_up_imu(gyro, accel) -> bytes:
+    """上行 IMU 帧。
+
+    @param gyro  (x,y,z) rad/s，机体系 FRD
+    @param accel (x,y,z) m/s^2，机体系 FRD，含重力（静止时约 (0,0,-9.80665)）
+    """
+    payload = struct.pack("<6f", *gyro, *accel)
+    body = bytes([TYPE_UP_IMU, UP_IMU_LEN]) + payload
+    c = crc16(body)
+    return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
+
+
+@dataclass
+class StatusFrame:
+    tvc_front_deg: float = 0.0
+    tvc_rear_deg: float = 0.0
+    mot_front_pct: float = 0.0
+    mot_rear_pct: float = 0.0
+    dw: float = 0.0
+    roll_rad: float = 0.0
+    pitch_rad: float = 0.0
+    yaw_rad: float = 0.0
+    height_m: float = 0.0
+    dw_raw: float = 0.0
+
+
+class DownParser:
+    """下行状态帧增量解析器（串口字节流可能被 DBG 文本打断，靠帧头重同步）。"""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.frames = 0
+        self.crc_errors = 0
+        self.dropped_bytes = 0
+
+    def feed(self, data: bytes) -> list[StatusFrame]:
+        self.buf.extend(data)
+        out: list[StatusFrame] = []
+        while True:
+            # 找帧头
+            i = self.buf.find(bytes([HEAD0, HEAD1]))
+            if i < 0:
+                # 只保留最后一个字节（可能是下一个 0xAA）
+                self.dropped_bytes += max(0, len(self.buf) - 1)
+                self.buf = self.buf[-1:] if self.buf else bytearray()
+                return out
+            if i > 0:
+                self.dropped_bytes += i
+                del self.buf[:i]
+            # 至少要有 头2 + 类型1 + 长度1
+            if len(self.buf) < 4:
+                return out
+            typ, ln = self.buf[2], self.buf[3]
+            if typ != TYPE_DOWN_STATUS or ln != DOWN_LEN:
+                # 不是我们要的帧（或长度非法），跳过这个头继续找
+                self.dropped_bytes += 2
+                del self.buf[:2]
+                continue
+            total = 6 + ln
+            if len(self.buf) < total:
+                return out
+            body = bytes(self.buf[2:4 + ln])
+            recv = (self.buf[4 + ln] << 8) | self.buf[5 + ln]
+            if crc16(body) != recv:
+                self.crc_errors += 1
+                del self.buf[:2]
+                continue
+            vals = struct.unpack("<10f", bytes(self.buf[4:4 + ln]))
+            out.append(StatusFrame(*vals))
+            self.frames += 1
+            del self.buf[:total]
+
+
+if __name__ == "__main__":
+    # 自测：构造上行帧并回解，验证与固件同一 CRC
+    fr = build_up_imu((0.0, 0.0, 0.0), (0.0, 0.0, -9.80665))
+    assert len(fr) == 2 + 2 + UP_IMU_LEN + 2, f"上行帧长 {len(fr)} 不符"
+    body = fr[2:4 + UP_IMU_LEN]
+    assert crc16(body) == (fr[-2] << 8 | fr[-1]), "上行 CRC 自洽失败"
+    g = struct.unpack("<6f", fr[4:4 + UP_IMU_LEN])
+    assert abs(g[5] + 9.80665) < 1e-4, "载荷回读不符"
+
+    # 下行：构造一条状态帧并解析
+    vals = [1.5, -2.5, 30.0, 28.0, 0.01, 0.1, -0.05, 1.57, 10.2, 0.02]
+    payload = struct.pack("<10f", *vals)
+    b = bytes([TYPE_DOWN_STATUS, DOWN_LEN]) + payload
+    c = crc16(b)
+    frame = bytes([HEAD0, HEAD1]) + b + bytes([(c >> 8) & 0xFF, c & 0xFF])
+    p = DownParser()
+    got = p.feed(b"noise" + frame + b"more")
+    assert len(got) == 1, f"下行解析得到 {len(got)} 帧"
+    assert abs(got[0].height_m - 10.2) < 1e-4
+    print(f"上行帧 {len(fr)} B / 下行帧 {len(frame)} B，CRC 与解析自测通过")

@@ -23,6 +23,7 @@
  *          src/ano_vars.cpp、src/mavlink_bridge.cpp、test_host/test_anocom_packing.cpp
  */
 #include "communication.h"
+#include "hil_link.h"     // HIL 注入链路
 #include "math_utils.h"
 #include "FailsafeLinkLossPlan.h"  // 断链通道合成（纯函数，宿主测试共用同一份判据）
 #include "ElrsFlightModeText.h"    // ELRS 飞行模式回传文本（纯函数，宿主测试共用同一份实现）
@@ -1367,6 +1368,26 @@ void handleAnoCom()
           act[10] = act_sat_ano;
           act[11] = 0;
           AnoCom.sendData(ANO_GND_STATION_ADDR, ANO_FUNC_FLEX_DATA_START, act, 12);
+
+    // HIL 下行状态帧（自定义协议，仅 HIL 模式发）：把执行器输出与当前姿态回给电脑，
+    // 供 plant 闭环使用。字段顺序与 tools/hil/hil_proto.py 严格一致。
+    if (g_hil_mode)
+    {
+      float hv[10];
+      hv[0] = tvc_front_ano;
+      hv[1] = tvc_rear_ano;
+      hv[2] = mot_front_ano;
+      hv[3] = mot_rear_ano;
+      hv[4] = dw_ano;
+      hv[5] = AHRS_Packet.Roll;
+      hv[6] = AHRS_Packet.Pitch;
+      hv[7] = AHRS_Packet.Heading;
+      hv[8] = estimated_height;
+      hv[9] = gnc_tel.dw;
+      uint8_t hb[64];
+      const uint16_t hlen = hil_link::buildStatus(hb, hv);
+      Serial8.write(hb, hlen);
+    }
         }
 
         // 0x02 磁力计/温度帧（9B，官方定义 §二.1.2）：MAG_X/Y/Z int16 + TMP int16 + MAG_STA u8。
@@ -3669,7 +3690,31 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         }
         debugParamCmd(serial, line + 5);
       }
-      else if (strcmp(line, "vanes") == 0) {
+      else if (strcmp(line, "hil") == 0 || strncmp(line, "hil ", 4) == 0)
+  {
+    // HIL 硬件在环开关：开启后 Serial8 不再当文本控制台，改收 DETA100 二进制帧，
+    // 并按 50Hz 回发 HIL 状态帧（0xAA 0x55 头）。Serial4 完全不受影响。
+    const char *arg = line + 3;
+    while (*arg == ' ')
+    {
+      ++arg;
+    }
+    if (strcmp(arg, "on") == 0)
+    {
+      g_hil_mode = true;
+      s_dbg_port->println(F("[DBG] HIL ON: Serial8 <- AA55/01 IMU, 50Hz AA55/81 status out"));
+    }
+    else if (strcmp(arg, "off") == 0)
+    {
+      g_hil_mode = false;
+      s_dbg_port->println(F("[DBG] HIL OFF: Serial8 back to debug console"));
+    }
+    else
+    {
+      s_dbg_port->println(F("[DBG] usage: hil on|off"));
+    }
+  }
+  else if (strcmp(line, "vanes") == 0) {
         debugVanesCmd(serial);
       }
       else if (strncmp(line, "help", 4) == 0) {

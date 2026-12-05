@@ -1,6 +1,7 @@
 /**
  * @file param_store.cpp
  * @brief 飞控参数内部 Flash 持久化实现（H7 寄存器级，双 Bank 安全）
+ * @module  固件/存储/param-store
  *
  * 实现范式与 lib/MagCal/MagCalStore.cpp 一致，差异：
  *   - 目标 = bank2 **扇区 0**（0x08100000），磁标定在 bank2 扇区 7（0x081E0000），互不覆盖；

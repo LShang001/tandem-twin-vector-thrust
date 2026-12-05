@@ -26,6 +26,7 @@
  */
 
 #include "sensor_imu.h"
+#include "hil_link.h"     // HIL 注入链路
 #include "math_utils.h"
 #include "QuaternionMath.h"
 #include "MagCalStore.h" // 标定参数内部 Flash 持久化（上电加载）
@@ -1118,6 +1119,31 @@ bool readIMUData()
 
 void handleImuTask()
 {
+  // HIL 模式：不读硬件 IMU，改用 Serial8 注入的数据写 icm_*/IMU_Packet。
+  // 注入点选这两个量，是因为 handleNavigationSystem 从这里取 IMU 喂 EKF，
+  // 所以固件导航、控制、状态估计全部真实参与，不是旁路。
+  if (g_hil_mode)
+  {
+    const hil_link::ImuFrame f = hil_link::poll(Serial8);
+    if (f.valid)
+    {
+      icm_gyro_x = f.gyro[0];
+      icm_gyro_y = f.gyro[1];
+      icm_gyro_z = f.gyro[2];
+      icm_accel_x = f.accel[0];
+      icm_accel_y = f.accel[1];
+      icm_accel_z = f.accel[2];
+      IMU_Packet.gyroscope_x = f.gyro[0];
+      IMU_Packet.gyroscope_y = f.gyro[1];
+      IMU_Packet.gyroscope_z = f.gyro[2];
+      IMU_Packet.accelerometer_x = f.accel[0];
+      IMU_Packet.accelerometer_y = f.accel[1];
+      IMU_Packet.accelerometer_z = f.accel[2];
+      imu_read_success = true;
+    }
+    return;
+  }
+
 #ifdef BFS_IMU_ISR_RING
   // 采样/处理由 2k ISR 捕获、Navigation 每5ms排空；本任务不再抢消费。
   imu_read_success = true;

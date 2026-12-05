@@ -1,0 +1,108 @@
+# HIL 硬件在环台架
+
+在真实飞控板上跑真实固件，传感器数据由电脑模拟注入，执行器输出回读电脑形成闭环。
+
+## 与 SIL 的区别
+
+| | SIL（已有） | HIL（本台架） |
+|---|---|---|
+| 固件算法跑在哪 | PC（`fw_sil_env_main.cpp`） | **真实板子** |
+| 传感器 | 虚拟（同进程） | 虚拟（串口注入） |
+| 执行器 | 虚拟（同进程） | 虚拟（串口回读） |
+| 验证的是 | 算法逻辑 | 算法 + **真实调度抖动 + 串口栈 + 中断抢占** |
+
+HIL 比 SIL 多验证一层真实硬件的时序行为。
+
+## 链路
+
+```
+电脑（本目录）                              飞控板（真实固件）
+  plant / 固定值                             handleImuTask
+      │                                          │
+      │  AA55/01 IMU（200Hz，30B）               │
+      └────────── Serial8 4Mbaud ──────────────→ icm_accel_*/icm_gyro_*
+                                                 │
+                                              handleNavigationSystem
+                                                 │ EKF
+                                              flight_control
+                                                 │
+      ┌────────── Serial8 4Mbaud ───────────────┘
+      │  AA55/81 状态（50Hz，46B）
+  下行解析 → 执行器/姿态/高度
+```
+
+**注入点选 `icm_accel_*` / `icm_gyro_*`**：`handleNavigationSystem` 从这里取 IMU 喂 EKF，所以注入后固件的导航、控制、状态估计**全部真实参与**，不是旁路。
+
+## 为什么不用 DETA100 协议
+
+原计划复用 Serial4 上的 DETA100，评估后否决：
+
+1. **CRC16 表被截断**：`DETA100_module.h` 声明 `CRC16Table[256]`，源文件只填 128 项，C 语言其余自动补 0——不是标准 CCITT。
+2. **三处字段与校验区重叠**：IMU 的 timestamp 读到 CRC16 字节；Geodetic 的 vAcc 与 CRC16 重叠；Status 的 filterStatus 与 CRC16 完全重叠。
+3. **它是外部设备协议**：复用它等于把别人的缺陷继承进台架，且后续维护要兼顾对方兼容性。
+
+自定义协议自带标准 CRC16-CCITT 全表，帧头 `0xAA 0x55` 与 DBG 的 ASCII 文本天然可区分，上下行对称。
+
+## 协议
+
+帧结构（上下行同构）：
+
+```
+AA 55 | 类型 | 长度 | 载荷 | CRC16(大端)
+```
+
+CRC16 覆盖「类型 + 长度 + 载荷」，不含两个帧头字节。
+
+| 方向 | 类型 | 长度 | 载荷 |
+|---|---|---|---|
+| 上行（电脑→飞控） | `0x01` | 24 | gyro_x,y,z(rad/s) + accel_x,y,z(m/s²)，6×float32 LE |
+| 下行（飞控→电脑） | `0x81` | 40 | 上摆角/下摆角/前电机%/尾电机%/差速/roll/pitch/yaw/高度/差速原始，10×float32 LE |
+
+加速度含重力：静止时 `accel ≈ (0, 0, -9.80665)`。
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `hil_proto.py` | 协议编解码（与固件 `hil_link.h` 严格对应），含自测 |
+| `hil_runner.py` | 主循环：注入 + 回读 + plant 闭环 |
+| `deta100.py` | DETA100 编解码，**未采用**，保留作对比参考 |
+
+固件侧：`TandemVec_FCS/src/hil_link.h`（协议与状态机）、`sensor_imu.cpp`（注入）、`communication.cpp`（下行帧 + `hil` 命令）、`state_data.h/cpp`（`g_hil_mode`）。
+
+## 用法
+
+**前提**：板子上电，USB Type-C 接到电脑（Serial8），飞控已烧录带 HIL 的固件。
+
+```powershell
+# 1. 查串口
+py -3.12 -c "import serial.tools.list_ports as p; [print(x.device, x.description) for x in p.comports()]"
+
+# 2. 开环：注入静止姿态，验证链路通
+py -3.12 tools/hil/hil_runner.py --port COM10 --mode openloop --seconds 10
+
+# 3. 闭环：接 plant 看定高收敛
+py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20
+```
+
+**判据**：
+
+- 开环：`HIL 模式: 已进入`，10 秒收到 ≥400 帧状态，CRC 错 0，姿态接近 0
+- 闭环：高度随时间变化而非恒定，摆角/电机有响应
+
+## 手动控制台
+
+飞控进入 HIL 前是正常 DBG 控制台。想手动切换：
+
+```
+hil on      # 进 HIL：Serial8 改收 AA55 帧、发 AA55/81 状态帧
+hil off     # 回 DBG 文本控制台
+```
+
+**注意**：HIL 模式期间不要用 `hilmon` 等工具抢 Serial8。
+
+## 已知限制
+
+- **Serial4 全程不碰**：它接真实设备（GNSS/DETA100），HIL 只用 Serial8。
+- **plant 是简化模型**：`RigidBodyPlant` 只做六自由度刚体积分，参数取纵列双发配置，用于验证闭环成立，**不外推实飞**。要精确对标需移植 `test_host/fw_sil/coaxial_dynamics_model.h`。
+- **未实测**：协议层与固件编译已通过，但本机无板子连接，实机链路待验证。未验证项不能当已验证。

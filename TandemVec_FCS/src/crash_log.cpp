@@ -1,6 +1,7 @@
 /**
  * @file crash_log.cpp
  * @brief HardFault 崩溃现场记录实现（RTC 备份寄存器 + 覆盖 weak HardFault_Handler）
+ * @module  固件/安全/crash-log
  *
  * 覆盖方式：startup_stm32h7*.s 里 HardFault_Handler 声明为 .weak，
  * 本文件的强定义会替换它，不需要改启动文件，也不会重复定义。

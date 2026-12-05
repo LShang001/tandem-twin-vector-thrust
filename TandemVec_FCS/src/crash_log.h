@@ -1,6 +1,7 @@
 /**
  * @file crash_log.h
  * @brief HardFault 崩溃现场记录（RTC 备份寄存器，复位后保留）
+ * @module  固件/安全/crash-log
  *
  * 为什么用 RTC 备份寄存器：
  *   - `.dtcmram` 虽为 NOLOAD 段，但本工程在构造函数之前主动清零（state_data.cpp），

@@ -804,6 +804,10 @@ extern uint32_t g_onboard_mav_rx_reject;  // 机载口拒收的上行帧累计�
 // --- 7.3 导航与状态估计结果 ---
 extern float estimated_height;
 extern float estimated_velocity;
+
+// HIL 硬件在环模式开关（2026-12-05）：Serial8 改收 DETA100 帧、回 HIL 状态帧。
+// 默认 false＝Serial8 仍是 DBG 控制台，Serial4 仍是真实传感器口，行为不变。
+extern bool g_hil_mode;
 extern float fused_north_pos, fused_north_vel;
 extern float fused_east_pos, fused_east_vel;
 

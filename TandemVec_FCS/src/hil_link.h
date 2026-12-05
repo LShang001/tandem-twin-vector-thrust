@@ -1,0 +1,184 @@
+/**
+ * @file    hil_link.h
+ * @brief   硬件在环（HIL）链路：Serial8 上行注入 IMU、下行回执行器与状态。
+ * @module  固件/调试/hil-link
+ *
+ * @details 为什么不用 DETA100 协议：那份协议的 CRC16 表在源文件里只填了 128 项
+ *          （C 语言其余自动补 0，不是标准 CCITT），且 IMU timestamp、Geodetic vAcc、
+ *          Status filterStatus 三处字段与 CRC16 存储区重叠。复用它等于把对方的缺陷
+ *          继承进台架。本链路自带标准 CRC16 全表，帧头 0xAA 0x55 与 DBG 的 ASCII
+ *          文本可区分，上下行对称。
+ *
+ * @frame   上行 AA 55 01 LEN <payload> CRC16(大端)
+ *          下行 AA 55 81 LEN <payload> CRC16(大端)
+ *          上行 payload: 6 x float32 小端 = gyro_x,y,z(rad/s) + accel_x,y,z(m/s^2)
+ *          下行 payload: 10 x float32 小端 =
+ *              上摆角deg / 下摆角deg / 前电机% / 尾电机% / 差速 /
+ *              roll(rad) / pitch(rad) / yaw(rad) / 高度m / 差速原始
+ * @units   角速度 rad/s、加速度 m/s^2（含重力，机体系 FRD）
+ * @note    只在 g_hil_mode 为真时由 Serial8 解析；Serial4 完全不受影响。
+ * @ref     TandemVec_FCS/AGENTS.md §安全关键修改规则
+ * @version 1.0
+ * @date    2025-12-05
+ */
+
+#pragma once
+
+#include <stdint.h>
+#include <string.h>
+
+namespace hil_link
+{
+
+constexpr uint8_t kHead0 = 0xAA;
+constexpr uint8_t kHead1 = 0x55;
+constexpr uint8_t kTypeUpImu = 0x01;
+constexpr uint8_t kTypeDownStatus = 0x81;
+constexpr uint8_t kUpImuLen = 24;    // 6 x float32
+constexpr uint8_t kDownLen = 40;     // 10 x float32
+constexpr uint8_t kMaxPayload = 64;
+
+// 标准 CRC16-CCITT（多项式 0x1021，初值 0），与上位机同一实现。
+inline uint16_t crc16(const uint8_t *data, uint16_t len)
+{
+  uint16_t crc = 0;
+  for (uint16_t i = 0; i < len; ++i)
+  {
+    crc ^= static_cast<uint16_t>(data[i]) << 8;
+    for (uint8_t b = 0; b < 8; ++b)
+    {
+      crc = (crc & 0x8000u) ? static_cast<uint16_t>((crc << 1) ^ 0x1021u)
+                            : static_cast<uint16_t>(crc << 1);
+    }
+  }
+  return crc;
+}
+
+inline float readF32(const uint8_t *p)
+{
+  float v;
+  memcpy(&v, p, 4);  // 小端（Cortex-M7 LE）
+  return v;
+}
+
+/// 上行 IMU 解析结果
+struct ImuFrame
+{
+  float gyro[3];   ///< rad/s，机体系
+  float accel[3];  ///< m/s^2，机体系（含重力）
+  bool valid;
+};
+
+// 解析状态机（static：单实例，只被 HIL 轮询调用）
+enum ParseState : uint8_t
+{
+  WAIT_H0,
+  WAIT_H1,
+  WAIT_TYPE,
+  WAIT_LEN,
+  WAIT_PAYLOAD,
+  WAIT_CRC_HI,
+  WAIT_CRC_LO
+};
+
+inline ImuFrame poll(class Uart &serial)
+{
+  static ParseState st = WAIT_H0;
+  static uint8_t type = 0;
+  static uint8_t need = 0;
+  static uint8_t got = 0;
+  static uint8_t buf[kMaxPayload];
+  static uint8_t crc_hi = 0;
+  static uint32_t drop = 0;
+
+  ImuFrame out{};
+  out.valid = false;
+
+  while (serial.available() > 0)
+  {
+    const uint8_t b = static_cast<uint8_t>(serial.read());
+    switch (st)
+    {
+    case WAIT_H0:
+      if (b == kHead0) st = WAIT_H1;
+      break;
+    case WAIT_H1:
+      st = (b == kHead1) ? WAIT_TYPE : (b == kHead0 ? WAIT_H1 : WAIT_H0);
+      break;
+    case WAIT_TYPE:
+      type = b;
+      st = WAIT_LEN;
+      break;
+    case WAIT_LEN:
+      need = b;
+      got = 0;
+      if (need == 0U || need > kMaxPayload)
+      {
+        st = WAIT_H0;
+        ++drop;
+      }
+      else
+      {
+        st = WAIT_PAYLOAD;
+      }
+      break;
+    case WAIT_PAYLOAD:
+      buf[got++] = b;
+      if (got >= need) st = WAIT_CRC_HI;
+      break;
+    case WAIT_CRC_HI:
+      crc_hi = b;
+      st = WAIT_CRC_LO;
+      break;
+    case WAIT_CRC_LO:
+    {
+      // 校验范围 = 类型 + 长度 + 载荷（与上位机一致，不含两个帧头字节）
+      uint8_t frame[kMaxPayload + 2];
+      frame[0] = type;
+      frame[1] = need;
+      memcpy(&frame[2], buf, need);
+      const uint16_t calc = crc16(frame, static_cast<uint16_t>(need + 2));
+      const uint16_t recv = static_cast<uint16_t>((crc_hi << 8) | b);
+      if (calc == recv && type == kTypeUpImu && need == kUpImuLen)
+      {
+        for (int i = 0; i < 3; ++i)
+        {
+          out.gyro[i] = readF32(&buf[i * 4]);
+          out.accel[i] = readF32(&buf[12 + i * 4]);
+        }
+        out.valid = true;
+      }
+      else
+      {
+        ++drop;
+      }
+      st = WAIT_H0;
+      break;
+    }
+    default:
+      st = WAIT_H0;
+      break;
+    }
+  }
+  return out;
+}
+
+/// 组装下行状态帧（返回整帧长度）
+inline uint16_t buildStatus(uint8_t *out, const float values[10])
+{
+  out[0] = kHead0;
+  out[1] = kHead1;
+  out[2] = kTypeDownStatus;
+  out[3] = kDownLen;
+  memcpy(&out[4], values, kDownLen);
+  uint8_t frame[kMaxPayload + 2];
+  frame[0] = kTypeDownStatus;
+  frame[1] = kDownLen;
+  memcpy(&frame[2], values, kDownLen);
+  const uint16_t c = crc16(frame, kDownLen + 2);
+  out[4 + kDownLen] = static_cast<uint8_t>(c >> 8);
+  out[5 + kDownLen] = static_cast<uint8_t>(c & 0xFF);
+  return static_cast<uint16_t>(6 + kDownLen);
+}
+
+}  // namespace hil_link
