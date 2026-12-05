@@ -251,23 +251,34 @@ class HilRunner:
         self.ser.dsrdtr = False
         self.ser.rtscts = False
         self.ser.open()
-        time.sleep(0.5)
-        # 先读掉启动日志（板子刚复位时会有几十到几百字节）
-        boot = self.ser.read(8192)
+        # ★ 等启动日志发完再发命令：板子上电要打印 UBX 配置、磁力计、IMU 等
+        #   四百多字节，固定 sleep 后发 hil on 会被日志吃掉（实测收到 481 B
+        #   启动日志但无 HIL ON 回应）。判据改成「连续 0.6 s 无新字节」。
+        boot = b""
+        last_rx = time.time()
+        t_start = time.time()
+        while time.time() - t_start < 12.0:
+            d = self.ser.read(4096)
+            if d:
+                boot += d
+                last_rx = time.time()
+            elif time.time() - last_rx > 0.6:
+                break
+            time.sleep(0.01)
         if boot:
-            print(f"  启动日志: {boot[:120]!r}")
+            print(f"  启动日志 {len(boot)} B，末尾: {boot[-90:]!r}")
         # ★ 固件必须先收到 DBG\n 才进控制台；直接发 hil 没人接。
         self.ser.reset_input_buffer()
         self.ser.write(b"DBG\r\n")
-        time.sleep(0.4)
+        time.sleep(0.5)
         dbg_ack = self.ser.read(4096)
         self.ser.write(b"hil on\r\n")
-        time.sleep(0.5)
+        time.sleep(0.6)
         raw = dbg_ack + self.ser.read(4096)
         ok = b"HIL ON" in raw
         print(f"  HIL 模式: {'已进入' if ok else '未确认'}（收到 {len(raw)} B）")
         if not ok:
-            print(f"  回显: {raw[:300]!r}")
+            print(f"  回显: {raw[-300:]!r}")
         return ok
 
     def step(self, gyro, accel, rc: list[int] | None = None):
