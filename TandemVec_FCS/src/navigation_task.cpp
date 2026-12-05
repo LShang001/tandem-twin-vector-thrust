@@ -2106,8 +2106,13 @@ void handleNavigationSystem()
     gnss_epoch.spd_acc_mps = g_hil_gnss.spd_acc_mps;
     gnss_epoch.fix = g_hil_gnss.fix;
     gnss_epoch.num_sv = g_hil_gnss.num_sv;
+    // ★ pvt_tow_ms 必须每帧递增：gnssEpochPassesFullQuality 会拒掉 duplicate iTOW
+    //   （has_last_tow && pvt_tow_ms == last_tow_ms）。固定填 0 时只有第一帧
+    //   能进 EKF，之后全被当重复帧丢弃，表现就是 estimated_height 恒 0。
+    //   用 millis() 当毫秒时基；eoe_tow_ms 置等值避免 tow_mismatch。
+    gnss_epoch.pvt_tow_ms = millis();
     gnss_epoch.receive_time_us = micros();
-    gnss_epoch.eoe_tow_ms = gnss_epoch.pvt_tow_ms;  // 无 EOE，置等值避免 tow_mismatch
+    gnss_epoch.eoe_tow_ms = gnss_epoch.pvt_tow_ms;
     has_gnss_epoch = true;
   }
   else
