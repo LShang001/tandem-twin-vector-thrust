@@ -29,6 +29,7 @@ TYPE_UP_CRSF = 0x04
 TYPE_UP_BARO = 0x05
 TYPE_DOWN_STATUS = 0x81
 TYPE_DOWN_DIAG = 0x82
+TYPE_DOWN_RC = 0x83        # 遥控注入诊断（10 x float32，同构）
 UP_IMU_LEN = 24    # 6 x float32
 UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
 UP_GNSS_LEN = 46   # 见 build_up_gnss 字段表
@@ -323,7 +324,8 @@ class DownParser:
             return None
         typ, ln = self.buf[2], self.buf[3]
         if (typ != TYPE_DOWN_STATUS or ln != DOWN_LEN) and \
-           (typ != TYPE_DOWN_DIAG or ln != DIAG_LEN):
+           (typ != TYPE_DOWN_DIAG or ln != DIAG_LEN) and \
+           (typ != TYPE_DOWN_RC or ln != DIAG_LEN):
             self.dropped_bytes += 2
             del self.buf[:2]
             return None
@@ -338,7 +340,7 @@ class DownParser:
             return None
         vals = struct.unpack("<10f", bytes(self.buf[4:4 + ln]))
         del self.buf[:total]
-        if typ == TYPE_DOWN_DIAG:
+        if typ in (TYPE_DOWN_DIAG, TYPE_DOWN_RC):
             self.diag_frames += 1
             return ("diag", DiagFrame(*vals))
         self.frames += 1
@@ -430,7 +432,7 @@ class DownParser:
                 ln = self.buf[3]
                 if self.buf[2] == TYPE_DOWN_STATUS and ln == DOWN_LEN:
                     return len(self.buf) < 6 + ln
-                if self.buf[2] == TYPE_DOWN_DIAG and ln == DIAG_LEN:
+                if self.buf[2] in (TYPE_DOWN_DIAG, TYPE_DOWN_RC) and ln == DIAG_LEN:
                     return len(self.buf) < 6 + ln
                 return False
             return len(self.buf) < S5_FRAME_LEN

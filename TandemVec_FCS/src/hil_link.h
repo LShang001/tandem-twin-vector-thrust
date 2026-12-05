@@ -40,6 +40,7 @@ constexpr uint8_t kTypeUpCrsf = 0x04;  ///< CRSF 原始字节透传（长度可�
 constexpr uint8_t kTypeUpBaro = 0x05;  ///< 气压高度（float，相对起飞点向上为正）
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kTypeDownDiag = 0x82;   ///< 垂直环诊断（10 x float32）
+constexpr uint8_t kTypeDownRc = 0x83;     ///< 遥控注入诊断（10 x float32）
 constexpr uint8_t kUpImuLen = 24;    // 6 x float32
 constexpr uint8_t kUpRcLen = 32;     // 16 x uint16（PWM 微秒）
 constexpr uint8_t kUpGnssLen = 46;   // 见 buildGnss 的字段表
@@ -300,6 +301,24 @@ inline UpFrame poll(class Uart &serial)
 }
 
 /// 组装下行状态帧（返回整帧长度）
+/// 组装下行遥控诊断帧（0x83）
+inline uint16_t buildDiag2(uint8_t *out, const float values[10])
+{
+  out[0] = kHead0;
+  out[1] = kHead1;
+  out[2] = kTypeDownRc;
+  out[3] = kDiagLen;
+  memcpy(&out[4], values, kDiagLen);
+  uint8_t body[kDiagLen + 2];
+  body[0] = out[2];
+  body[1] = out[3];
+  memcpy(&body[2], &out[4], kDiagLen);
+  const uint16_t c = crc16(body, kDiagLen + 2);
+  out[4 + kDiagLen] = static_cast<uint8_t>(c >> 8);
+  out[5 + kDiagLen] = static_cast<uint8_t>(c & 0xFF);
+  return 6 + kDiagLen;
+}
+
 /// 组装下行诊断帧：与状态帧同构，只换类型码
 inline uint16_t buildDiag(uint8_t *out, const float values[10])
 {

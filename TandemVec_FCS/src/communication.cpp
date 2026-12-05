@@ -1403,9 +1403,30 @@ void handleAnoCom()
         dv[7] = baro_ekf_fused ? 1.0f : 0.0f;    // 本帧是否融合
         dv[8] = ch3_output;                      // 最终油门 %
         dv[9] = static_cast<float>(g_nav_static_flag);  // 静止标志位
+        // 注：下面这些塞进第二帧诊断（10 个字段放不下），见 0x83
+        dv[9] = static_cast<float>(g_nav_static_flag);
+        (void)0;
         uint8_t db[64];
         const uint16_t dlen = hil_link::buildDiag(db, dv);
         Serial8.write(db, dlen);
+
+        // 0x83 遥控诊断：确认 HIL 注入的通道是否真的进了 raw_rc_values
+        {
+          float rv[10];
+          rv[0] = static_cast<float>(raw_rc_values[4]);   // CH5 解锁通道
+          rv[1] = static_cast<float>(raw_rc_values[2]);   // CH3 油门
+          rv[2] = static_cast<float>(raw_rc_values[6]);   // CH7 模式
+          rv[3] = isLinkUp ? 1.0f : 0.0f;
+          rv[4] = g_is_unlocked ? 1.0f : 0.0f;
+          rv[5] = static_cast<float>(g_hil_last_rc_ms ? 1 : 0);
+          rv[6] = static_cast<float>(ControlMode::AUTO_ALTITUDE);
+          rv[7] = static_cast<float>(getControlMode(static_cast<float>(raw_rc_values[6])));
+          rv[8] = g_hil_mode ? 1.0f : 0.0f;
+          rv[9] = static_cast<float>(g_nav_static_flag);
+          uint8_t rb[64];
+          const uint16_t rlen = hil_link::buildDiag2(rb, rv);
+          Serial8.write(rb, rlen);
+        }
       }
 
       // 目标要求「读 0xF1 执行器帧」：把同一份 12B 载荷按 AnoCom 格式再发一份到
