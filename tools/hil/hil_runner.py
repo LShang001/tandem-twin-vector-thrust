@@ -65,7 +65,14 @@ RC_ARM = 1800      # CH5 拉高 = 解锁
 RC_DISARM = 988    # CH5 拉低 = 上锁
 
 
-def default_channels(arm: bool, throttle: int = RC_MID, mode: int = 2000) -> list[int]:
+# ★ CH7 档位（getControlMode，math_utils.h）：
+#   < 1300 = MANUAL，1300-1650 = AUTO_ALTITUDE，1650-2100 = GUIDED/AUTO_POSITION。
+#   定高验收必须用 1500：2000 落进高档，GUIDED 要求上位机持续刷制导指令，
+#   不发就 500 ms 超时打回 MANUAL，实测表现是油门在 0% 与 100% 之间 bang-bang。
+RC_MODE_ALT_HOLD = 1500
+
+
+def default_channels(arm: bool, throttle: int = RC_MID, mode: int = RC_MODE_ALT_HOLD) -> list[int]:
     """构造 16 通道默认值：杆位中位、按需解锁、模式档可选。
 
     @param arm       True 则 CH5 拉到 RC_ARM，False 则 RC_DISARM
@@ -339,7 +346,8 @@ def main(argv):
     ap.add_argument("--arm", action="store_true",
                     help="注入解锁通道（CH5=1800）。不解除锁飞控不会真正控制，闭环形同虚设")
     ap.add_argument("--throttle", type=int, default=RC_MID, help="油门 PWM（CH3）")
-    ap.add_argument("--mode-ch", type=int, default=2000, help="模式通道 PWM（CH7）")
+    ap.add_argument("--mode-ch", type=int, default=RC_MODE_ALT_HOLD,
+                    help="模式通道 PWM（CH7）：1500=定高，2000=GUIDED/定点（需持续制导指令）")
     ap.add_argument("--rc-hz", type=float, default=50.0, help="遥控注入频率 Hz（默认 50）")
     ap.add_argument("--plant", choices=["dll", "simple"], default="dll",
                     help="闭环 plant：dll=固件 SIL 同款（默认），simple=内置简化模型")
