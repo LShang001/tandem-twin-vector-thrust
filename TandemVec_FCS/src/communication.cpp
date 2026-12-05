@@ -3718,7 +3718,15 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
     if (strcmp(arg, "on") == 0)
     {
       g_hil_mode = true;
-      s_dbg_port->println(F("[DBG] HIL ON: Serial8 <- AA55/01 IMU, 50Hz AA55/81 status out"));
+      s_dbg_port->println(F("[DBG] HIL ON: injection active, telemetry resumed"));
+      // ★ 必须退出 DBG：handleAnoCom 在 s_dbg_mode 为真时直接 return，
+      //   遥测（含 0xF1 与 HIL 下行帧）全部停发。实测留在 DBG 里时
+      //   Serial5 转发正常（另一任务）但 0x81/0xF1 恒为 0。
+      //   HIL 的下行是直接 Serial8.write，不依赖 s_dbg_port，所以退出 DBG 后照样发。
+      s_dbg_mode = false;
+      s_dbg_port = &Serial6;
+      s_dbg_last_activity_ms = 0;
+      anoVarsListCancel();
     }
     else if (strcmp(arg, "off") == 0)
     {
