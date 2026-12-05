@@ -23,8 +23,10 @@ from dataclasses import dataclass
 HEAD0 = 0xAA
 HEAD1 = 0x55
 TYPE_UP_IMU = 0x01
+TYPE_UP_RC = 0x02
 TYPE_DOWN_STATUS = 0x81
 UP_IMU_LEN = 24    # 6 x float32
+UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
 DOWN_LEN = 40      # 10 x float32
 
 # 与固件 hil_link.h 的 kDownLen 字段顺序严格一致
@@ -52,6 +54,20 @@ def build_up_imu(gyro, accel) -> bytes:
     """
     payload = struct.pack("<6f", *gyro, *accel)
     body = bytes([TYPE_UP_IMU, UP_IMU_LEN]) + payload
+    c = crc16(body)
+    return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
+
+
+def build_up_rc(ch: list[int]) -> bytes:
+    """上行遥控帧：16 通道 PWM 微秒（988-2012）。
+
+    与固件 raw_rc_values 同口径。解锁判据是 CH5（索引 4）> 1500；
+    通道语义见 FailsafeLinkLossPlan.h：kChThrottle=2、kChArm=4、kChMode=6。
+    """
+    if len(ch) != 16:
+        raise ValueError(f"需要 16 通道，给了 {len(ch)}")
+    payload = struct.pack("<16H", *[max(0, min(65535, int(v))) for v in ch])
+    body = bytes([TYPE_UP_RC, UP_RC_LEN]) + payload
     c = crc16(body)
     return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
 
@@ -132,6 +148,15 @@ if __name__ == "__main__":
     b = bytes([TYPE_DOWN_STATUS, DOWN_LEN]) + payload
     c = crc16(b)
     frame = bytes([HEAD0, HEAD1]) + b + bytes([(c >> 8) & 0xFF, c & 0xFF])
+    # 遥控帧：16 通道，解锁通道（索引 4）拉高
+    ch = [1500] * 16
+    ch[4] = 1800
+    rc = build_up_rc(ch)
+    assert len(rc) == 2 + 2 + UP_RC_LEN + 2, f"遥控帧长 {len(rc)} 不符"
+    rb = rc[2:4 + UP_RC_LEN]
+    assert crc16(rb) == (rc[-2] << 8 | rc[-1]), "遥控帧 CRC 自洽失败"
+    assert struct.unpack("<16H", rc[4:4 + UP_RC_LEN])[4] == 1800, "解锁通道回读不符"
+
     p = DownParser()
     got = p.feed(b"noise" + frame + b"more")
     assert len(got) == 1, f"下行解析得到 {len(got)} 帧"

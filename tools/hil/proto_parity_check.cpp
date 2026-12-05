@@ -1,9 +1,13 @@
-// HIL 协议一致性对拍用的固件侧取样程序。
-//
-// 直接用固件真实的 hil_link.h 算 CRC 与状态帧，供 check_proto_parity.py
-// 与 Python 实现逐字节对照。不需要板子，不碰串口。
-//
-// 编译：g++ -O2 -std=c++14 -I TandemVec_FCS/src tools/hil/proto_parity_check.cpp
+/**
+ * @file    proto_parity_check.cpp
+ * @brief   HIL 协议一致性对拍用的固件侧取样程序
+ * @module  tools/hil/proto-parity
+ *
+ * 直接用固件真实的 hil_link.h 算 CRC、状态帧与遥控帧，供 check_proto_parity.py
+ * 与 Python 实现逐字节对照。不需要板子，不碰串口。
+ *
+ * @note    编译见 check_proto_parity.py（g++ -O2 -std=c++14 -I TandemVec_FCS/src）。
+ */
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -69,6 +73,28 @@ int main()
   for (uint16_t i = 0; i < 6 + hil_link::kUpImuLen; ++i)
   {
     printf("%02X", upframe[i]);
+  }
+  printf("\n");
+
+  // 遥控帧取样：16 通道，索引 4（CH5 解锁）拉高
+  uint16_t rcbuf[16];
+  for (int i = 0; i < 16; ++i) rcbuf[i] = 1500;
+  rcbuf[4] = 1800;
+  uint8_t rcbody[hil_link::kUpRcLen + 2];
+  rcbody[0] = hil_link::kTypeUpRc;
+  rcbody[1] = hil_link::kUpRcLen;
+  memcpy(&rcbody[2], rcbuf, hil_link::kUpRcLen);
+  const uint16_t rcc = hil_link::crc16(rcbody, hil_link::kUpRcLen + 2);
+  uint8_t rcframe[64];
+  rcframe[0] = hil_link::kHead0;
+  rcframe[1] = hil_link::kHead1;
+  memcpy(&rcframe[2], rcbody, hil_link::kUpRcLen + 2);
+  rcframe[4 + hil_link::kUpRcLen] = static_cast<uint8_t>(rcc >> 8);
+  rcframe[5 + hil_link::kUpRcLen] = static_cast<uint8_t>(rcc & 0xFF);
+  printf("rc_hex=");
+  for (uint16_t i = 0; i < 6 + hil_link::kUpRcLen; ++i)
+  {
+    printf("%02X", rcframe[i]);
   }
   printf("\n");
   return 0;

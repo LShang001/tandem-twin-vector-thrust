@@ -35,6 +35,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import hil_proto  # noqa: E402
 
+# ------------------------------------------------------------------ 遥控通道
+# 通道索引语义见 TandemVec_FCS/include/FailsafeLinkLossPlan.h：
+#   kChThrottle=2（CH3 油门）、kChArm=4（CH5 解锁，>1500）、kChMode=6（CH7 模式）
+RC_MID = 1500
+RC_ARM = 1800      # CH5 拉高 = 解锁
+RC_DISARM = 988    # CH5 拉低 = 上锁
+
+
+def default_channels(arm: bool, throttle: int = RC_MID, mode: int = 2000) -> list[int]:
+    """构造 16 通道默认值：杆位中位、按需解锁、模式档可选。
+
+    @param arm       True 则 CH5 拉到 RC_ARM，False 则 RC_DISARM
+    @param throttle  油门 PWM（CH3）
+    @param mode      模式通道（CH7），2000=自动/制导档
+    """
+    ch = [RC_MID] * 16
+    ch[2] = throttle
+    ch[4] = RC_ARM if arm else RC_DISARM
+    ch[5] = 1000      # CH6 推进开关关（地面台架）
+    ch[6] = mode
+    return ch
+
+
 # ------------------------------------------------------------------ plant
 G = 9.80665
 
@@ -142,6 +165,45 @@ class RigidBodyPlant:
         return self.omega, g_body
 
 
+# ------------------------------------------------------------------ fw_sil plant
+class FwSilPlant:
+    """直接用固件 SIL 的 SilBody6Dof + computeWrench（编译成 DLL）。
+
+    与 SIL 同一份实现，Python 只是调用方；不重写公式，避免符号链分叉。
+    DLL 由 build_plant_dll.py 编译，不入库。
+    """
+
+    def __init__(self, dll_path: Path | None = None):
+        import ctypes
+        path = dll_path or (Path(__file__).resolve().parent / "plant_dll.dll")
+        if not path.exists():
+            raise FileNotFoundError(
+                f"缺少 {path}，先跑 py -3.12 tools/hil/build_plant_dll.py")
+        self.ct = ctypes
+        self.dll = ctypes.CDLL(str(path))
+        f = ctypes.c_float
+        self.dll.hil_plant_step.argtypes = [f, f, f, f, f]
+        self.dll.hil_plant_read.argtypes = [ctypes.POINTER(f)]
+        self.dll.hil_plant_params.argtypes = [ctypes.POINTER(f)]
+        self.out = (f * 12)()
+        pp = (f * 8)()
+        self.dll.hil_plant_params(pp)
+        self.mass, self.w_max, self.kT, self.g = pp[0], pp[1], pp[2], pp[7]
+        self.dll.hil_plant_reset()
+
+    def hover_pct(self) -> float:
+        """解析悬停油门（两电机均分重力）。"""
+        return (math.sqrt(self.mass * self.g / 2.0 / self.kT) / self.w_max) ** 2 * 100.0
+
+    def step(self, status: "hil_proto.StatusFrame", dt: float):
+        """按飞控回传的执行器值推进一步，返回要注入的 (gyro, accel)。"""
+        self.dll.hil_plant_step(status.tvc_front_deg, status.tvc_rear_deg,
+                                status.mot_front_pct, status.mot_rear_pct, dt)
+        self.dll.hil_plant_read(self.out)
+        o = self.out
+        return (o[3], o[4], o[5]), (o[6], o[7], o[8])
+
+
 # ------------------------------------------------------------------ runner
 class HilRunner:
     def __init__(self, port: str, baud: int = 4000000):
@@ -151,6 +213,7 @@ class HilRunner:
         self.parser = hil_proto.DownParser()
         self.sent = 0
         self.recv = 0
+        self.rc_sent = 0
 
     def open(self, timeout: float = 5.0):
         import serial
@@ -167,10 +230,13 @@ class HilRunner:
             print(f"  回显: {raw[:200]!r}")
         return ok
 
-    def step(self, gyro, accel):
-        """发一帧 IMU，收一帧状态（非阻塞，返回最新状态或 None）。"""
+    def step(self, gyro, accel, rc: list[int] | None = None):
+        """发一帧 IMU（可选同帧发遥控），收一帧状态（非阻塞，返回最新状态或 None）。"""
         self.ser.write(hil_proto.build_up_imu(gyro, accel))
         self.sent += 1
+        if rc is not None:
+            self.ser.write(hil_proto.build_up_rc(rc))
+            self.rc_sent += 1
         chunks = self.ser.read(max(1, self.ser.in_waiting))
         frames = self.parser.feed(chunks) if chunks else []
         if frames:
@@ -192,6 +258,7 @@ class HilRunner:
         return {
             "sent": self.sent,
             "recv": self.recv,
+            "rc_sent": self.rc_sent,
             "crc_err": self.parser.crc_errors,
             "dropped": self.parser.dropped_bytes,
         }
@@ -204,6 +271,13 @@ def main(argv):
     ap.add_argument("--mode", choices=["openloop", "closedloop"], default="openloop")
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--rate", type=float, default=200.0, help="注入频率 Hz")
+    ap.add_argument("--arm", action="store_true",
+                    help="注入解锁通道（CH5=1800）。不解除锁飞控不会真正控制，闭环形同虚设")
+    ap.add_argument("--throttle", type=int, default=RC_MID, help="油门 PWM（CH3）")
+    ap.add_argument("--mode-ch", type=int, default=2000, help="模式通道 PWM（CH7）")
+    ap.add_argument("--rc-hz", type=float, default=50.0, help="遥控注入频率 Hz（默认 50）")
+    ap.add_argument("--plant", choices=["dll", "simple"], default="dll",
+                    help="闭环 plant：dll=固件 SIL 同款（默认），simple=内置简化模型")
     args = ap.parse_args(argv)
 
     port = args.port
@@ -222,10 +296,23 @@ def main(argv):
         print("进入 HIL 模式失败，退出")
         return 1
 
-    plant = RigidBodyPlant() if args.mode == "closedloop" else None
+    channels = default_channels(args.arm, args.throttle, args.mode_ch)
+    if args.arm:
+        print(f"  遥控注入：CH5={channels[4]}（解锁） CH3={channels[2]} CH7={channels[6]}，{args.rc_hz}Hz")
+    else:
+        print("  未加 --arm：飞控不会解锁，摆角/电机不会有控制响应")
+    plant = None
+    if args.mode == "closedloop":
+        if args.plant == "dll":
+            plant = FwSilPlant()
+            print(f"  plant：固件 SIL 同款（m={plant.mass} kg、悬停油门 {plant.hover_pct():.1f}%）")
+        else:
+            plant = RigidBodyPlant()
+            print("  plant：内置简化模型（仅验证闭环成立，不外推）")
     dt = 1.0 / args.rate
     t0 = time.time()
     last = t0
+    last_rc = 0.0
     last_status = None
     frames = 0
     gyro = (0.0, 0.0, 0.0)
@@ -238,7 +325,10 @@ def main(argv):
                 continue
             step_dt = now - last
             last = now
-            st = r.step(gyro, accel)
+            rc = channels if (now - last_rc) >= 1.0 / args.rc_hz else None
+            if rc is not None:
+                last_rc = now
+            st = r.step(gyro, accel, rc)
             if st is not None:
                 last_status = st
                 frames += 1
@@ -256,8 +346,8 @@ def main(argv):
         s = r.stats()
         r.close()
 
-    print(f"\n统计: 发 {s['sent']} 帧、收 {s['recv']} 帧、"
-          f"CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
+    print(f"\n统计: IMU {s['sent']} 帧、遥控 {s['rc_sent']} 帧、"
+          f"收到状态 {s['recv']} 帧、CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
     if last_status is None:
         print("未收到任何状态帧——检查接线/波特率/是否真进了 HIL 模式")
         return 1

@@ -33,8 +33,10 @@ namespace hil_link
 constexpr uint8_t kHead0 = 0xAA;
 constexpr uint8_t kHead1 = 0x55;
 constexpr uint8_t kTypeUpImu = 0x01;
+constexpr uint8_t kTypeUpRc = 0x02;
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kUpImuLen = 24;    // 6 x float32
+constexpr uint8_t kUpRcLen = 32;     // 16 x uint16（PWM 微秒）
 constexpr uint8_t kDownLen = 40;     // 10 x float32
 constexpr uint8_t kMaxPayload = 64;
 
@@ -69,6 +71,20 @@ struct ImuFrame
   bool valid;
 };
 
+/// 上行遥控解析结果（16 通道 PWM 微秒，与 raw_rc_values 同口径）
+struct RcFrame
+{
+  uint16_t ch[16];
+  bool valid;
+};
+
+/// 一次 poll 的汇总：两条上行可能在同一批字节里先后到达
+struct UpFrame
+{
+  ImuFrame imu;
+  RcFrame rc;
+};
+
 // 解析状态机（static：单实例，只被 HIL 轮询调用）
 enum ParseState : uint8_t
 {
@@ -81,7 +97,7 @@ enum ParseState : uint8_t
   WAIT_CRC_LO
 };
 
-inline ImuFrame poll(class Uart &serial)
+inline UpFrame poll(class Uart &serial)
 {
   static ParseState st = WAIT_H0;
   static uint8_t type = 0;
@@ -91,8 +107,9 @@ inline ImuFrame poll(class Uart &serial)
   static uint8_t crc_hi = 0;
   static uint32_t drop = 0;
 
-  ImuFrame out{};
-  out.valid = false;
+  UpFrame out{};
+  out.imu.valid = false;
+  out.rc.valid = false;
 
   while (serial.available() > 0)
   {
@@ -143,10 +160,19 @@ inline ImuFrame poll(class Uart &serial)
       {
         for (int i = 0; i < 3; ++i)
         {
-          out.gyro[i] = readF32(&buf[i * 4]);
-          out.accel[i] = readF32(&buf[12 + i * 4]);
+          out.imu.gyro[i] = readF32(&buf[i * 4]);
+          out.imu.accel[i] = readF32(&buf[12 + i * 4]);
         }
-        out.valid = true;
+        out.imu.valid = true;
+      }
+      else if (calc == recv && type == kTypeUpRc && need == kUpRcLen)
+      {
+        // 16 通道小端 u16
+        for (int i = 0; i < 16; ++i)
+        {
+          out.rc.ch[i] = static_cast<uint16_t>(buf[i * 2] | (buf[i * 2 + 1] << 8));
+        }
+        out.rc.valid = true;
       }
       else
       {

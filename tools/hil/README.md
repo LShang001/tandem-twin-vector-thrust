@@ -56,7 +56,10 @@ CRC16 覆盖「类型 + 长度 + 载荷」，不含两个帧头字节。
 | 方向 | 类型 | 长度 | 载荷 |
 |---|---|---|---|
 | 上行（电脑→飞控） | `0x01` | 24 | gyro_x,y,z(rad/s) + accel_x,y,z(m/s²)，6×float32 LE |
+| 上行（电脑→飞控） | `0x02` | 32 | 16 通道 PWM 微秒，16×uint16 LE |
 | 下行（飞控→电脑） | `0x81` | 40 | 上摆角/下摆角/前电机%/尾电机%/差速/roll/pitch/yaw/高度/差速原始，10×float32 LE |
+
+**遥控帧为什么必需**：解锁判据是 `raw_rc_values[4]`（CH5）> 1500，不注入遥控飞控不会解锁，摆角与电机不会有控制响应，闭环形同虚设。通道索引语义见 `FailsafeLinkLossPlan.h`：`kChThrottle=2`、`kChArm=4`、`kChMode=6`。
 
 加速度含重力：静止时 `accel ≈ (0, 0, -9.80665)`。
 
@@ -68,6 +71,8 @@ CRC16 覆盖「类型 + 长度 + 载荷」，不含两个帧头字节。
 | `hil_runner.py` | 主循环：注入 + 回读 + plant 闭环 |
 | `check_proto_parity.py` | **协议一致性验证**：编译固件真实头文件与 Python 对拍，不需要板子 |
 | `proto_parity_check.cpp` | 上面那个验证用的固件侧取样程序 |
+| `plant_dll.cpp` | 把固件 SIL 的 `SilBody6Dof` + `computeWrench` 编成 C ABI 动态库 |
+| `build_plant_dll.py` | 编译上者的脚本，含悬停冒烟验证 |
 | `deta100.py` | DETA100 编解码，**未采用**，保留作对比参考 |
 
 ## 协议一致性验证（不需要板子）
@@ -98,14 +103,19 @@ py -3.12 -c "import serial.tools.list_ports as p; [print(x.device, x.description
 # 2. 开环：注入静止姿态，验证链路通
 py -3.12 tools/hil/hil_runner.py --port COM10 --mode openloop --seconds 10
 
-# 3. 闭环：接 plant 看定高收敛
-py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20
+# 3. 闭环：接 fw_sil 同款 plant（需先编译 DLL）
+py -3.12 tools/hil/build_plant_dll.py
+py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20 --arm
 ```
+
+**`--arm` 很重要**：不加则 CH5 保持上锁，飞控不会进控制分支。加上后注入 CH5=1800，飞控按真实解锁判据走。
+
+其它参数：`--throttle`（CH3 油门）、`--mode-ch`（CH7 模式）、`--rc-hz`（遥控注入频率，默认 50）、`--plant dll|simple`（默认 dll）。
 
 **判据**：
 
 - 开环：`HIL 模式: 已进入`，10 秒收到 ≥400 帧状态，CRC 错 0，姿态接近 0
-- 闭环：高度随时间变化而非恒定，摆角/电机有响应
+- 闭环（`--arm`）：摆角/电机对扰动有响应，高度随 plant 变化；不加 `--arm` 则摆角/电机恒为零
 
 ## 手动控制台
 
@@ -121,5 +131,5 @@ hil off     # 回 DBG 文本控制台
 ## 已知限制
 
 - **Serial4 全程不碰**：它接真实设备（GNSS/DETA100），HIL 只用 Serial8。
-- **plant 是简化模型**：`RigidBodyPlant` 只做六自由度刚体积分，参数取纵列双发配置，用于验证闭环成立，**不外推实飞**。要精确对标需移植 `test_host/fw_sil/coaxial_dynamics_model.h`。
-- **未实测**：协议层与固件编译已通过，但本机无板子连接，实机链路待验证。未验证项不能当已验证。
+- **plant 默认用 fw_sil 同款**：`plant_dll.cpp` 直接编译固件的 `SilBody6Dof` 与 `computeWrench`，与 SIL 逐位同源；`--plant simple` 才用内置简化模型。5° 开环摆角在 1 秒内会把 0.7 kg / Ix=0.0021 的机体滚到 150° 以上，属真实物理响应，不是 plant 发散。
+- **未实测**：协议、固件编译、plant 物理量级、协议一致性都已验证，但本机无板子连接，**实机链路与真实闭环仍待验证**。未验证项不能当已验证。

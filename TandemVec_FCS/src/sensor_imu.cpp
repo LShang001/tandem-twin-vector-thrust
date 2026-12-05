@@ -1124,22 +1124,32 @@ void handleImuTask()
   // 所以固件导航、控制、状态估计全部真实参与，不是旁路。
   if (g_hil_mode)
   {
-    const hil_link::ImuFrame f = hil_link::poll(Serial8);
-    if (f.valid)
+    const hil_link::UpFrame f = hil_link::poll(Serial8);
+    if (f.imu.valid)
     {
-      icm_gyro_x = f.gyro[0];
-      icm_gyro_y = f.gyro[1];
-      icm_gyro_z = f.gyro[2];
-      icm_accel_x = f.accel[0];
-      icm_accel_y = f.accel[1];
-      icm_accel_z = f.accel[2];
-      IMU_Packet.gyroscope_x = f.gyro[0];
-      IMU_Packet.gyroscope_y = f.gyro[1];
-      IMU_Packet.gyroscope_z = f.gyro[2];
-      IMU_Packet.accelerometer_x = f.accel[0];
-      IMU_Packet.accelerometer_y = f.accel[1];
-      IMU_Packet.accelerometer_z = f.accel[2];
+      icm_gyro_x = f.imu.gyro[0];
+      icm_gyro_y = f.imu.gyro[1];
+      icm_gyro_z = f.imu.gyro[2];
+      icm_accel_x = f.imu.accel[0];
+      icm_accel_y = f.imu.accel[1];
+      icm_accel_z = f.imu.accel[2];
+      IMU_Packet.gyroscope_x = f.imu.gyro[0];
+      IMU_Packet.gyroscope_y = f.imu.gyro[1];
+      IMU_Packet.gyroscope_z = f.imu.gyro[2];
+      IMU_Packet.accelerometer_x = f.imu.accel[0];
+      IMU_Packet.accelerometer_y = f.imu.accel[1];
+      IMU_Packet.accelerometer_z = f.imu.accel[2];
       imu_read_success = true;
+    }
+    if (f.rc.valid)
+    {
+      // 遥控注入：写 raw_rc_values 并置链路有效，让解锁判据（CH5>1500）与
+      // 各模式开关走真实逻辑，不需要接真遥控器。上位机需持续注入，断开即超时上锁。
+      for (int i = 0; i < 16; ++i)
+      {
+        raw_rc_values[i] = f.rc.ch[i];
+      }
+      isLinkUp = true;
     }
     return;
   }
