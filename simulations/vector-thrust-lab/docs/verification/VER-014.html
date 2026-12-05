@@ -497,13 +497,214 @@ return，遥测全停。<code>hil on</code> 后必须退出 DBG</td>
 <p>第 4 条最有迷惑性：Serial5 转发在另一个任务里仍有 605 帧，只有
 0x81/0xF1 是 0——这个差异把根因指向了 <code>handleAnoCom</code> 的提前
 return。</p>
+<h2 id="第二轮审计serial8-上的三个消费者">第二轮审计：Serial8
+上的三个消费者</h2>
+<p>闭环成立后再回读代码，发现串口 8
+上有三个消费者在抢同一份字节，之前能跑只是靠任务顺序碰巧。</p>
+<table>
+<thead>
+<tr>
+<th>消费者</th>
+<th>位置</th>
+<th>是否判断 HIL</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hil_link::poll(Serial8)</code></td>
+<td><code>sensor_imu.cpp</code> <code>handleImuTask</code></td>
+<td>是（它就是 HIL 本体）</td>
+</tr>
+<tr>
+<td>DBG 文本扫描器</td>
+<td><code>communication.cpp</code> <code>handleAnoCom</code></td>
+<td><strong>否</strong>（只判 <code>s_dbg_mode</code>）</td>
+</tr>
+<tr>
+<td><code>AnoComUsb.receiveData()</code></td>
+<td><code>communication.cpp</code> 同函数</td>
+<td><strong>否</strong></td>
+</tr>
+</tbody>
+</table>
+<p>HIL 用的 <code>CoaxialVTVL_ICM45686</code> 环境同时开了
+<code>BFS_DBG_USB_SERIAL8</code> 和
+<code>BFS_ANOCOM_ON_USB</code>，所以这三个消费者都编进去了。</p>
+<p>调度器按注册顺序执行：<code>handleImuTask</code>（0.6 ms 周期）排在
+<code>handleAnoCom</code>（5 ms）前面。大部分情况下 IMU
+任务先把缓冲区读空，后两个拿到空；但只要某一拍 IMU 标志还没置位而 AnoCom
+到期，DBG 扫描器就会把整批 HIL 帧当文本 <code>read()</code>
+掉，<code>AnoComUsb</code> 更直接——它在找 0xAB
+帧头时会把所有字节读走。</p>
+<p>后果不是稳定失败，是<strong>随机丢帧</strong>：遥控超时误触发、气压/卫星帧偶发丢失。之前实测的气压融合
+27/28、<code>velD</code> 残留抖动都能对上。</p>
+<p>修法：两个非 HIL 消费者都加 <code>!g_hil_mode</code> 门控。</p>
+<h2 id="同批修掉的另外四项">同批修掉的另外四项</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>缺陷</th>
+<th>后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>hil on</code> 没有解锁保护</td>
+<td>飞行中误输入 <code>hil on</code> 会立刻把姿态来源从真实 IMU
+切成串口注入。DBG 入口和 <code>param set</code> 都有
+<code>g_is_unlocked</code> 拦截，唯独这里漏了</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>hil on</code> 不清残留状态</td>
+<td><code>hil off</code> 再 <code>hil on</code> 时，第一拍会把上一次的
+GNSS 位置当新历元灌进 EKF；解析器半帧残留会让首帧 CRC 错位</td>
+</tr>
+<tr>
+<td>3</td>
+<td>无法从 Serial8 退出 HIL</td>
+<td>HIL 模式下 Serial8 只解二进制帧，<code>hil off</code>
+文本无人受理；只能接 Serial6 或断电复位。上位机 <code>close()</code>
+写的命令被当垃圾丢掉，而固件 50 Hz 持续回帧让下一次 <code>open()</code>
+的「等静默」永远等不到 → <strong>每次重连都必须先复位板子</strong></td>
+</tr>
+<tr>
+<td>4</td>
+<td>只有遥控有超时，IMU / GNSS / 气压没有</td>
+<td>上位机只停某一路时，飞控拿冻结旧值继续积分与控制，表现成「系统很稳」。这种虚假收敛比明显发散更难发现</td>
+</tr>
+</tbody>
+</table>
+<p>第 3
+条是可用性上最疼的一条，修法是给协议加文本逃生：<code>poll()</code> 在
+<code>WAIT_H0</code> 里累积可打印 ASCII，凑成 <code>hil off</code> 就置
+<code>exit_requested</code>。二进制帧头是
+<code>0xAA</code>，与文本天然不冲突。固件收到后立刻退出、清空四路时间戳与解析器状态，并回一行确认。</p>
+<p>第 4 条的超时门限：IMU 100 ms（真实 1600 Hz）、GNSS 500 ms（10
+Hz）、气压 500 ms（71
+Hz），都比真实周期宽一个数量级，只拦停发，不误伤调度抖动。GNSS
+超时后撤销 <code>valid</code>，导航自动回落到无 GNSS
+退化路径；气压超时后 <code>navigation_task</code> 的气压观测多一个
+<code>hil_baro_fresh</code> 条件，不再把冻结值反复当观测。</p>
+<h2
+id="修后实机复测2026-12-05-205xcoaxialvtvl_icm45686">修后实机复测（2026-12-05
+20:5x，CoaxialVTVL_ICM45686）</h2>
+<p>固件烧录后连跑两次，中间不复位、不重插线，专门验退出与重连：</p>
+<pre><code>=== RUN A ===
+  HIL 模式: 已进入（收到 4209 B）
+  t= 4.0s  motF=17.0% motR=17.1% alt=0.85m roll=+0.45° pitch=-0.19°
+  t= 8.0s  motF=24.9% motR=25.1% alt=0.10m
+  t=12.0s  motF=26.4% motR=26.7% alt=0.07m
+  退出 HIL: 已确认
+  统计: IMU 2399 帧、遥控 600、GNSS 119、气压 600、状态 616、0xF1 617、Serial5 1234、CRC 错 0、丢弃字节 214
+
+=== RUN B（不复位，直接再连）===
+  HIL 模式: 已进入（收到 4209 B）
+  t= 4.0s  motF=16.7% motR=16.3% alt=0.87m
+  t= 8.0s  motF=25.6% motR=24.9% alt=0.09m
+  退出 HIL: 已确认
+  统计: IMU 1999 帧、遥控 500、GNSS 100、气压 500、状态 516、0xF1 516、Serial5 1033、CRC 错 0、丢弃字节 148</code></pre>
+<p>三条结论：</p>
+<ol type="1">
+<li><strong>重连不需要复位</strong>：RUN B 在 RUN A
+正常退出后直接连上，<code>已确认</code>而不是之前的
+<code>未确认</code>。这是本轮最实在的改动——此前每次重连都得断电。</li>
+<li><strong>CRC 错 0</strong>：三个消费者抢同一个 UART 时，DBG
+扫描器会把帧字节当文本吃掉导致解析错位，CRC 错会持续增长。现在两个连续
+10 s 窗口都是 0。</li>
+<li><strong>闭环仍成立</strong>：两轮都收敛到 0.07–0.09 m，末段油门
+25–27%，接近 plant 悬停油门 24.9%。</li>
+</ol>
+<p>丢弃字节 148–214 来自启动与退出时的文本回显（<code>HIL ON</code> /
+<code>HIL OFF</code> 行、上电日志），属于非帧头字节，正常。</p>
+<h3 id="未实测的两项">未实测的两项</h3>
+<ul>
+<li><strong>解锁状态下拒绝 <code>hil on</code></strong>：台架未接
+Serial6，无法在解锁后从 DBG 口发命令。代码路径与 DBG
+入口、<code>param set</code> 同口径，但未做板上验证。</li>
+<li><strong>IMU/GNSS/气压停发超时</strong>：需要构造「只发部分帧」的异常流，本轮未做；逻辑由
+14 项宿主单测覆盖边界，固件行为未上板确认。</li>
+</ul>
+<h2
+id="主循环时序实测判断要不要换编译型实现">主循环时序实测（判断要不要换编译型实现）</h2>
+<p>给 runner 加了
+<code>--timing</code>，采集相邻两次注入的真实间隔。板上实测：</p>
+<table>
+<thead>
+<tr>
+<th>频率</th>
+<th>p50</th>
+<th>p95</th>
+<th>p99</th>
+<th>max</th>
+<th>超目标 20%</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>200 Hz</td>
+<td>5.000 ms</td>
+<td>5.000 ms</td>
+<td>5.000 ms</td>
+<td>6.140 ms</td>
+<td>1 拍 / 0.03%</td>
+</tr>
+<tr>
+<td>1 kHz（修复前）</td>
+<td>1.000 ms</td>
+<td>9.414 ms</td>
+<td>11.983 ms</td>
+<td>12.481 ms</td>
+<td>1346 拍 / 42.05%</td>
+</tr>
+<tr>
+<td>1 kHz（修复后）</td>
+<td>1.000 ms</td>
+<td>1.000 ms</td>
+<td>1.000 ms</td>
+<td>2.661 ms</td>
+<td>1 拍 / 0.01%</td>
+</tr>
+</tbody>
+</table>
+<p>1 kHz 那一行是双峰：一半的拍精确 1.000 ms，另一半卡在 10–12 ms。</p>
+<p><strong>根因不是 Python 慢，是 <code>step()</code>
+把「这一拍没收到下行」写成了 <code>read(1)</code></strong>。串口 timeout
+是 20 ms，缓冲区为空时 <code>read(1)</code> 就阻塞到超时。200 Hz
+下固件正好每 5 ms 回一批，每次都读得到，问题被完全掩盖；1 kHz
+下读取节奏快过固件回帧节奏，一半的拍撞上空缓冲。</p>
+<p>改成 <code>in_waiting &lt;= 0</code> 直接返回后，11996 个样本里 p99
+回到 1.000 ms，只有 1 拍超过 2 ms。</p>
+<p>结论：<strong>200 Hz 到 1 kHz 都在 Python
+的舒适区内，没有实时性理由换编译型实现</strong>。如果先看到 1 kHz
+那组数据就去重写，等于用 Rust 掩盖一个串口用法错误。</p>
+<h2 id="顺带修掉的进程问题">顺带修掉的进程问题</h2>
+<p>审计过程中 <code>sensor_imu.cpp</code> 写入反复报
+<code>ReplaceFileW EIO</code>。用 Windows Restart Manager 查到持有者是
+<code>cc1plus.exe</code>：两个 8 小时前启动的 PlatformIO 构建（一个带
+<code>-v</code>）全部挂在编译器写管道上，父 shell
+已消失，成了孤儿。<code>taskkill /T /F</code>
+清掉两棵进程树后锁立刻释放。</p>
+<p>判据：编译进程存活时间远超正常构建（本机 60 s
+量级），且父进程已不存在，即为僵死。</p>
+<p>同一轮还抓到上位机的必现错误：<code>hil_runner.py</code> 里
+<code>prev_pos</code> 有初始化、<code>prev_gnss_t</code> 没有，首次做
+GNSS 速度差分就读它，必报
+<code>UnboundLocalError</code>。此前几轮闭环验证都没开
+<code>--gnss</code>，所以一直没暴露；本轮加 <code>--gnss</code>
+验重连时立刻炸出来。</p>
 <h2 id="复现步骤">复现步骤</h2>
-<div class="sourceCode" id="cb7"><pre
-class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 板子接荣耀本 COM13；先复位（pio upload 后有时停在 halt）</span></span>
-<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
-<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
-<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cd</span> D<span class="op">:</span>\tandem-twin-vector-thrust</span>
-<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 18:23</footer></article></body>
+<div class="sourceCode" id="cb8"><pre
+class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 板子接荣耀本 COM13；先复位（pio upload 后有时停在 halt）</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cd</span> D<span class="op">:</span>\tandem-twin-vector-thrust</span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
+<p>连跑两次不需要复位：第一次结束时 <code>close()</code> 会发
+<code>hil off</code> 并读回 <code>HIL OFF</code> 确认，第二次
+<code>open()</code> 的开头也会先补发一次以防上次异常退出。</p>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-06 05:07</footer></article></body>
 </html>
