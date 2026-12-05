@@ -66,6 +66,29 @@ def count_dbg_baud() -> int:
     return int(m.group(1)) if m else -1
 
 
+def serial_baud_from_main(port: str) -> int:
+    """从 main.cpp 的 SerialX.begin(值) 提取真实波特率；值为宏时解析宏定义。"""
+    f = ROOT / "TandemVec_FCS" / "src" / "main.cpp"
+    if not f.exists():
+        return -1
+    text = f.read_text(encoding="utf-8", errors="replace")
+    m = re.search(rf"{port}\.begin\(\s*(\w+)\s*\)", text)
+    if not m:
+        return -1
+    tok = m.group(1)
+    if tok.isdigit():
+        return int(tok)
+    # 宏：从 main.cpp 或 state_data.h 找 #define <tok> <值>
+    for src in (f, ROOT / "TandemVec_FCS" / "src" / "state_data.h"):
+        if not src.exists():
+            continue
+        mm = re.search(rf"#define\s+{re.escape(tok)}\s+(\d+)",
+                       src.read_text(encoding="utf-8", errors="replace"))
+        if mm:
+            return int(mm.group(1))
+    return -1
+
+
 def count_vars_chunk() -> int:
     """实测 vars list 每拍行数（communication.cpp 里 anoVarsListStep 的第二个实参）。"""
     f = ROOT / "TandemVec_FCS" / "src" / "communication.cpp"
@@ -186,6 +209,18 @@ FACTS = [
         "patterns": [
             r"`vars list` 改为分片输出：固件每拍最多发 (\d+) 行",
         ],
+    },
+    {
+        # 2026-12-05：串口波特率是「每个串口一个单值事实」，不能用一个全局数字概括。
+        #   早期误把 README 里所有 921600 当成 DBG 口漂移，实际那是 DETA100/光流/发动机口。
+        "name": "Serial3 波特率",
+        "actual": lambda: serial_baud_from_main("Serial3"),
+        "patterns": [r"\| Serial3 \(USART3\) \| PD9/PD8 \| (\d+) \|"],
+    },
+    {
+        "name": "Serial5 波特率",
+        "actual": lambda: serial_baud_from_main("Serial5"),
+        "patterns": [r"\| Serial5 \(UART5\) \| PD2/PC12 \| (\d+) \|"],
     },
 ]
 

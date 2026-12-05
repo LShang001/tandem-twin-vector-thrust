@@ -46,7 +46,7 @@ Uart Serial5(PD2, PC12); // UART5:  上位机轨迹规划接口 [921600 baud]
 uint8_t g_onboard_link_proto = 0;
 Uart Serial6(PC7, PC6);  // USART6: AnoCom地面站通信 (数传) [波特率见 state_data.h SERIAL6_BAUDRATE]
 Uart Serial7(PE7, PE8);  // UART7:  光流传感器接口 [921600 baud]
-Uart Serial8(PE0, PE1);  // UART8:  USB Type-C 调试输出 [921600 baud]
+Uart Serial8(PE0, PE1);  // UART8:  USB Type-C 调试输出 [波特率见 main.cpp BFS_DBG_UART_BAUD]
 
 // 串口引用别名
 Uart &receiverSerial = Serial1;    // 遥控接收
