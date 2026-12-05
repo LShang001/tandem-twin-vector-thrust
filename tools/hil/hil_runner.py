@@ -428,7 +428,7 @@ def main(argv):
                     # 拿抖动 dt 积分等于给 plant 引入随机扰动。
                     gyro, accel = plant.step(st, dt)
                     # GNSS 注入：从 plant 真值反算 LLA 与 NED 速度
-                    if args.baro and (now - last_baro) >= 1.0 / args.baro_hz:
+                    if args.baro and (now - last_baro) >= 1.0 / baro_hz:
                         last_baro = now
                         # 气压：plant 真值转成「相对起飞点向上为正」，与固件 baro_altitude 同语义
                         r.ser.write(hil_proto.build_up_baro(-plant.out[11]))
