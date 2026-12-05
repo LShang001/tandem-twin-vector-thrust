@@ -46,6 +46,7 @@ bash test_host/fw_sil/run_acceptance.sh
 bash test_host/fw_sil/build_and_run_failsafe.sh
 ```
 
-- 回归用 `test_host/`，不用 `pio test -e test`；`env:test` 是板载自检，不是宿主回归。Windows 宿主构建需要 ASCII 输出路径时使用 [仓库包装器](../tools/with-ascii-bin.sh)，不留常驻映射。共轴 SIL 采用 rigorous plant，验收边界见 [VER-009](../docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md)。
+- **这些 `bash` 必须是 Git Bash（MSYS2），不能是 WSL**。Windows 的 PATH 里常有一个同名 `bash.exe` 位于 `WindowsApps`，那是 WSL 启动器：脚本依赖 `pwd -W` 取 Windows 绝对路径、`subst` 建 ASCII 盘符，WSL 两者都没有，跑起来要么在 subst 上失败，要么以 9P 跨文件系统 IO 的速度编十几分钟。判断方法 `command -v bash` 看是否落在 `Git/usr/bin`（或 `Git/bin`）。首选入口是不必手挑的 `py -3.12 tools/verify-all.py --include-sil`——它会自己解析 Git Bash、剔掉 PATH 里的 `WindowsApps`，解析不到时直接报错而不是静默降级。
+- 回归用 `test_host/`，不用 `pio test -e test`；`env:test` 是板载自检，不是宿主回归。Windows 宿主构建需要 ASCII 输出路径时使用 [仓库包装器](../tools/with-ascii-bin.sh)，不留常驻映射。该包装器在 WSL 里会以退出码 4 明确拒绝执行。共轴 SIL 采用 rigorous plant，验收边界见 [VER-009](../docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md)。
 - 导航、控制真值用 WGS-84 正常重力，不把量程换算或未初始化的回退常量当真值。控制、导航、通信或安全改动至少构建并跑相关宿主段；默认值改动按根规则跑完整宿主回归。`.pio/`、编译数据库和本机索引不入库。
 - 排查上板、串口及遥测读数，查 [固件调试工具链](../docs/registers/固件调试工具链-2026-11-01.md)；查已归档实测，读 [VER-010](../docs/07-验证与确认/VER-010-实机烧录验证记录-2026-11-07.md)。分析延迟、内存热点或 DTCM 时读 [实时性能基线](../docs/04-数学建模/代码理论核查/飞控实时性能基线-2026-11-03.md)。

@@ -22,6 +22,26 @@
 # 退出码：透传被调用命令；2=参数错误；4=没有可用盘符/映射失败。
 set -eu
 
+# PATH 卫生（2026-12-05）：Windows 的 App Execution Alias 目录里有同名 bash.exe，
+# 那是 WSL 启动器。本脚本要 spawn 用户命令，命令里常写 `bash xxx`；PATH 顺序不
+# 对就会静默掉回 WSL，而本脚本的 pwd -W 与 subst 在 WSL 下都不可用（表现为
+# subst 收到 /mnt/d/... 路径直接失败）。用 cygpath 判断当前确实是 MSYS2/Cygwin
+# 再清理，Linux/macOS 不动。
+if command -v cygpath >/dev/null 2>&1; then
+  PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v -i '/Microsoft/WindowsApps' | paste -sd: -)"
+  export PATH
+fi
+
+# 跑在 WSL 里时直接拒跑：pwd -W 与 subst 都是 Windows 侧能力，WSL 两者都没有。
+# 不这么做的话会先做一堆正常步骤、最后在 subst 上失败，报「subst T: -> /mnt/d/...
+# 失败」这种看不出根因的错误（实测过）。
+if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then
+  echo "[ascii-bin] 检测到运行在 WSL 里。本脚本依赖 pwd -W 与 subst，必须在 Git Bash 下运行。" >&2
+  echo "            Windows 用法: \"C:/Program Files/Git/bin/bash.exe\" -l \"$(basename "$0")\" ..." >&2
+  echo "            或直接跑 py -3.12 tools/verify-all.py --include-sil（会自动选 Git Bash）。" >&2
+  exit 4
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_WIN="$(cd "$ROOT/tmp" && pwd -W 2>/dev/null || printf '%s' "$ROOT/tmp")"
 LOCK_PREFIX="$ROOT/tmp/.ascii-bin-lock-"

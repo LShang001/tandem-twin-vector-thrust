@@ -29,6 +29,7 @@
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -36,6 +37,53 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
+
+
+def _strip_windowsapps(entries: list[str]) -> list[str]:
+    """剔除 WindowsApps 目录。
+
+    那里的 `bash.exe` 是微软的 App Execution Alias（WSL 启动器），不是 MSYS2
+    bash。项目脚本内会再调 `bash xxx`，PATH 顺序不对就静默掉回 WSL——而 SIL 与
+    宿主回归脚本依赖 `pwd -W` 取 Windows 绝对路径、`subst` 建 ASCII 盘符，
+    WSL 两者都不提供，表现是 subst 失败或编译慢一个量级。
+    """
+    return [p for p in entries if "windowsapps" not in p.lower()]
+
+
+def resolve_bash() -> tuple[str, dict[str, str]]:
+    """定位 MSYS2/Git Bash，并返回需要传给子进程的环境。
+
+    返回 (bash 路径, env)。非 Windows 直接返回 "bash" 与当前环境。
+    Windows 上优先 Git for Windows 的标准安装位置；都找不到时退回 PATH 里的
+    "bash"，由调用方用 is_wsl_bash() 判定并报错，不静默降级。
+    """
+    env = dict(os.environ)
+    raw = env.get("PATH", "")
+    env["PATH"] = os.pathsep.join(_strip_windowsapps(raw.split(os.pathsep)))
+    if os.name != "nt":
+        return "bash", env
+
+    for base in (
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ):
+        if not base:
+            continue
+        for sub in (Path("Git") / "bin" / "bash.exe", Path("Programs") / "Git" / "bin" / "bash.exe"):
+            cand = Path(base) / sub
+            if cand.is_file():
+                return str(cand), env
+    return "bash", env
+
+
+def is_wsl_bash(path: str) -> bool:
+    """判断 bash 是否是 WSL 启动器（App Execution Alias 或 wsl.exe）。"""
+    low = path.lower()
+    return "windowsapps" in low or low.endswith("wsl.exe")
+
+
+BASH, RUN_ENV = resolve_bash()
 
 
 def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[str, list[str], Path]]:
@@ -96,7 +144,7 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
         ("解锁门判据", [PY, "tools/check_unlock_gate.py"], ROOT),
         ("仿真域单测（Node）", ["node", "--test"] + node_tests, ROOT),
         ("坐标系实现自检",
-         ["bash", "-c",
+         [BASH, "-c",
           "g++ -std=c++17 -ITandemVec_FCS/include "
           "TandemVec_FCS/test_host/test_frame_conventions.cpp "
           "-o tmp/_frame_check.exe && tmp/_frame_check.exe"], ROOT),
@@ -118,7 +166,7 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
         # cwd 已经是 TandemVec_FCS，路径不能再带前缀（2026-11-07 首次跑慢档才发现）
         checks.append(
             ("三机型 SIL 跑批",
-             ["bash", "test_host/fw_sil/run_all_airframes.sh"],
+             [BASH, "test_host/fw_sil/run_all_airframes.sh"],
              ROOT / "TandemVec_FCS")
         )
     if include_host:
@@ -127,7 +175,7 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
         # （源码在 TandemVec_FCS/test_host/run_all.sh）。
         checks.append(
             ("完整宿主回归",
-             ["bash", "test_host/run_all.sh"],
+             [BASH, "test_host/run_all.sh"],
              ROOT / "TandemVec_FCS")
         )
     return checks
@@ -139,6 +187,16 @@ def main(argv: list[str]) -> int:
     quick = "--quick" in argv
     if quick and (include_sil or include_host):
         print("[FAIL] --quick 与 --include-sil / --include-host 互斥")
+        return 2
+
+    # ★ bash 解析自检（2026-12-05）：解析到 WSL 启动器时直接拒绝，不跑一个
+    #   注定失败或极慢的档。此前 `--include-sil` 静默落到 WSL，同一份三机型
+    #   跑批在 WSL 里 14 分钟没编完一半（9P 跨文件系统 IO + 自动更新抢 CPU），
+    #   而原生 Git Bash + MinGW 是分钟级。脚本依赖 pwd -W 与 subst，WSL 两者都没有。
+    if os.name == "nt" and is_wsl_bash(BASH):
+        print("[FAIL] 未找到 Git Bash：解析到的 bash 是 WSL 启动器（WindowsApps）")
+        print("       SIL 与宿主回归脚本依赖 pwd -W 与 subst，WSL 下不可用。")
+        print(r"       装 Git for Windows，或把 C:\Program Files\Git\bin 放到 PATH 前面。")
         return 2
 
     # quick 是默认行为；只有显式慢档开关才跑完整回归
@@ -158,7 +216,7 @@ def main(argv: list[str]) -> int:
     for name, cmd, cwd in checks:
         t0 = time.time()
         proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+                              encoding="utf-8", errors="replace", env=RUN_ENV)
         dt = time.time() - t0
         ok = proc.returncode == 0
         tail = ""
