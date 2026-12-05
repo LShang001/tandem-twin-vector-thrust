@@ -106,3 +106,4 @@ TandemVec_FCS/GCS/build/
 
 # HIL plant DLL：二进制，用 tools/hil/build_plant_dll.py 重编
 tools/hil/plant_dll.dll
+tools/hil/*.exe
