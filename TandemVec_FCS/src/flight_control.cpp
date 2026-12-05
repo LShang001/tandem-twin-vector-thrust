@@ -33,6 +33,7 @@
  *          test_host/fw_sil/（真实源码 SIL 定高/阶跃）
  */
 #include "flight_control.h"
+#include "ArmGatePlan.h"     // 解锁门判据：地面检查 / 空中放行
 #include "ins_altitude_reference.h"
 #include "math_utils.h"
 #include "navigation_task.h"
@@ -232,16 +233,17 @@ void process_control_inputs(ControlInputs_t &inputs)
   // 失控保护(failsafe_in_flight)绕过解锁通道阈值判定，避免断链时 1500中值导致的空中锁定
   inputs.is_unlocked = failsafe_in_flight || (isLinkUp && (unlockMedian.filter(static_cast<float>(raw_rc_values[4])) > 1500.0f));
 
-  // 首次解锁门：EKF 未初始化/静止速度未收敛/倾斜 sigma 过大时拒绝解锁。
-  // 只在“地面已锁定 -> 请求解锁”沿生效；已解锁后不强制上锁，避免空中误锁。
-  // ★ 2026-12-03：此门此前包在 #ifndef FW_SIL_REAL_NAV 里，导致定义该宏的 6 个
-  //   SIL 脚本编出的固件**没有这道门**、另 5 个入口编出的有——同一个固件两种行为。
-  //   FW_SIL_REAL_NAV 是 real-nav 的注入钩子，不该顺带旁路安全检查。
-  //   现在所有构建一致有门；不走真实导航的 SIL 入口用 sil_flight_state.h 的
-  //   declareFlightReady() 构造前置条件，走真实导航的路径由 EKF 收敛自然放行。
-  //   实机构建从未定义该宏，本改动对实飞零影响。
-  static bool s_has_armed_once = false;
-  if (!g_is_unlocked && inputs.is_unlocked && !s_has_armed_once)
+  // 解锁门（★ 2026-12-05 改为地面/空中分开处理，判据收在 ArmGatePlan.h）：
+  //   地面：每次「锁定→解锁」都检查 EKF 收敛与导航就绪；
+  //   空中：一律放行，保证空中误上锁后能立刻解锁恢复控制。
+  //
+  //   为什么不能统一检查：g_ekf_converged 的判据含 speed < 0.5 m/s
+  //   （见 navigation_task.cpp updateEkfConvergence），飞行中恒为 false。
+  //   若空中也检查，误 disarm 之后就再也解不开，等于空中永久上锁坠落。
+  //   原实现用「同一上电周期只查一次」规避这点，代价是落地后重新解锁也不查。
+  if (bfs::arming::armGateRequiresNavReady(
+          g_is_unlocked, inputs.is_unlocked, estimated_height,
+          static_cast<float>(INS_GNSS_Packet.velocity_down)))
   {
     // ★ 2026-11-05 用户要求：**去掉加速度（静止速度）与倾角 σ 限制**。
     //   原设计四项：EKF 收敛 / 系统初始化 / 静止速度 <1 m/s / 倾角 σ <5°。
@@ -253,10 +255,6 @@ void process_control_inputs(ControlInputs_t &inputs)
     {
       inputs.is_unlocked = false;
     }
-  }
-  if (inputs.is_unlocked)
-  {
-    s_has_armed_once = true;
   }
 
   // 通道 6 (Ignition): 点火开关

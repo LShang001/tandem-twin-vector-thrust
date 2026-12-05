@@ -275,6 +275,7 @@ run_one "$NROOT/test_host/test_flight_control_axis.cpp"  fca ""
 # CRSF 断链通道合成（FailsafeLinkLossPlan.h，纯平台无关——在空中判据三维网格
 # 穷举/通道合成不变量/旧判据差异点；固件 linkDownCallback 与本测试共用同一份实现）：
 run_one "$NROOT/test_host/test_failsafe_plan.cpp"       fsplan ""
+run_one "$NROOT/test_host/test_arm_gate.cpp"           armgate ""
 
 # ELRS 飞行模式回传文本（ElrsFlightModeText.h，纯平台无关——未解锁/实际模式/降级标记
 # 穷举 + 13 字符显示上限 + 缓冲边界；固件 sendElrsFlightModeData 与本测试共用同一份实现）：
