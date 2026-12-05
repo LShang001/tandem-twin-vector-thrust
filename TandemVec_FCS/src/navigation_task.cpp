@@ -2086,7 +2086,34 @@ void handleNavigationSystem()
   gnss_status.tow_mismatch_count = ubx.tow_mismatch_count();
 
   bfs::UbxEpoch gnss_epoch;
-  const bool has_gnss_epoch = ubx.PopEpoch(&gnss_epoch);
+  bool has_gnss_epoch = false;
+  if (g_hil_mode && g_hil_gnss.valid)
+  {
+    // HIL：用注入历元替代 UBX 队列。只换数据来源，
+    // 下游的质量门限/降级融合/锚点重置仍是同一份代码。
+    gnss_epoch = bfs::UbxEpoch{};
+    gnss_epoch.lat_rad = g_hil_gnss.lat_rad;
+    gnss_epoch.lon_rad = g_hil_gnss.lon_rad;
+    gnss_epoch.lat_deg = g_hil_gnss.lat_rad * 57.29577951308232;
+    gnss_epoch.lon_deg = g_hil_gnss.lon_rad * 57.29577951308232;
+    gnss_epoch.alt_wgs84_m = g_hil_gnss.alt_wgs84_m;
+    gnss_epoch.alt_msl_m = g_hil_gnss.alt_wgs84_m;
+    gnss_epoch.north_vel_mps = g_hil_gnss.vn;
+    gnss_epoch.east_vel_mps = g_hil_gnss.ve;
+    gnss_epoch.down_vel_mps = g_hil_gnss.vd;
+    gnss_epoch.horz_acc_m = g_hil_gnss.horz_acc_m;
+    gnss_epoch.vert_acc_m = g_hil_gnss.vert_acc_m;
+    gnss_epoch.spd_acc_mps = g_hil_gnss.spd_acc_mps;
+    gnss_epoch.fix = g_hil_gnss.fix;
+    gnss_epoch.num_sv = g_hil_gnss.num_sv;
+    gnss_epoch.receive_time_us = micros();
+    gnss_epoch.eoe_tow_ms = gnss_epoch.pvt_tow_ms;  // 无 EOE，置等值避免 tow_mismatch
+    has_gnss_epoch = true;
+  }
+  else
+  {
+    has_gnss_epoch = ubx.PopEpoch(&gnss_epoch);
+  }
 #ifdef FW_SIL_REAL_NAV
   g_sil_nav_debug_gnss_epoch = has_gnss_epoch;
 #endif

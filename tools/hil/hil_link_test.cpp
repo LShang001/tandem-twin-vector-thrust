@@ -125,6 +125,49 @@ int main()
     CHECK(rs.imu.valid, "帧头前有垃圾字节时能重同步");
   }
 
+  printf("\n== poll：GNSS 帧 ==\n");
+  {
+    uint8_t gnbody[hil_link::kUpGnssLen + 2];
+    gnbody[0] = hil_link::kTypeUpGnss;
+    gnbody[1] = hil_link::kUpGnssLen;
+    const double lat = 0.5, lon = 1.9;
+    const float alt = 100.0f;
+    const float vel[3] = {1.0f, 2.0f, -3.0f};
+    const float acc3[3] = {5.0f, 6.0f, 7.0f};
+    memcpy(&gnbody[2 + hil_link::kGnssOffLat], &lat, 8);
+    memcpy(&gnbody[2 + hil_link::kGnssOffLon], &lon, 8);
+    memcpy(&gnbody[2 + hil_link::kGnssOffAlt], &alt, 4);
+    memcpy(&gnbody[2 + hil_link::kGnssOffVel], vel, 12);
+    memcpy(&gnbody[2 + hil_link::kGnssOffAcc], acc3, 12);
+    gnbody[2 + hil_link::kGnssOffFix] = 3;
+    gnbody[2 + hil_link::kGnssOffSv] = 14;
+    const uint16_t gc = hil_link::crc16(gnbody, hil_link::kUpGnssLen + 2);
+    uint8_t gnframe[64];
+    gnframe[0] = hil_link::kHead0;
+    gnframe[1] = hil_link::kHead1;
+    memcpy(&gnframe[2], gnbody, hil_link::kUpGnssLen + 2);
+    gnframe[4 + hil_link::kUpGnssLen] = static_cast<uint8_t>(gc >> 8);
+    gnframe[5 + hil_link::kUpGnssLen] = static_cast<uint8_t>(gc & 0xFF);
+    const int gnLen = 6 + hil_link::kUpGnssLen;
+
+    Uart gu;
+    gu.data = gnframe; gu.len = gnLen; gu.pos = 0;
+    const hil_link::UpFrame g = hil_link::poll(gu);
+    CHECK(g.gnss.valid, "GNSS 帧解析成功");
+    CHECK(g.gnss.lat_rad > 0.499999 && g.gnss.lat_rad < 0.500001, "纬度 double 精度保持");
+    CHECK(g.gnss.lon_rad > 1.899999 && g.gnss.lon_rad < 1.900001, "经度 double 精度保持");
+    CHECK(g.gnss.fix == 3 && g.gnss.num_sv == 14, "fix/num_sv 回读正确");
+    CHECK(g.gnss.vd < -2.9f && g.gnss.vd > -3.1f, "NED 地向速度回读正确");
+
+    // CRC 改坏应拒收
+    uint8_t gbad[64];
+    memcpy(gbad, gnframe, gnLen);
+    gbad[gnLen - 1] ^= 0xFF;
+    Uart gu2;
+    gu2.data = gbad; gu2.len = gnLen; gu2.pos = 0;
+    CHECK(!hil_link::poll(gu2).gnss.valid, "GNSS CRC 错帧被拒收");
+  }
+
   printf("\n");
   if (g_fail == 0)
   {

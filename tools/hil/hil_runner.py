@@ -35,6 +35,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import hil_proto  # noqa: E402
 
+# ------------------------------------------------------------------ GNSS 换算
+# 地球半径（球近似）。HIL 只在几十米量级内用，球近似误差可忽略；
+# 跨公里级或长时程要换成 WGS84 正解，别拿这个当导航精度基准。
+R_EARTH_M = 6371000.0
+
+
+def ned_to_lla(pos_n: float, pos_e: float, pos_d: float,
+               origin_deg: tuple[float, float, float]) -> tuple[float, float, float]:
+    """相对起飞点的 NED 位移 -> (lat_rad, lon_rad, alt_wgs84_m)。
+
+    @param pos_n/pos_e/pos_d  相对原点的 NED 位移（D 向下为正）
+    @param origin_deg         (纬度°, 经度°, 高度 m)
+    """
+    lat0_deg, lon0_deg, alt0_m = origin_deg
+    lat0 = math.radians(lat0_deg)
+    lat = lat0 + pos_n / R_EARTH_M
+    # 经度按当前纬度缩放；极区附近 cos 趋零，本台架不适用
+    lon = math.radians(lon0_deg) + pos_e / (R_EARTH_M * math.cos(lat0))
+    alt = alt0_m - pos_d
+    return lat, lon, alt
+
+
 # ------------------------------------------------------------------ 遥控通道
 # 通道索引语义见 TandemVec_FCS/include/FailsafeLinkLossPlan.h：
 #   kChThrottle=2（CH3 油门）、kChArm=4（CH5 解锁，>1500）、kChMode=6（CH7 模式）
@@ -278,6 +300,11 @@ def main(argv):
     ap.add_argument("--rc-hz", type=float, default=50.0, help="遥控注入频率 Hz（默认 50）")
     ap.add_argument("--plant", choices=["dll", "simple"], default="dll",
                     help="闭环 plant：dll=固件 SIL 同款（默认），simple=内置简化模型")
+    ap.add_argument("--gnss", action="store_true",
+                    help="注入 GNSS（从 plant 位置反算）。不注入则 EKF 只能靠无 GNSS 退化路径")
+    ap.add_argument("--gnss-hz", type=float, default=10.0, help="GNSS 注入频率 Hz")
+    ap.add_argument("--origin", type=str, default="28.2,112.9,50",
+                    help="起飞点纬度°,经度°,高度m（默认长沙附近）")
     args = ap.parse_args(argv)
 
     port = args.port
@@ -301,6 +328,16 @@ def main(argv):
         print(f"  遥控注入：CH5={channels[4]}（解锁） CH3={channels[2]} CH7={channels[6]}，{args.rc_hz}Hz")
     else:
         print("  未加 --arm：飞控不会解锁，摆角/电机不会有控制响应")
+    try:
+        olat, olon, oalt = [float(x) for x in args.origin.split(",")]
+    except ValueError:
+        print(f"--origin 格式应为 纬度,经度,高度，收到 {args.origin!r}")
+        return 2
+    origin = (olat, olon, oalt)
+    gnss_sent = 0
+    last_gnss = 0.0
+    prev_pos = [None, None, None]
+
     plant = None
     if args.mode == "closedloop":
         if args.plant == "dll":
@@ -339,6 +376,20 @@ def main(argv):
                     # plant 积分用固定步长：真实时间差会受调度抖动影响，
                     # 拿抖动 dt 积分等于给 plant 引入随机扰动。
                     gyro, accel = plant.step(st, dt)
+                    # GNSS 注入：从 plant 真值反算 LLA 与 NED 速度
+                    if args.gnss and (now - last_gnss) >= 1.0 / args.gnss_hz:
+                        last_gnss = now
+                        o = plant.out
+                        lat, lon, alt = ned_to_lla(o[9], o[10], o[11], origin)
+                        # 速度用位置差分；精度给合理值让质量门限通过
+                        vn = (o[9] - prev_pos[0]) / dt if prev_pos[0] is not None else 0.0
+                        ve = (o[10] - prev_pos[1]) / dt if prev_pos[1] is not None else 0.0
+                        vd = (o[11] - prev_pos[2]) / dt if prev_pos[2] is not None else 0.0
+                        prev_pos = [o[9], o[10], o[11]]
+                        r.ser.write(hil_proto.build_up_gnss(
+                            lat, lon, alt, (vn, ve, vd),
+                            acc=(0.5, 1.0, 0.1), fix=3, num_sv=16))
+                        gnss_sent += 1
                 if frames % int(args.rate) == 0:
                     print(
                         f"  t={now - t0:5.1f}s  vaneF={st.tvc_front_deg:+6.2f} "
@@ -352,7 +403,8 @@ def main(argv):
         r.close()
 
     print(f"\n统计: IMU {s['sent']} 帧、遥控 {s['rc_sent']} 帧、"
-          f"收到状态 {s['recv']} 帧、CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
+          f"GNSS {gnss_sent} 帧、收到状态 {s['recv']} 帧、"
+          f"CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
     if last_status is None:
         print("未收到任何状态帧——检查接线/波特率/是否真进了 HIL 模式")
         return 1

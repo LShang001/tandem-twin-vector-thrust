@@ -34,9 +34,11 @@ constexpr uint8_t kHead0 = 0xAA;
 constexpr uint8_t kHead1 = 0x55;
 constexpr uint8_t kTypeUpImu = 0x01;
 constexpr uint8_t kTypeUpRc = 0x02;
+constexpr uint8_t kTypeUpGnss = 0x03;
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kUpImuLen = 24;    // 6 x float32
 constexpr uint8_t kUpRcLen = 32;     // 16 x uint16（PWM 微秒）
+constexpr uint8_t kUpGnssLen = 46;   // 见 buildGnss 的字段表
 constexpr uint8_t kDownLen = 40;     // 10 x float32
 constexpr uint8_t kMaxPayload = 64;
 
@@ -95,12 +97,50 @@ struct RcFrame
   bool valid;
 };
 
-/// 一次 poll 的汇总：两条上行可能在同一批字节里先后到达
+/// 上行 GNSS 解析结果：字段与 bfs::UbxEpoch 的消费面一一对应。
+/// 只带导航实际用到的部分（经纬高/速度/精度/fix），不复制 UBX 全部诊断字段。
+struct GnssFrame
+{
+  double lat_rad = 0.0;
+  double lon_rad = 0.0;
+  float alt_wgs84_m = 0.0f;
+  float vn = 0.0f, ve = 0.0f, vd = 0.0f;
+  float horz_acc_m = 0.0f, vert_acc_m = 0.0f, spd_acc_mps = 0.0f;
+  int8_t fix = 3;      // 3 = 3D fix
+  int8_t num_sv = 12;
+  bool valid = false;
+};
+
+/// 一次 poll 的汇总：三条上行可能在同一批字节里先后到达
 struct UpFrame
 {
   ImuFrame imu;
   RcFrame rc;
+  GnssFrame gnss;
 };
+
+/// 上行 GNSS 载荷布局（小端）：
+///   [0..7]   lat_rad   double
+///   [8..15]  lon_rad   double
+///   [16..19] alt_wgs84_m float
+///   [20..31] vn/ve/vd  float×3
+///   [32..43] horz/vert/spd_acc float×3
+///   [44]     fix   int8
+///   [45]     num_sv int8
+constexpr uint8_t kGnssOffLat = 0;
+constexpr uint8_t kGnssOffLon = 8;
+constexpr uint8_t kGnssOffAlt = 16;
+constexpr uint8_t kGnssOffVel = 20;
+constexpr uint8_t kGnssOffAcc = 32;
+constexpr uint8_t kGnssOffFix = 44;
+constexpr uint8_t kGnssOffSv = 45;
+
+inline double readF64(const uint8_t *p)
+{
+  double v;
+  memcpy(&v, p, 8);
+  return v;
+}
 
 // 解析状态机（static：单实例，只被 HIL 轮询调用）
 enum ParseState : uint8_t
@@ -127,6 +167,7 @@ inline UpFrame poll(class Uart &serial)
   UpFrame out{};
   out.imu.valid = false;
   out.rc.valid = false;
+  out.gnss.valid = false;
 
   while (serial.available() > 0)
   {
@@ -190,6 +231,21 @@ inline UpFrame poll(class Uart &serial)
           out.rc.ch[i] = static_cast<uint16_t>(buf[i * 2] | (buf[i * 2 + 1] << 8));
         }
         out.rc.valid = true;
+      }
+      else if (calc == recv && type == kTypeUpGnss && need == kUpGnssLen)
+      {
+        out.gnss.lat_rad = readF64(&buf[kGnssOffLat]);
+        out.gnss.lon_rad = readF64(&buf[kGnssOffLon]);
+        out.gnss.alt_wgs84_m = readF32(&buf[kGnssOffAlt]);
+        out.gnss.vn = readF32(&buf[kGnssOffVel]);
+        out.gnss.ve = readF32(&buf[kGnssOffVel + 4]);
+        out.gnss.vd = readF32(&buf[kGnssOffVel + 8]);
+        out.gnss.horz_acc_m = readF32(&buf[kGnssOffAcc]);
+        out.gnss.vert_acc_m = readF32(&buf[kGnssOffAcc + 4]);
+        out.gnss.spd_acc_mps = readF32(&buf[kGnssOffAcc + 8]);
+        out.gnss.fix = static_cast<int8_t>(buf[kGnssOffFix]);
+        out.gnss.num_sv = static_cast<int8_t>(buf[kGnssOffSv]);
+        out.gnss.valid = true;
       }
       else
       {

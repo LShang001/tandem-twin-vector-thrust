@@ -81,6 +81,7 @@ def python_values() -> dict[str, str]:
         "down_hex": down.hex().upper(),
         "up_hex": P.build_up_imu(up_vals[:3], up_vals[3:]).hex().upper(),
         "rc_hex": P.build_up_rc([1500] * 4 + [1800] + [1500] * 11).hex().upper(),
+        "gnss_hex": P.build_up_gnss(0.5, 1.9, 100.0, (0.0, 0.0, 0.0)).hex().upper(),
     }
 
 
@@ -101,10 +102,10 @@ def main() -> int:
     py = python_values()
 
     keys = ["crc16_empty", "crc16_one", "crc16_ccitt", "crc16_up_prefix",
-            "down_len", "down_hex", "up_hex", "rc_hex"]
+            "down_len", "down_hex", "up_hex", "rc_hex", "gnss_hex"]
     bad = []
     # ★ 帧长度断言：防「两边输出都被截断后恰好相等」的假绿
-    for k, want in (("up_hex", 60), ("down_hex", 92), ("rc_hex", 76)):
+    for k, want in (("up_hex", 60), ("down_hex", 92), ("rc_hex", 76), ("gnss_hex", 104)):
         for side, val in (("固件", cpp.get(k, "")), ("python", py.get(k, ""))):
             if len(val) != want:
                 bad.append(f"{k}: {side} 长度 {len(val)} != {want}（输出被截断？）")

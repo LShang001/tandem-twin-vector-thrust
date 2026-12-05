@@ -812,6 +812,21 @@ extern bool g_hil_mode;
 // HIL 遥控注入的最后一次收帧时刻（millis）。0 = 还没收到过。
 // 用途：上位机崩溃/拔线时让 isLinkUp 自动转 false，避免飞控保持解锁。
 extern uint32_t g_hil_last_rc_ms;
+
+// HIL GNSS 注入。字段刻意与导航实际消费面对齐，不复制 UBX 全部诊断字段。
+// 单独定义而不是复用 hil_link::GnssFrame，是因为 state_data.h 被 hil_link.h 依赖，
+// 反向 include 会成环。
+struct HilGnssInjection
+{
+  bool valid;
+  double lat_rad;
+  double lon_rad;
+  float alt_wgs84_m;
+  float vn, ve, vd;
+  float horz_acc_m, vert_acc_m, spd_acc_mps;
+  int8_t fix, num_sv;
+};
+extern HilGnssInjection g_hil_gnss;
 extern float fused_north_pos, fused_north_vel;
 extern float fused_east_pos, fused_east_vel;
 

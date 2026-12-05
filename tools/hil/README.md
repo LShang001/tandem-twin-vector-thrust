@@ -57,9 +57,14 @@ CRC16 覆盖「类型 + 长度 + 载荷」，不含两个帧头字节。
 |---|---|---|---|
 | 上行（电脑→飞控） | `0x01` | 24 | gyro_x,y,z(rad/s) + accel_x,y,z(m/s²)，6×float32 LE |
 | 上行（电脑→飞控） | `0x02` | 32 | 16 通道 PWM 微秒，16×uint16 LE |
+| 上行（电脑→飞控） | `0x03` | 46 | GNSS：lat/lon(double) + alt + NED 速度×3 + 精度×3 + fix + 卫星数 |
 | 下行（飞控→电脑） | `0x81` | 40 | 上摆角/下摆角/前电机%/尾电机%/差速/roll/pitch/yaw/高度/差速原始，10×float32 LE |
 
 **遥控帧为什么必需**：解锁判据是 `raw_rc_values[4]`（CH5）> 1500，不注入遥控飞控不会解锁，摆角与电机不会有控制响应，闭环形同虚设。通道索引语义见 `FailsafeLinkLossPlan.h`：`kChThrottle=2`、`kChArm=4`、`kChMode=6`。
+
+**GNSS 为什么必需**：飞控的 EKF 靠 GNSS 观测收敛（`nav_ekf.MeasurementUpdateDetailed`）。不注入 GNSS 时只能走无 GNSS 退化路径（ZUPT + 重力 + 气压），位置估计精度与实飞差距大。注入方式是在导航任务里替换 `ubx.PopEpoch` 这一处取数点，下游的质量门限、降级融合、锚点重置全部原样保留——换的是数据来源，不是旁路判据。
+
+经纬用 double 不用 float：`UbxEpoch` 里明确写了「降成 float32 会让 113° 附近经度约 0.75 m 一跳」。
 
 **超时兜底（安全）**：HIL 注入会直接置 `isLinkUp = true`，但上位机崩溃/拔线/进程被杀时不会再有 RC 帧。固件因此加了 500 ms 超时（`hil_link::kRcTimeoutMs`）：超过就自动把 `isLinkUp` 拉回 `false`，后续由 `flight_control` 的既有 `isLinkUp` 门控走安全分支。没有这一条，台架上会出现「人走了、飞机还停在解锁状态」。
 
@@ -136,12 +141,14 @@ py -3.12 tools/hil/hil_runner.py --port COM10 --mode openloop --seconds 10
 
 # 3. 闭环：接 fw_sil 同款 plant（需先编译 DLL）
 py -3.12 tools/hil/build_plant_dll.py
-py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20 --arm
+py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20 --arm --gnss
 ```
 
 **`--arm` 很重要**：不加则 CH5 保持上锁，飞控不会进控制分支。加上后注入 CH5=1800，飞控按真实解锁判据走。
 
-其它参数：`--throttle`（CH3 油门）、`--mode-ch`（CH7 模式）、`--rc-hz`（遥控注入频率，默认 50）、`--plant dll|simple`（默认 dll）。
+其它参数：`--throttle`（CH3 油门）、`--mode-ch`（CH7 模式）、`--rc-hz`（遥控注入频率，默认 50）、`--plant dll|simple`（默认 dll）、`--gnss`（注入 GNSS）、`--gnss-hz`（默认 10）、`--origin 纬度,经度,高度`（起飞点，默认长沙附近）。
+
+**`--gnss` 从 plant 真值反算 LLA**：把 NED 位移按球近似换成经纬高（`R=6371 km`）。只在几十米量级内可信，跨公里或长时程要换 WGS84 正解——别拿球近似当导航精度基准。
 
 **判据**：
 

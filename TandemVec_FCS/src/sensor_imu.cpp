@@ -1152,7 +1152,24 @@ void handleImuTask()
       isLinkUp = true;
       g_hil_last_rc_ms = millis();
     }
-    else if (hil_link::rcTimedOut(millis(), g_hil_last_rc_ms))
+    if (f.gnss.valid)
+    {
+      // GNSS 注入：只做数据搬运，质量门限、降级融合、锚点重置全部走
+      // navigation_task 的原逻辑，不因为来源是 HIL 而放宽任何判据。
+      g_hil_gnss.valid = true;
+      g_hil_gnss.lat_rad = f.gnss.lat_rad;
+      g_hil_gnss.lon_rad = f.gnss.lon_rad;
+      g_hil_gnss.alt_wgs84_m = f.gnss.alt_wgs84_m;
+      g_hil_gnss.vn = f.gnss.vn;
+      g_hil_gnss.ve = f.gnss.ve;
+      g_hil_gnss.vd = f.gnss.vd;
+      g_hil_gnss.horz_acc_m = f.gnss.horz_acc_m;
+      g_hil_gnss.vert_acc_m = f.gnss.vert_acc_m;
+      g_hil_gnss.spd_acc_mps = f.gnss.spd_acc_mps;
+      g_hil_gnss.fix = f.gnss.fix;
+      g_hil_gnss.num_sv = f.gnss.num_sv;
+    }
+    if (hil_link::rcTimedOut(millis(), g_hil_last_rc_ms))
     {
       // ★ 安全兜底：上位机崩溃/拔线/进程被杀时不会再有 RC 帧进来。
       //   没有这一条，isLinkUp 会永远停在 true，飞控保持解锁——

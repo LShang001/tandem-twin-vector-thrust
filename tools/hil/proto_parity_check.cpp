@@ -97,5 +97,34 @@ int main()
     printf("%02X", rcframe[i]);
   }
   printf("\n");
+
+  // GNSS 帧取样：经纬用 double，与 Python 的 <dd7fbb 对拍
+  uint8_t gnbody[hil_link::kUpGnssLen + 2];
+  gnbody[0] = hil_link::kTypeUpGnss;
+  gnbody[1] = hil_link::kUpGnssLen;
+  const double lat = 0.5, lon = 1.9;
+  const float alt = 100.0f;
+  const float vel[3] = {0.0f, 0.0f, 0.0f};
+  const float acc3[3] = {5.0f, 5.0f, 5.0f};
+  memcpy(&gnbody[2 + hil_link::kGnssOffLat], &lat, 8);
+  memcpy(&gnbody[2 + hil_link::kGnssOffLon], &lon, 8);
+  memcpy(&gnbody[2 + hil_link::kGnssOffAlt], &alt, 4);
+  memcpy(&gnbody[2 + hil_link::kGnssOffVel], vel, 12);
+  memcpy(&gnbody[2 + hil_link::kGnssOffAcc], acc3, 12);
+  gnbody[2 + hil_link::kGnssOffFix] = 3;
+  gnbody[2 + hil_link::kGnssOffSv] = 12;
+  const uint16_t gc = hil_link::crc16(gnbody, hil_link::kUpGnssLen + 2);
+  uint8_t gnframe[64];
+  gnframe[0] = hil_link::kHead0;
+  gnframe[1] = hil_link::kHead1;
+  memcpy(&gnframe[2], gnbody, hil_link::kUpGnssLen + 2);
+  gnframe[4 + hil_link::kUpGnssLen] = static_cast<uint8_t>(gc >> 8);
+  gnframe[5 + hil_link::kUpGnssLen] = static_cast<uint8_t>(gc & 0xFF);
+  printf("gnss_hex=");
+  for (uint16_t i = 0; i < 6 + hil_link::kUpGnssLen; ++i)
+  {
+    printf("%02X", gnframe[i]);
+  }
+  printf("\n");
   return 0;
 }

@@ -24,9 +24,11 @@ HEAD0 = 0xAA
 HEAD1 = 0x55
 TYPE_UP_IMU = 0x01
 TYPE_UP_RC = 0x02
+TYPE_UP_GNSS = 0x03
 TYPE_DOWN_STATUS = 0x81
 UP_IMU_LEN = 24    # 6 x float32
 UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
+UP_GNSS_LEN = 46   # 见 build_up_gnss 字段表
 DOWN_LEN = 40      # 10 x float32
 
 # 与固件 hil_link.h 的 kDownLen 字段顺序严格一致
@@ -68,6 +70,32 @@ def build_up_rc(ch: list[int]) -> bytes:
         raise ValueError(f"需要 16 通道，给了 {len(ch)}")
     payload = struct.pack("<16H", *[max(0, min(65535, int(v))) for v in ch])
     body = bytes([TYPE_UP_RC, UP_RC_LEN]) + payload
+    c = crc16(body)
+    return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
+
+
+def build_up_gnss(lat_rad: float, lon_rad: float, alt_wgs84_m: float,
+                  vel_ned: tuple[float, float, float],
+                  acc=(5.0, 5.0, 5.0), fix: int = 3, num_sv: int = 12) -> bytes:
+    """上行 GNSS 帧：让固件 EKF 走真实的 GNSS 观测路径。
+
+    字段与固件 bfs::UbxEpoch 的消费面对齐：经纬（double，不能降精度）、
+    WGS84 椭球高、NED 速度、三项精度、fix 类型、卫星数。
+    固件侧只替换 ubx.PopEpoch 这一处取数点，质量门限与降级融合不动。
+
+    @param lat_rad      纬度（弧度）
+    @param lon_rad      经度（弧度）
+    @param alt_wgs84_m  WGS84 椭球高（米）
+    @param vel_ned      (北, 东, 地) 速度，地向下为正
+    @param acc          (水平, 垂直, 速度) 精度，米/[m/s]
+    @param fix          UBX fix 类型，3 = 3D
+    @param num_sv       参与解算卫星数
+    """
+    payload = struct.pack("<dd7fbb", lat_rad, lon_rad, alt_wgs84_m,
+                          vel_ned[0], vel_ned[1], vel_ned[2],
+                          acc[0], acc[1], acc[2], fix, num_sv)
+    assert len(payload) == UP_GNSS_LEN, f"载荷 {len(payload)} != {UP_GNSS_LEN}"
+    body = bytes([TYPE_UP_GNSS, UP_GNSS_LEN]) + payload
     c = crc16(body)
     return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
 
@@ -156,6 +184,14 @@ if __name__ == "__main__":
     rb = rc[2:4 + UP_RC_LEN]
     assert crc16(rb) == (rc[-2] << 8 | rc[-1]), "遥控帧 CRC 自洽失败"
     assert struct.unpack("<16H", rc[4:4 + UP_RC_LEN])[4] == 1800, "解锁通道回读不符"
+
+    # GNSS 帧：46 字节载荷，经纬为 double
+    gn = build_up_gnss(0.5, 1.9, 100.0, (0.0, 0.0, 0.0))
+    assert len(gn) == 2 + 2 + UP_GNSS_LEN + 2, f"GNSS 帧长 {len(gn)} 不符"
+    gb = gn[2:4 + UP_GNSS_LEN]
+    assert crc16(gb) == (gn[-2] << 8 | gn[-1]), "GNSS 帧 CRC 自洽失败"
+    lat, lon = struct.unpack("<dd", gn[4:20])
+    assert abs(lat - 0.5) < 1e-12 and abs(lon - 1.9) < 1e-12, "经纬回读不符"
 
     p = DownParser()
     got = p.feed(b"noise" + frame + b"more")
