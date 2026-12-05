@@ -268,8 +268,10 @@ class HilRunner:
         if boot:
             print(f"  启动日志 {len(boot)} B，末尾: {boot[-90:]!r}")
         # ★ 固件必须先收到 DBG\n 才进控制台；直接发 hil 没人接。
+        # ★ 必须发裸 DBG\n，不能带 \r：固件判定是 dbg_line_len == 3，
+        #   \r 会被计入长度变成 4，永远匹配不上（实测发 DBG\r\n 完全无响应）。
         self.ser.reset_input_buffer()
-        self.ser.write(b"DBG\r\n")
+        self.ser.write(b"DBG\n")
         time.sleep(0.5)
         dbg_ack = self.ser.read(4096)
         self.ser.write(b"hil on\r\n")
