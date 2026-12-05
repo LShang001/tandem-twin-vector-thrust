@@ -3767,15 +3767,12 @@ void handleNavigationSystem()
   // ====================================================================
   // 气压高度标量量测更新 (对标 GNSS 位置 D 分量观测)
   // ====================================================================
-  // 对标 GNSS MeasurementUpdateDetailed 中位置部分:
-  //   创新项 = lla2ned(baro_lla, pred_lla).z()  (NED-D 方向)
-  //   H = [0,0,1,0,...] (仅观测位置误差状态 D 分量)
-  // 其余状态 (速度/姿态/零偏) 通过 P 矩阵耦合获得间接修正。
-  //
-  // DPS310 对外值是起飞点向上为正的相对高度。进入绝对 LLA EKF 前，
-  // 使用同一个 Home 高度恢复为绝对观测，确保与 GNSS 使用一致的 WGS84 基准。
-  //
-  // 降采样: 25Hz (每 8 帧一次), DPS310 输出约 71Hz, 避免过密更新。
+  // ★ HIL 模式下跳过：HIL 只模拟 IMU/GNSS，DPS310 是真实器件、静止在桌面上，
+  //   高度恒 0。而气压 R=0.1225 对 GNSS 高度（R≥9）是 73:1 的权重（见
+  //   platformio.ini 的 BFS_BARO_HEALTH_GATE 注释），会把 EKF 高度死死压在 0，
+  //   表现就是 plant 已下落 20 m、飞控 estimated_height 还在 ±2 m 摆动。
+  //   真实飞行时气压是有效观测，这条门只对 HIL 生效，不影响实飞。
+  if (!g_hil_mode)
   {
     static int baro_ekf_update_counter = 0;
     if (++baro_ekf_update_counter >= 8 &&
