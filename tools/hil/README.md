@@ -60,6 +60,16 @@ CRC16 覆盖「类型 + 长度 + 载荷」，不含两个帧头字节。
 | 上行（电脑→飞控） | `0x03` | 46 | GNSS：lat/lon(double) + alt + NED 速度×3 + 精度×3 + fix + 卫星数 |
 | 下行（飞控→电脑） | `0x81` | 40 | 上摆角/下摆角/前电机%/尾电机%/差速/roll/pitch/yaw/高度/差速原始，10×float32 LE |
 
+**同一串口上还转发两种官方帧**（HIL 模式，首字节可区分）：
+
+| 首字节 | 帧 | 说明 |
+|---|---|---|
+| `0xAA 0x55` | HIL 自定义下行 | 上表 0x81 |
+| `0xAA` 其他 | **Serial5 下行 74B** | `0xAA \| 18×float32 \| 0x55`，与真实 Serial5 完全同格式 |
+| `0xAB` | **AnoCom 帧（0xF1）** | 官方帧格式，0xF1 载荷 12B = 摆角/电机/差速/饱和 |
+
+这样「读 0xF1 执行器帧」和「读 Serial5 下行」不需要第二条 USB 转串口——固件把两份原始帧转发到 Serial8，上位机按各自格式解析。带宽算过：IMU 6 + 遥控 1.9 + GNSS 0.5 + 0xF1 1 + Serial5 7.4 ≈ 16.8 KB/s，占 4M 的 4%。
+
 **遥控帧为什么必需**：解锁判据是 `raw_rc_values[4]`（CH5）> 1500，不注入遥控飞控不会解锁，摆角与电机不会有控制响应，闭环形同虚设。通道索引语义见 `FailsafeLinkLossPlan.h`：`kChThrottle=2`、`kChArm=4`、`kChMode=6`。
 
 **GNSS 为什么必需**：飞控的 EKF 靠 GNSS 观测收敛（`nav_ekf.MeasurementUpdateDetailed`）。不注入 GNSS 时只能走无 GNSS 退化路径（ZUPT + 重力 + 气压），位置估计精度与实飞差距大。注入方式是在导航任务里替换 `ubx.PopEpoch` 这一处取数点，下游的质量门限、降级融合、锚点重置全部原样保留——换的是数据来源，不是旁路判据。
@@ -154,6 +164,7 @@ py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20 --a
 
 - 开环：`HIL 模式: 已进入`，10 秒收到 ≥400 帧状态，CRC 错 0，姿态接近 0
 - 闭环（`--arm`）：摆角/电机对扰动有响应，高度随 plant 变化；不加 `--arm` 则摆角/电机恒为零
+- 统计里 `0xF1` 与 `Serial5` 帧数应分别约等于 50/s 与 100/s；为 0 说明固件没转发或没进 HIL 模式
 
 ## 手动控制台
 

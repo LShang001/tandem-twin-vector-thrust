@@ -1387,6 +1387,15 @@ void handleAnoCom()
       uint8_t hb[64];
       const uint16_t hlen = hil_link::buildStatus(hb, hv);
       Serial8.write(hb, hlen);
+
+      // 目标要求「读 0xF1 执行器帧」：把同一份 12B 载荷按 AnoCom 格式再发一份到
+      // Serial8，上位机按官方帧格式解析，不依赖自定义下行帧的字段重排。
+      {
+        uint8_t anoBuf[ANO_MAX_DATA_LEN + 8];
+        const uint16_t alen = AnoCom.buildFrame(
+            anoBuf, 0, ANO_GND_STATION_ADDR, ANO_FUNC_FLEX_DATA_START, act, 12);
+        Serial8.write(anoBuf, alen);
+      }
     }
         }
 
@@ -2682,6 +2691,13 @@ void sendPositionVelocityData()
     return;
   }
   ONBOARD_LINK_UART.write(serial5Buffer, kPosVelFrameLen);
+
+  // 目标要求「读 Serial5 下行」：HIL 模式下同一帧再发一份到 Serial8。
+  // 上位机按 0xAA | N×float32 | 0x55 解析，与真实 Serial5 完全同格式。
+  if (g_hil_mode)
+  {
+    Serial8.write(serial5Buffer, kPosVelFrameLen);
+  }
 }
 
 /**

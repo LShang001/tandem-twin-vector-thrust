@@ -236,6 +236,8 @@ class HilRunner:
         self.sent = 0
         self.recv = 0
         self.rc_sent = 0
+        self.f1_recv = 0
+        self.s5_recv = 0
 
     def open(self, timeout: float = 5.0):
         import serial
@@ -260,10 +262,15 @@ class HilRunner:
             self.ser.write(hil_proto.build_up_rc(rc))
             self.rc_sent += 1
         chunks = self.ser.read(max(1, self.ser.in_waiting))
-        frames = self.parser.feed(chunks) if chunks else []
-        if frames:
-            self.recv += len(frames)
-            return frames[-1]
+        if not chunks:
+            return None
+        parsed = self.parser.feed(chunks)
+        # 0xF1 与 Serial5 帧也计数，供统计判断固件是否真的在转发
+        self.f1_recv += len(parsed.f1)
+        self.s5_recv += len(parsed.s5)
+        if parsed.hil:
+            self.recv += len(parsed.hil)
+            return parsed.hil[-1]
         return None
 
     def close(self):
@@ -281,6 +288,8 @@ class HilRunner:
             "sent": self.sent,
             "recv": self.recv,
             "rc_sent": self.rc_sent,
+            "f1_recv": self.f1_recv,
+            "s5_recv": self.s5_recv,
             "crc_err": self.parser.crc_errors,
             "dropped": self.parser.dropped_bytes,
         }
@@ -404,6 +413,7 @@ def main(argv):
 
     print(f"\n统计: IMU {s['sent']} 帧、遥控 {s['rc_sent']} 帧、"
           f"GNSS {gnss_sent} 帧、收到状态 {s['recv']} 帧、"
+          f"0xF1 {s['f1_recv']} 帧、Serial5 {s['s5_recv']} 帧、"
           f"CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
     if last_status is None:
         print("未收到任何状态帧——检查接线/波特率/是否真进了 HIL 模式")

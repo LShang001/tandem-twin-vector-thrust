@@ -31,6 +31,12 @@ UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
 UP_GNSS_LEN = 46   # 见 build_up_gnss 字段表
 DOWN_LEN = 40      # 10 x float32
 
+# 转发到同一串口的另外两种帧
+ANO_FRAME_HEAD = 0xAB        # AnoCom 帧头
+ANO_FLEX_DATA_START = 0xF1   # 0xF1 执行器帧
+S5_FLOAT_COUNT = 18          # Serial5 下行 18 个 float
+S5_FRAME_LEN = 1 + S5_FLOAT_COUNT * 4 + 1   # 74
+
 # 与固件 hil_link.h 的 kDownLen 字段顺序严格一致
 DOWN_FIELDS = [
     "tvc_front_deg", "tvc_rear_deg", "mot_front_pct", "mot_rear_pct",
@@ -101,6 +107,72 @@ def build_up_gnss(lat_rad: float, lon_rad: float, alt_wgs84_m: float,
 
 
 @dataclass
+class F1Frame:
+    """0xF1 执行器帧载荷（12B，AnoCom 帧内）。
+
+    字段与固件 `uint8_t act[12]` 逐一对应：
+      前摆角 deg×100 int16｜下摆角 deg×100 int16｜
+      前电机 %×10 u16｜尾电机 %×10 u16｜差速 ×1000 int16｜饱和标记 u8｜预留 u8
+    """
+    tvc_front_deg: float = 0.0
+    tvc_rear_deg: float = 0.0
+    mot_front_pct: float = 0.0
+    mot_rear_pct: float = 0.0
+    dw: float = 0.0
+    sat: int = 0
+
+
+@dataclass
+class S5Frame:
+    """Serial5 下行（74B = 0xAA | 18×float32 LE | 0x55）。
+
+    字段顺序按 communication.cpp 的注释表，位置固定：
+      [0] auto_flag [1] fire_flag [2] fc_time
+      [3..5] p_n/p_e/p_u（U 向上）
+      [6..8] v_n/v_e/v_u
+      [9..11] roll/pitch/yaw
+      [12..14] wx/wy/wz
+      [15..17] acc_u/acc_e/acc_n
+    """
+    auto_flag: float = 0.0
+    fire_flag: float = 0.0
+    fc_time: float = 0.0
+    pos_n: float = 0.0
+    pos_e: float = 0.0
+    pos_u: float = 0.0
+    vel_n: float = 0.0
+    vel_e: float = 0.0
+    vel_u: float = 0.0
+    roll: float = 0.0
+    pitch: float = 0.0
+    yaw: float = 0.0
+    wx: float = 0.0
+    wy: float = 0.0
+    wz: float = 0.0
+    acc_u: float = 0.0
+    acc_e: float = 0.0
+    acc_n: float = 0.0
+
+
+def parse_f1(payload: bytes) -> F1Frame:
+    """解析 0xF1 的 12B 载荷。"""
+    f = F1Frame()
+    f.tvc_front_deg = struct.unpack_from("<h", payload, 0)[0] / 100.0
+    f.tvc_rear_deg = struct.unpack_from("<h", payload, 2)[0] / 100.0
+    f.mot_front_pct = struct.unpack_from("<H", payload, 4)[0] / 10.0
+    f.mot_rear_pct = struct.unpack_from("<H", payload, 6)[0] / 10.0
+    f.dw = struct.unpack_from("<h", payload, 8)[0] / 1000.0
+    f.sat = payload[10]
+    return f
+
+
+def parse_s5(frame: bytes) -> S5Frame:
+    """解析 74B 的 Serial5 下行帧。"""
+    vals = struct.unpack_from("<18f", frame, 1)
+    return S5Frame(*vals)
+
+
+@dataclass
 class StatusFrame:
     tvc_front_deg: float = 0.0
     tvc_rear_deg: float = 0.0
@@ -114,51 +186,155 @@ class StatusFrame:
     dw_raw: float = 0.0
 
 
+@dataclass
+class ParsedDown:
+    """一次 feed 解出的三种帧。三者共用一条串口，靠首字节区分。"""
+    hil: list = None       # StatusFrame（自定义下行，含执行器/姿态摘要）
+    f1: list = None        # F1Frame（AnoCom 0xF1 执行器帧）
+    s5: list = None        # S5Frame（Serial5 下行 74B）
+
+    def __post_init__(self):
+        self.hil = self.hil or []
+        self.f1 = self.f1 or []
+        self.s5 = self.s5 or []
+
+    def __len__(self):
+        return len(self.hil) + len(self.f1) + len(self.s5)
+
+
 class DownParser:
-    """下行状态帧增量解析器（串口字节流可能被 DBG 文本打断，靠帧头重同步）。"""
+    """下行增量解析器：一条串口上解 HIL / Serial5 / AnoCom 三种帧。
+
+    串口字节流里混着 DBG 文本，靠帧头重同步：
+        0xAA 0x55 -> HIL 自定义帧
+        0xAA 其他 -> Serial5 下行（74B）
+        0xAB      -> AnoCom 帧（0xF1 起）
+        其他      -> 丢掉继续找
+    """
 
     def __init__(self):
         self.buf = bytearray()
-        self.frames = 0
+        self.frames = 0        # HIL 帧计数
+        self.f1_frames = 0
+        self.s5_frames = 0
         self.crc_errors = 0
+        self.ano_errors = 0
         self.dropped_bytes = 0
 
-    def feed(self, data: bytes) -> list[StatusFrame]:
+    # ---- 三种帧的解析 ----
+    def _try_hil(self) -> StatusFrame | None:
+        if len(self.buf) < 4:
+            return None
+        ln = self.buf[3]
+        if self.buf[2] != TYPE_DOWN_STATUS or ln != DOWN_LEN:
+            self.dropped_bytes += 2
+            del self.buf[:2]
+            return None
+        total = 6 + ln
+        if len(self.buf) < total:
+            return None
+        body = bytes(self.buf[2:4 + ln])
+        recv = (self.buf[4 + ln] << 8) | self.buf[5 + ln]
+        if crc16(body) != recv:
+            self.crc_errors += 1
+            del self.buf[:2]
+            return None
+        vals = struct.unpack("<10f", bytes(self.buf[4:4 + ln]))
+        del self.buf[:total]
+        self.frames += 1
+        return StatusFrame(*vals)
+
+    def _try_s5(self) -> S5Frame | None:
+        if len(self.buf) < S5_FRAME_LEN:
+            return None
+        if self.buf[S5_FRAME_LEN - 1] != 0x55:
+            # 帧尾不对，说明不是 Serial5 帧，跳过这个 0xAA
+            self.dropped_bytes += 1
+            del self.buf[:1]
+            return None
+        frame = bytes(self.buf[:S5_FRAME_LEN])
+        del self.buf[:S5_FRAME_LEN]
+        self.s5_frames += 1
+        return parse_s5(frame)
+
+    def _try_ano(self) -> F1Frame | None:
+        # 0xAB | local | dest | func | lenL | lenH | data... | sum | add
+        if len(self.buf) < 6:
+            return None
+        ln = self.buf[4] | (self.buf[5] << 8)
+        if ln > 256:
+            self.ano_errors += 1
+            del self.buf[:1]
+            return None
+        total = ln + 8
+        if len(self.buf) < total:
+            return None
+        frame = bytes(self.buf[:total])
+        # 校验：sum/add 覆盖前 6+ln 字节
+        s = 0
+        a = 0
+        for b in frame[:6 + ln]:
+            s = (s + b) & 0xFF
+            a = (a + s) & 0xFF
+        if s != frame[6 + ln] or a != frame[7 + ln]:
+            self.ano_errors += 1
+            del self.buf[:1]
+            return None
+        func = frame[3]
+        data = frame[6:6 + ln]
+        del self.buf[:total]
+        if func == ANO_FLEX_DATA_START and ln == 12:
+            self.f1_frames += 1
+            return parse_f1(data)
+        return None
+
+    def feed(self, data: bytes) -> ParsedDown:
         self.buf.extend(data)
-        out: list[StatusFrame] = []
-        while True:
-            # 找帧头
-            i = self.buf.find(bytes([HEAD0, HEAD1]))
-            if i < 0:
-                # 只保留最后一个字节（可能是下一个 0xAA）
-                self.dropped_bytes += max(0, len(self.buf) - 1)
-                self.buf = self.buf[-1:] if self.buf else bytearray()
-                return out
-            if i > 0:
-                self.dropped_bytes += i
-                del self.buf[:i]
-            # 至少要有 头2 + 类型1 + 长度1
-            if len(self.buf) < 4:
-                return out
-            typ, ln = self.buf[2], self.buf[3]
-            if typ != TYPE_DOWN_STATUS or ln != DOWN_LEN:
-                # 不是我们要的帧（或长度非法），跳过这个头继续找
-                self.dropped_bytes += 2
-                del self.buf[:2]
-                continue
-            total = 6 + ln
-            if len(self.buf) < total:
-                return out
-            body = bytes(self.buf[2:4 + ln])
-            recv = (self.buf[4 + ln] << 8) | self.buf[5 + ln]
-            if crc16(body) != recv:
-                self.crc_errors += 1
-                del self.buf[:2]
-                continue
-            vals = struct.unpack("<10f", bytes(self.buf[4:4 + ln]))
-            out.append(StatusFrame(*vals))
-            self.frames += 1
-            del self.buf[:total]
+        out = ParsedDown()
+        while self.buf:
+            head = self.buf[0]
+            if head == HEAD0:
+                if len(self.buf) < 2:
+                    break
+                if self.buf[1] == HEAD1:
+                    r = self._try_hil()
+                    if r is not None:
+                        out.hil.append(r)
+                else:
+                    r = self._try_s5()
+                    if r is not None:
+                        out.s5.append(r)
+            elif head == ANO_FRAME_HEAD:
+                r = self._try_ano()
+                if r is not None:
+                    out.f1.append(r)
+            else:
+                self.dropped_bytes += 1
+                del self.buf[:1]
+            # 没进展时退出，等更多字节
+            if len(self.buf) and self.buf[0] in (HEAD0, ANO_FRAME_HEAD):
+                if self._no_progress():
+                    break
+        return out
+
+    def _no_progress(self) -> bool:
+        """帧头在但字节不够时返回 True，避免死循环。"""
+        if len(self.buf) < 2:
+            return True
+        head = self.buf[0]
+        if head == HEAD0:
+            if self.buf[1] == HEAD1:
+                if len(self.buf) < 4:
+                    return True
+                ln = self.buf[3]
+                return self.buf[2] == TYPE_DOWN_STATUS and ln == DOWN_LEN and len(self.buf) < 6 + ln
+            return len(self.buf) < S5_FRAME_LEN
+        if head == ANO_FRAME_HEAD:
+            if len(self.buf) < 6:
+                return True
+            ln = self.buf[4] | (self.buf[5] << 8)
+            return len(self.buf) < ln + 8
+        return False
 
 
 if __name__ == "__main__":
@@ -195,6 +371,27 @@ if __name__ == "__main__":
 
     p = DownParser()
     got = p.feed(b"noise" + frame + b"more")
-    assert len(got) == 1, f"下行解析得到 {len(got)} 帧"
-    assert abs(got[0].height_m - 10.2) < 1e-4
+    assert len(got.hil) == 1, f"HIL 帧解析得到 {len(got.hil)} 帧"
+    assert abs(got.hil[0].height_m - 10.2) < 1e-4
+
+    # 0xF1（AnoCom 帧）：12B 载荷 + 双校验
+    f1pay = struct.pack("<hhHHhB B", 150, -200, 300, 280, 10, 0, 0)
+    assert len(f1pay) == 12
+    abody = bytes([0xAB, 0x00, 0x00, 0xF1, 12, 0]) + f1pay
+    s = a = 0
+    for b in abody:
+        s = (s + b) & 0xFF
+        a = (a + s) & 0xFF
+    ano = abody + bytes([s, a])
+    got2 = DownParser().feed(ano)
+    assert len(got2.f1) == 1, f"0xF1 解析得到 {len(got2.f1)} 帧"
+    assert abs(got2.f1[0].tvc_front_deg - 1.5) < 1e-6
+    assert abs(got2.f1[0].mot_front_pct - 30.0) < 1e-6
+
+    # Serial5 下行：74B
+    s5 = bytes([0xAA]) + struct.pack("<18f", *[float(x) for x in range(18)]) + bytes([0x55])
+    got3 = DownParser().feed(s5)
+    assert len(got3.s5) == 1, f"Serial5 解析得到 {len(got3.s5)} 帧"
+    assert abs(got3.s5[0].pos_n - 3.0) < 1e-6
+    assert abs(got3.s5[0].acc_n - 17.0) < 1e-6
     print(f"上行帧 {len(fr)} B / 下行帧 {len(frame)} B，CRC 与解析自测通过")
