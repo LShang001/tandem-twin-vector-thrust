@@ -241,17 +241,33 @@ class HilRunner:
 
     def open(self, timeout: float = 5.0):
         import serial
-        self.ser = serial.Serial(self.port, self.baud, timeout=0.02, write_timeout=0.05)
-        time.sleep(0.3)
-        self.ser.reset_input_buffer()
-        # 进入 HIL 模式
-        self.ser.write(b"\r\nhil on\r\n")
+        # ★ 打开时不要拉 DTR/RTS：CH343 的这两根线会把板子复位或挂进 bootloader，
+        #   实测表现为连上后 0 字节、所有波特率都静默。
+        self.ser = serial.Serial()
+        self.ser.port = self.port
+        self.ser.baudrate = self.baud
+        self.ser.timeout = 0.02
+        self.ser.write_timeout = 0.05
+        self.ser.dsrdtr = False
+        self.ser.rtscts = False
+        self.ser.open()
         time.sleep(0.5)
-        raw = self.ser.read(4096)
+        # 先读掉启动日志（板子刚复位时会有几十到几百字节）
+        boot = self.ser.read(8192)
+        if boot:
+            print(f"  启动日志: {boot[:120]!r}")
+        # ★ 固件必须先收到 DBG\n 才进控制台；直接发 hil 没人接。
+        self.ser.reset_input_buffer()
+        self.ser.write(b"DBG\r\n")
+        time.sleep(0.4)
+        dbg_ack = self.ser.read(4096)
+        self.ser.write(b"hil on\r\n")
+        time.sleep(0.5)
+        raw = dbg_ack + self.ser.read(4096)
         ok = b"HIL ON" in raw
         print(f"  HIL 模式: {'已进入' if ok else '未确认'}（收到 {len(raw)} B）")
         if not ok:
-            print(f"  回显: {raw[:200]!r}")
+            print(f"  回显: {raw[:300]!r}")
         return ok
 
     def step(self, gyro, accel, rc: list[int] | None = None):
