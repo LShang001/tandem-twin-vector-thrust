@@ -310,6 +310,7 @@ class DownParser:
         self.buf = bytearray()
         self.frames = 0        # HIL 帧计数
         self.f1_frames = 0
+        self.diag_frames = 0
         self.s5_frames = 0
         self.crc_errors = 0
         self.ano_errors = 0
