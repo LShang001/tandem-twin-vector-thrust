@@ -28,10 +28,12 @@ TYPE_UP_GNSS = 0x03
 TYPE_UP_CRSF = 0x04
 TYPE_UP_BARO = 0x05
 TYPE_DOWN_STATUS = 0x81
+TYPE_DOWN_DIAG = 0x82
 UP_IMU_LEN = 24    # 6 x float32
 UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
 UP_GNSS_LEN = 46   # 见 build_up_gnss 字段表
 DOWN_LEN = 40      # 10 x float32
+DIAG_LEN = 40      # 垂直环诊断帧，同为 10 x float32
 
 # 转发到同一串口的另外两种帧
 ANO_FRAME_HEAD = 0xAB        # AnoCom 帧头
@@ -262,14 +264,31 @@ class StatusFrame:
 
 
 @dataclass
+class DiagFrame:
+    """垂直环诊断帧（0x82）：看控制环内部到底卡在哪。"""
+    ekf_vel_d: float = 0.0        # EKF 垂速（NED，向下正）
+    est_velocity: float = 0.0     # 控制实际用的（向上正）
+    ekf_pos_d: float = 0.0
+    est_height: float = 0.0
+    baro_alt: float = 0.0
+    baro_innov: float = 0.0       # 气压创新项
+    baro_test_ratio: float = 0.0  # NIS/门限，>1 被拒
+    baro_fused: float = 0.0       # 本帧是否融合
+    throttle_pct: float = 0.0
+    static_flag: float = 0.0
+
+
+@dataclass
 class ParsedDown:
     """一次 feed 解出的三种帧。三者共用一条串口，靠首字节区分。"""
     hil: list = None       # StatusFrame（自定义下行，含执行器/姿态摘要）
+    diag: list = None      # DiagFrame（垂直环诊断）
     f1: list = None        # F1Frame（AnoCom 0xF1 执行器帧）
     s5: list = None        # S5Frame（Serial5 下行 74B）
 
     def __post_init__(self):
         self.hil = self.hil or []
+        self.diag = self.diag or []
         self.f1 = self.f1 or []
         self.s5 = self.s5 or []
 
@@ -297,11 +316,13 @@ class DownParser:
         self.dropped_bytes = 0
 
     # ---- 三种帧的解析 ----
-    def _try_hil(self) -> StatusFrame | None:
+    def _try_hil(self):
+        """0x81 状态帧 / 0x82 诊断帧，同构，靠类型码分流。"""
         if len(self.buf) < 4:
             return None
-        ln = self.buf[3]
-        if self.buf[2] != TYPE_DOWN_STATUS or ln != DOWN_LEN:
+        typ, ln = self.buf[2], self.buf[3]
+        if (typ != TYPE_DOWN_STATUS or ln != DOWN_LEN) and \
+           (typ != TYPE_DOWN_DIAG or ln != DIAG_LEN):
             self.dropped_bytes += 2
             del self.buf[:2]
             return None
@@ -316,8 +337,11 @@ class DownParser:
             return None
         vals = struct.unpack("<10f", bytes(self.buf[4:4 + ln]))
         del self.buf[:total]
+        if typ == TYPE_DOWN_DIAG:
+            self.diag_frames += 1
+            return ("diag", DiagFrame(*vals))
         self.frames += 1
-        return StatusFrame(*vals)
+        return ("hil", StatusFrame(*vals))
 
     def _try_s5(self) -> S5Frame | None:
         if len(self.buf) < S5_FRAME_LEN:
@@ -374,7 +398,8 @@ class DownParser:
                 if self.buf[1] == HEAD1:
                     r = self._try_hil()
                     if r is not None:
-                        out.hil.append(r)
+                        kind, frame = r
+                        (out.diag if kind == "diag" else out.hil).append(frame)
                 else:
                     r = self._try_s5()
                     if r is not None:
@@ -402,7 +427,11 @@ class DownParser:
                 if len(self.buf) < 4:
                     return True
                 ln = self.buf[3]
-                return self.buf[2] == TYPE_DOWN_STATUS and ln == DOWN_LEN and len(self.buf) < 6 + ln
+                if self.buf[2] == TYPE_DOWN_STATUS and ln == DOWN_LEN:
+                    return len(self.buf) < 6 + ln
+                if self.buf[2] == TYPE_DOWN_DIAG and ln == DIAG_LEN:
+                    return len(self.buf) < 6 + ln
+                return False
             return len(self.buf) < S5_FRAME_LEN
         if head == ANO_FRAME_HEAD:
             if len(self.buf) < 6:

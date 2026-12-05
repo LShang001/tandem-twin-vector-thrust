@@ -1388,6 +1388,26 @@ void handleAnoCom()
       const uint16_t hlen = hil_link::buildStatus(hb, hv);
       Serial8.write(hb, hlen);
 
+      // 垂直环诊断帧：把 EKF 垂速、气压观测的采纳情况与最终油门一起发回，
+      // 用于定位「电机在 0 与 80% 之间 bang-bang」到底是垂速噪声还是
+      // 气压观测被拒导致的重观测冲突。只在 HIL 模式下发，实飞不增加带宽。
+      {
+        float dv[10];
+        dv[0] = INS_GNSS_Packet.velocity_down;   // EKF 垂速（NED，向下正）
+        dv[1] = estimated_velocity;              // 控制实际用的（向上正）
+        dv[2] = INS_GNSS_Packet.location_down;   // EKF 位置 D
+        dv[3] = estimated_height;                // 飞控高度
+        dv[4] = baro_altitude;                   // 注入的气压高度
+        dv[5] = baro_ekf_innovation_m;           // 气压创新项
+        dv[6] = baro_ekf_test_ratio;             // NIS / 门限（>1 被拒）
+        dv[7] = baro_ekf_fused ? 1.0f : 0.0f;    // 本帧是否融合
+        dv[8] = ch3_output;                      // 最终油门 %
+        dv[9] = static_cast<float>(g_nav_static_flag);  // 静止标志位
+        uint8_t db[64];
+        const uint16_t dlen = hil_link::buildDiag(db, dv);
+        Serial8.write(db, dlen);
+      }
+
       // 目标要求「读 0xF1 执行器帧」：把同一份 12B 载荷按 AnoCom 格式再发一份到
       // Serial8，上位机按官方帧格式解析，不依赖自定义下行帧的字段重排。
       {
