@@ -16,6 +16,14 @@ public:
     CrsfSerial(HardwareSerial &port, uint32_t baud = CRSF_BAUDRATE);
     void begin(uint32_t baud = 0);
     void loop();
+
+    /// 直接注入字节，跳过串口读取，走同一套解析与回调（HIL 台架用）。
+    ///
+    /// 为什么需要：CrsfSerial 构造时绑死 HardwareSerial&，_port 不能运行时更换。
+    /// HIL 的注入口是 Serial8、而真实遥控口是 Serial1，没法让这个对象改读另一个口；
+    /// 加这个入口就能在不改解析代码、不改回调的前提下，让 HIL 走完全相同的解析链。
+    /// 正常飞行路径不受影响：仍然只走 loop() -> handleSerialIn() -> _port.read()。
+    void injectBytes(const uint8_t *buf, size_t len);
     void write(uint8_t b);
     void write(const uint8_t *buf, size_t len);
     void queuePacket(uint8_t type, const void *payload, uint8_t len);

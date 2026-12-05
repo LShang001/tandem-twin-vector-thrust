@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 
 // 最小 Uart 桩：只为让 hil_link.h 的 inline 定义通过编译。
 // 本程序不实例化 poll()，桩方法不会被调用。
@@ -120,6 +121,48 @@ int main()
   memcpy(&gnframe[2], gnbody, hil_link::kUpGnssLen + 2);
   gnframe[4 + hil_link::kUpGnssLen] = static_cast<uint8_t>(gc >> 8);
   gnframe[5 + hil_link::kUpGnssLen] = static_cast<uint8_t>(gc & 0xFF);
+  // CRSF 通道帧对拍：照抄 communication.cpp sendCrsfRcChannels 的组帧逻辑
+  {
+    uint8_t crsfBody[26];
+    crsfBody[0] = 0xC8;   // CRSF_SYNC_BYTE
+    crsfBody[1] = 24;     // 类型+负载+CRC
+    crsfBody[2] = 0x16;   // RC_CHANNELS_PACKED
+    uint64_t acc = 0;
+    int nbits = 0;
+    int payIdx = 3;
+    for (int i = 0; i < 16; ++i)
+    {
+      const uint16_t pwm = 1500;
+      uint16_t raw = static_cast<uint16_t>(
+          roundf(((static_cast<float>(pwm) - 988.0f) * 1638.0f / 1024.0f) + 172.0f));
+      raw &= 0x07FF;
+      acc = (acc << 11) | raw;
+      nbits += 11;
+      while (nbits >= 8 && payIdx < 25)
+      {
+        nbits -= 8;
+        crsfBody[payIdx++] = static_cast<uint8_t>((acc >> nbits) & 0xFF);
+      }
+    }
+    if (nbits > 0 && payIdx < 25)
+    {
+      crsfBody[payIdx++] = static_cast<uint8_t>((acc << (8 - nbits)) & 0xFF);
+    }
+    while (payIdx < 25) crsfBody[payIdx++] = 0;
+    // CRC8-DVB-S2：查表法等价于逐位 poly=0xD5
+    uint8_t crc = 0;
+    for (int i = 2; i < 25; ++i)
+    {
+      crc ^= crsfBody[i];
+      for (int b = 0; b < 8; ++b)
+        crc = (crc & 0x80) ? static_cast<uint8_t>((crc << 1) ^ 0xD5) : static_cast<uint8_t>(crc << 1);
+    }
+    crsfBody[25] = crc;
+    printf("crsf_hex=");
+    for (int i = 0; i < 26; ++i) printf("%02X", crsfBody[i]);
+    printf("\n");
+  }
+
   printf("gnss_hex=");
   for (uint16_t i = 0; i < 6 + hil_link::kUpGnssLen; ++i)
   {

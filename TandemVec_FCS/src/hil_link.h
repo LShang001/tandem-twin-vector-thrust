@@ -36,6 +36,7 @@ constexpr uint8_t kHead1 = 0x55;
 constexpr uint8_t kTypeUpImu = 0x01;
 constexpr uint8_t kTypeUpRc = 0x02;
 constexpr uint8_t kTypeUpGnss = 0x03;
+constexpr uint8_t kTypeUpCrsf = 0x04;  ///< CRSF 原始字节透传（长度可变）
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kUpImuLen = 24;    // 6 x float32
 constexpr uint8_t kUpRcLen = 32;     // 16 x uint16（PWM 微秒）
@@ -112,12 +113,22 @@ struct GnssFrame
   bool valid = false;
 };
 
-/// 一次 poll 的汇总：三条上行可能在同一批字节里先后到达
+/// CRSF 原始字节（HIL 上行 0x04）：不解析，只搬运。
+/// 固件把它喂给 crsf.injectBytes()，让 HIL 走与实飞完全相同的 CRSF 解析链。
+struct CrsfFrame
+{
+  uint8_t bytes[kMaxPayload] = {0};
+  uint8_t len = 0;
+  bool valid = false;
+};
+
+/// 一次 poll 的汇总：四条上行可能在同一批字节里先后到达
 struct UpFrame
 {
   ImuFrame imu;
   RcFrame rc;
   GnssFrame gnss;
+  CrsfFrame crsf;
 };
 
 /// 上行 GNSS 载荷布局（小端）：
@@ -169,6 +180,7 @@ inline UpFrame poll(class Uart &serial)
   out.imu.valid = false;
   out.rc.valid = false;
   out.gnss.valid = false;
+  out.crsf.valid = false;
 
   while (serial.available() > 0)
   {
@@ -247,6 +259,13 @@ inline UpFrame poll(class Uart &serial)
         out.gnss.fix = static_cast<int8_t>(buf[kGnssOffFix]);
         out.gnss.num_sv = static_cast<int8_t>(buf[kGnssOffSv]);
         out.gnss.valid = true;
+      }
+      else if (calc == recv && type == kTypeUpCrsf && need > 0 && need <= kMaxPayload)
+      {
+        // 长度可变：CRSF 帧长由自身 LEN 决定（典型通道帧 26B），这里只做上限保护
+        memcpy(out.crsf.bytes, &buf[0], need);
+        out.crsf.len = need;
+        out.crsf.valid = true;
       }
       else
       {

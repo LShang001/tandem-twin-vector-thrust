@@ -25,6 +25,7 @@ HEAD1 = 0x55
 TYPE_UP_IMU = 0x01
 TYPE_UP_RC = 0x02
 TYPE_UP_GNSS = 0x03
+TYPE_UP_CRSF = 0x04
 TYPE_DOWN_STATUS = 0x81
 UP_IMU_LEN = 24    # 6 x float32
 UP_RC_LEN = 32     # 16 x uint16（PWM 微秒）
@@ -78,6 +79,67 @@ def build_up_rc(ch: list[int]) -> bytes:
     body = bytes([TYPE_UP_RC, UP_RC_LEN]) + payload
     c = crc16(body)
     return bytes([HEAD0, HEAD1]) + body + bytes([(c >> 8) & 0xFF, c & 0xFF])
+
+
+# ---------------------------------------------------------------- CRSF 组帧
+# CRSF 通道帧（RC_CHANNELS_PACKED，0x16）：
+#   0xC8 | LEN(=24) | TYPE(0x16) | payload 22B | CRC8-DVB-S2
+# payload 是 16 通道 × 11 bit 的位流，高位在前（大端位序）。
+# 通道值域 172–1811 对应 PWM 988–2012 µs，映射公式与固件 sendCrsfRcChannels 一致。
+CRSF_SYNC_BYTE = 0xC8
+CRSF_TYPE_RC_CHANNELS = 0x16
+CRSF_CRC_POLY = 0xD5
+
+
+def crc8_dvb_s2(data) -> int:
+    """CRSF 的 CRC8：多项式 0xD5，初值 0，不反转、不异或输出。"""
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = ((crc << 1) ^ CRSF_CRC_POLY) & 0xFF if (crc & 0x80) else ((crc << 1) & 0xFF)
+    return crc
+
+
+def pwm_to_crsf(pwm_us: int) -> int:
+    """PWM 988–2012 µs → CRSF 172–1811，与固件同一公式（含四舍五入）。"""
+    x = max(988, min(2012, int(pwm_us)))
+    return int(round((x - 988.0) * 1638.0 / 1024.0 + 172.0)) & 0x07FF
+
+
+def build_up_crsf(channels) -> bytes:
+    """组一帧 CRSF 通道帧，包进 HIL 上行 0x04 透传帧。
+
+    @param channels 16 个 PWM 微秒值（不足补 1500）
+    @return HIL 上行帧：AA 55 04 LEN <CRSF 原始字节> CRC16
+    """
+    ch = list(channels)[:16]
+    ch += [1500] * (16 - len(ch))
+
+    # 22B 位流：每通道 11 bit，高位先出（大端位序）
+    acc = 0
+    nbits = 0
+    payload = bytearray()
+    for pwm in ch:
+        acc = (acc << 11) | pwm_to_crsf(pwm)
+        nbits += 11
+        while nbits >= 8:
+            nbits -= 8
+            payload.append((acc >> nbits) & 0xFF)
+    if nbits > 0:
+        payload.append((acc << (8 - nbits)) & 0xFF)
+    while len(payload) < 22:
+        payload.append(0)
+    payload = payload[:22]
+
+    body = bytes([CRSF_SYNC_BYTE, 24, CRSF_TYPE_RC_CHANNELS]) + bytes(payload)
+    crsf_frame = body + bytes([crc8_dvb_s2(body[2:])])
+    assert len(crsf_frame) == 26, f'CRSF 帧长 {len(crsf_frame)} != 26'
+
+    # 外层是 HIL 透传帧：长度可变，所以 LEN 字段就是 CRSF 帧长
+    hbody = bytes([TYPE_UP_CRSF, len(crsf_frame)]) + crsf_frame
+    c = crc16(hbody)
+    return bytes([HEAD0, HEAD1]) + hbody + bytes([(c >> 8) & 0xFF, c & 0xFF])
 
 
 def build_up_gnss(lat_rad: float, lon_rad: float, alt_wgs84_m: float,

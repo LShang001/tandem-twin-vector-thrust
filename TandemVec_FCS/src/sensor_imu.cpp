@@ -1152,6 +1152,14 @@ void handleImuTask()
       isLinkUp = true;
       g_hil_last_rc_ms = millis();
     }
+    if (f.crsf.valid)
+    {
+      // CRSF 原始字节透传：喂给固件自己的 CRSF 解析器，走与实飞完全相同的
+      // 解析链（帧头/地址表/长度校验/CRC8/11bit 解包 → onPacketChannels →
+      // packetChannels → raw_rc_values + isLinkUp）。与 0x02 直接写通道的区别是：
+      // 0x02 只验证「通道值进得去」，0x04 连解析器本身一起验。
+      crsf.injectBytes(f.crsf.bytes, f.crsf.len);
+    }
     if (f.gnss.valid)
     {
       // GNSS 注入：只做数据搬运，质量门限、降级融合、锚点重置全部走

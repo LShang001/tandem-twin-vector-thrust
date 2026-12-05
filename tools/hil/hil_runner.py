@@ -228,9 +228,10 @@ class FwSilPlant:
 
 # ------------------------------------------------------------------ runner
 class HilRunner:
-    def __init__(self, port: str, baud: int = 4000000):
+    def __init__(self, port: str, baud: int = 4000000, rc_proto: str = "custom"):
         self.port = port
         self.baud = baud
+        self.rc_proto = rc_proto      # "custom" = 0x02 直接写通道；"crsf" = 0x04 透传 CRSF 帧
         self.ser = None
         self.parser = hil_proto.DownParser()
         self.sent = 0
@@ -288,7 +289,11 @@ class HilRunner:
         self.ser.write(hil_proto.build_up_imu(gyro, accel))
         self.sent += 1
         if rc is not None:
-            self.ser.write(hil_proto.build_up_rc(rc))
+            if self.rc_proto == "crsf":
+                # 透传原始 CRSF 帧，固件用自己实飞同款解析器解包
+                self.ser.write(hil_proto.build_up_crsf(rc))
+            else:
+                self.ser.write(hil_proto.build_up_rc(rc))
             self.rc_sent += 1
         chunks = self.ser.read(max(1, self.ser.in_waiting))
         if not chunks:
@@ -338,6 +343,8 @@ def main(argv):
     ap.add_argument("--rc-hz", type=float, default=50.0, help="遥控注入频率 Hz（默认 50）")
     ap.add_argument("--plant", choices=["dll", "simple"], default="dll",
                     help="闭环 plant：dll=固件 SIL 同款（默认），simple=内置简化模型")
+    ap.add_argument("--rc-proto", choices=["custom", "crsf"], default="custom",
+                    help="遥控注入协议：custom=0x02 直接写通道，crsf=0x04 透传 CRSF 帧（走固件真实解析器）")
     ap.add_argument("--gnss", action="store_true",
                     help="注入 GNSS（从 plant 位置反算）。不注入则 EKF 只能靠无 GNSS 退化路径")
     ap.add_argument("--gnss-hz", type=float, default=10.0, help="GNSS 注入频率 Hz")

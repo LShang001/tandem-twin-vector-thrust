@@ -59,6 +59,40 @@ void CrsfSerial::begin(uint32_t baud)
     _port.begin(_baud);
 }
 
+/**
+ * @brief 字节注入入口（HIL 台架）：与 handleSerialIn() 逐字节逻辑一致，只是数据源换成调用方
+ *
+ * @note 与 handleSerialIn 的唯一差别是这里不读 _port；末尾同样跑一次
+ *       checkPacketTimeout() / checkLinkDown()，保证超时与断链语义与真实链路一致。
+ */
+void CrsfSerial::injectBytes(const uint8_t *buf, size_t len)
+{
+    for (size_t i = 0; i < len; ++i)
+    {
+        const uint8_t b = buf[i];
+        _lastReceive = millis();
+
+        if (getPassthroughMode())
+        {
+            if (onOobData)
+                onOobData(b);
+            continue;
+        }
+
+        _rxBuf[_rxBufPos++] = b;
+        handleByteReceived();
+
+        if (_rxBufPos == (sizeof(_rxBuf) / sizeof(_rxBuf[0])))
+        {
+            _bufferResyncs++;
+            _rxBufPos = 0;
+        }
+    }
+
+    checkPacketTimeout();
+    checkLinkDown();
+}
+
 // Call from main loop to update
 void CrsfSerial::loop()
 {
