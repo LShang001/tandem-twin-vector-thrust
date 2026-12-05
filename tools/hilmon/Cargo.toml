@@ -1,0 +1,18 @@
+[package]
+name = "hilmon"
+version = "0.1.0"
+edition = "2021"
+description = "飞控 UART8 调试通道：HIL 监视器与 MCP server"
+
+[[bin]]
+name = "hilmon"
+path = "src/main.rs"
+
+[[bin]]
+name = "hilmon-mcp"
+path = "src/mcp.rs"
+
+[dependencies]
+serialport = "4.7"
+anyhow = "1.0"
+serde_json = "1.0"

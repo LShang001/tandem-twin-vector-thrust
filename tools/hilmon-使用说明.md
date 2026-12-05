@@ -8,7 +8,7 @@
 |---|---|
 | 板子串口 | 荣耀机 COM13（板载 CH343，UART8，4000000 8N1） |
 | 固件要求 | `CoaxialVTVL_ICM45686_Dbg`：`BFS_DBG_USB_SERIAL8` + `BFS_ANOCOM_ON_USB` |
-| 二进制 | 荣耀机 `C:\Users\12631\hilmon\hilmon.exe`；源码在仓库 `tmp/rust-hil/` |
+| 二进制 | 荣耀机 `C:\Users\12631\hilmon\hilmon.exe`；源码在仓库 `tools/hilmon/` |
 | 调用方式 | 本机 `ssh magicbook <hilmon 命令>`，即用即走，无常驻进程 |
 
 两条通路的分工：
@@ -233,6 +233,6 @@ ssh magicbook "powershell -NoProfile -EncodedCommand $b64"
 - 优化分两层：**上位机**把固定等待改成读到静默即返回（`drain_idle`），并在无残留时跳过清缓冲；**固件**把 `vars list` 分片从 8 行/拍提到 64 行/拍（37 → 约 300 KB/s）、`rx_budget` 96 → 256 字节/拍。
 - 链路本身早已是满速：实测 `help` 402 KB/s、`health` 428 KB/s，均达 4M 理论值，不是瓶颈。
 - 剩下约 150 ms 的地板是串口打开（约 50 ms）与进程启动（约 20 ms）加两次静默判定的固有成本；再往下压要改成常驻守护进程，当前 `session` 已覆盖批量场景。
-- 源码与构建：仓库 `tmp/rust-hil/`（被 gitignore）；本机编译需 GNU 目标工具链 + Strawberry GCC 作链接器 + 临时盘符绕开中文路径，`rust-toolchain.toml` 与 `.cargo/config.toml` 已随源码放好。
+- 源码与构建：仓库 `tools/hilmon/`；本机编译需 GNU 目标工具链 + Strawberry GCC 作链接器 + 临时盘符绕开中文路径，`rust-toolchain.toml` 与 `.cargo/config.toml` 已随源码放好。
 - 输出格式即接口：`param_count=`、`param id=… value=`、`var_count=` 等前缀被上层脚本解析，改格式要同步调用方。
 - 板子断电重启后固件默认 env 已带调试宏（2026-12-05 统一，不再区分 _Dbg 变体），无需换构建。

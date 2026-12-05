@@ -1,0 +1,4 @@
+# 本机 MSVC 链接器缺失，改用 Strawberry Perl 自带的 MinGW-w64 GCC 作链接器。
+# GNU 目标工具链由 rust-toolchain.toml 固定，不影响全局默认的 MSVC 工具链。
+[target.x86_64-pc-windows-gnu]
+linker = "C:\\Strawberry\\c\\bin\\gcc.exe"

@@ -42,6 +42,8 @@ tmp/
 
 # ---- CAD/CAE 常见临时与锁文件（未来）----
 *.lock
+# Rust 二进制项目的 Cargo.lock 必须入库保证可复现构建
+!tools/hilmon/Cargo.lock
 *.bak
 *.tmp
 ~$*
