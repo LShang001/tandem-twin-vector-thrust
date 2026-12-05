@@ -315,7 +315,15 @@ class HilRunner:
             else:
                 self.ser.write(hil_proto.build_up_rc(rc))
             self.rc_sent += 1
-        chunks = self.ser.read(max(1, self.ser.in_waiting))
+        # ★ 非阻塞读（2026-12-05）：没有可读字节就直接返回，不要进 read()。
+        #   read(1) 在缓冲区为空时会阻塞到串口 timeout（20 ms），把「这一拍没
+        #   收到下行」变成「这一拍卡 20 ms」。200 Hz 下固件正好每 5 ms 回一批，
+        #   每次都读得到，问题被掩盖；1 kHz 下实测 p95=9.4 ms、42% 的拍超目标
+        #   2 倍，第一眼会误判成「Python 太慢要换 Rust」。
+        avail = self.ser.in_waiting
+        if avail <= 0:
+            return None
+        chunks = self.ser.read(avail)
         if not chunks:
             return None
         parsed = self.parser.feed(chunks)
