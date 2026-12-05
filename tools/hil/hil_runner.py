@@ -434,6 +434,11 @@ def main(argv):
     last_baro = 0.0
     baro_hz = 71.0
     prev_pos = [None, None, None]
+    # GNSS 速度差分要用的上一帧时刻。必须在这里初始化：首次进入
+    # `gdt = (now - prev_gnss_t) if prev_gnss_t is not None else 0.0`
+    # 就会读它，缺这一行必报 UnboundLocalError（2026-12-05 实测抓到，
+    # 之前几轮闭环验证都没开 --gnss 所以没暴露）。
+    prev_gnss_t = None
 
     plant = None
     if args.mode == "closedloop":
