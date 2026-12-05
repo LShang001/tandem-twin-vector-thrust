@@ -18,8 +18,11 @@
  *              roll(rad) / pitch(rad) / yaw(rad) / 高度m / 差速原始
  * @units   角速度 rad/s、加速度 m/s^2（含重力，机体系 FRD）
  * @note    只在 g_hil_mode 为真时由 Serial8 解析；Serial4 完全不受影响。
+ *          HIL 模式下 Serial8 是二进制口，额外接受 ASCII 文本 "hil off" 退出
+ *          （见 poll 的 WAIT_H0 分支）：没有这条通道，上位机断开后固件会一直
+ *          停在 HIL 模式，只能断电复位才能重新接上。
  * @ref     TandemVec_FCS/AGENTS.md §安全关键修改规则
- * @version 1.0
+ * @version 1.1
  * @date    2025-12-05
  */
 
@@ -52,17 +55,31 @@ constexpr uint8_t kMaxPayload = 64;
 // 与真实遥控链路的超时语义一致；上位机崩溃/拔线时靠它把 isLinkUp 拉回 false，
 // 否则飞控会停在解锁状态等一个永远不会来的指令。
 constexpr uint32_t kRcTimeoutMs = 500;
+// 其余各路注入的新鲜度门限。都比真实传感器周期宽一个数量级，只拦「停发」，
+// 不误伤调度抖动；0 表示还没收到过，不判超时（与 rcTimedOut 同语义）。
+constexpr uint32_t kImuTimeoutMs = 100;   ///< 真实 IMU 1600Hz，100ms 无帧即失效
+constexpr uint32_t kGnssTimeoutMs = 500;  ///< GNSS 10Hz
+constexpr uint32_t kBaroTimeoutMs = 500;  ///< DPS310 约 71Hz
 
 /**
- * @brief 遥控注入超时判定（纯函数，供宿主单测与固件共用）
- * @param now_ms  当前 millis()
- * @param last_ms 最后一次收到 RC 帧的 millis()；0 表示还没收到过，不判超时
- * @return true = 已超时，应把 isLinkUp 判为断开
+ * @brief 数据新鲜度判定（纯函数，供宿主单测与固件共用）
+ * @param now_ms     当前 millis()
+ * @param last_ms    最后一次收到该路数据的 millis()；0 表示还没收到过，不判超时
+ * @param timeout_ms 允许的最大间隔
+ * @return true = 已超时，该路数据应判为失效
  * @note  用无符号差值，millis() 49.7 天回绕时仍然正确。
+ */
+inline bool stale(uint32_t now_ms, uint32_t last_ms, uint32_t timeout_ms)
+{
+  return last_ms != 0U && (uint32_t)(now_ms - last_ms) > timeout_ms;
+}
+
+/**
+ * @brief 遥控注入超时判定（stale 的专用包装，保留原有调用点语义）
  */
 inline bool rcTimedOut(uint32_t now_ms, uint32_t last_ms)
 {
-  return last_ms != 0U && (uint32_t)(now_ms - last_ms) > kRcTimeoutMs;
+  return stale(now_ms, last_ms, kRcTimeoutMs);
 }
 
 // 标准 CRC16-CCITT（多项式 0x1021，初值 0），与上位机同一实现。
@@ -141,6 +158,9 @@ struct UpFrame
   GnssFrame gnss;
   CrsfFrame crsf;
   BaroFrame baro;
+  /// 收到 ASCII 文本 "hil off" 时为真：HIL 模式下 Serial8 是二进制口，
+  /// 没有这条通道就只能接线到 Serial6 才能退出，否则要拔电复位。
+  bool exit_requested;
 };
 
 /// 上行 GNSS 载荷布局（小端）：
@@ -166,7 +186,7 @@ inline double readF64(const uint8_t *p)
   return v;
 }
 
-// 解析状态机（static：单实例，只被 HIL 轮询调用）
+// 解析状态机（单实例，只被 HIL 轮询调用）
 enum ParseState : uint8_t
 {
   WAIT_H0,
@@ -178,15 +198,52 @@ enum ParseState : uint8_t
   WAIT_CRC_LO
 };
 
-inline UpFrame poll(class Uart &serial)
+/**
+ * @brief 解析器内部状态
+ * @note  提到 namespace 级（而不是 poll 内 static）是为了让 resetParser()
+ *        能清干净。半帧残留跨越一次 hil off/on 会把首帧拼错。
+ */
+struct ParserState
 {
-  static ParseState st = WAIT_H0;
-  static uint8_t type = 0;
-  static uint8_t need = 0;
-  static uint8_t got = 0;
-  static uint8_t buf[kMaxPayload];
-  static uint8_t crc_hi = 0;
-  static uint32_t drop = 0;
+  ParseState st;
+  uint8_t type;
+  uint8_t need;
+  uint8_t got;
+  uint8_t buf[kMaxPayload];
+  uint8_t crc_hi;
+  uint32_t drop;
+  uint8_t line[16];   ///< ASCII 文本逃生缓冲（识别 "hil off"）
+  uint8_t line_len;
+};
+
+inline ParserState &parserState()
+{
+  static ParserState s = {WAIT_H0, 0, 0, 0, {0}, 0, 0, {0}, 0};
+  return s;
+}
+
+/// 复位解析器：进入 HIL 前调用，丢掉上一次会话残留的半帧与行缓冲。
+inline void resetParser()
+{
+  ParserState &s = parserState();
+  s.st = WAIT_H0;
+  s.type = 0;
+  s.need = 0;
+  s.got = 0;
+  s.crc_hi = 0;
+  s.drop = 0;
+  s.line_len = 0;
+}
+
+/// 协议轮询：从串口取字节并累积成帧。
+/// @tparam SerialT 串口类型。必须是模板参数而不能写死 `Uart`：固件里 `Uart` 是
+///         STM32 core 的真 class，而 SIL 桩（test_host/fw_sil/stub/Arduino.h）里
+///         是 `using Uart = HardwareSerial` 的 typedef，`class Uart &` 在那边是
+///         语法错误。用模板两边都能推导，不需要 include 任何 Arduino 头。
+template <typename SerialT>
+inline UpFrame poll(SerialT &serial)
+{
+  ParserState &s = parserState();
 
   UpFrame out{};
   out.imu.valid = false;
@@ -194,106 +251,133 @@ inline UpFrame poll(class Uart &serial)
   out.gnss.valid = false;
   out.crsf.valid = false;
   out.baro.valid = false;
+  out.exit_requested = false;
 
   while (serial.available() > 0)
   {
     const uint8_t b = static_cast<uint8_t>(serial.read());
-    switch (st)
+    switch (s.st)
     {
     case WAIT_H0:
-      if (b == kHead0) st = WAIT_H1;
-      break;
-    case WAIT_H1:
-      st = (b == kHead1) ? WAIT_TYPE : (b == kHead0 ? WAIT_H1 : WAIT_H0);
-      break;
-    case WAIT_TYPE:
-      type = b;
-      st = WAIT_LEN;
-      break;
-    case WAIT_LEN:
-      need = b;
-      got = 0;
-      if (need == 0U || need > kMaxPayload)
+      if (b == kHead0)
       {
-        st = WAIT_H0;
-        ++drop;
+        s.st = WAIT_H1;
+        s.line_len = 0;  // 二进制帧开始，丢弃可能残留的文本前缀
+      }
+      else if (b == '\n' || b == '\r')
+      {
+        // 文本逃生：上位机发 "hil off\n" 即可退出 HIL，不必另接 Serial6。
+        // 为什么需要：HIL 模式下 Serial8 只解二进制帧，文本命令无人受理，
+        // 上位机 close() 写的 hil off 会被当垃圾丢掉，固件永远停在 HIL 模式。
+        if (s.line_len == 7 && memcmp(s.line, "hil off", 7) == 0)
+        {
+          out.exit_requested = true;
+        }
+        s.line_len = 0;
+      }
+      else if (b >= 0x20 && b < 0x7F)
+      {
+        if (s.line_len < sizeof(s.line) - 1)
+        {
+          s.line[s.line_len++] = b;
+        }
       }
       else
       {
-        st = WAIT_PAYLOAD;
+        s.line_len = 0;  // 非 ASCII 控制字节：行缓冲作废
+      }
+      break;
+    case WAIT_H1:
+      s.st = (b == kHead1) ? WAIT_TYPE : (b == kHead0 ? WAIT_H1 : WAIT_H0);
+      break;
+    case WAIT_TYPE:
+      s.type = b;
+      s.st = WAIT_LEN;
+      break;
+    case WAIT_LEN:
+      s.need = b;
+      s.got = 0;
+      if (s.need == 0U || s.need > kMaxPayload)
+      {
+        s.st = WAIT_H0;
+        ++s.drop;
+      }
+      else
+      {
+        s.st = WAIT_PAYLOAD;
       }
       break;
     case WAIT_PAYLOAD:
-      buf[got++] = b;
-      if (got >= need) st = WAIT_CRC_HI;
+      s.buf[s.got++] = b;
+      if (s.got >= s.need) s.st = WAIT_CRC_HI;
       break;
     case WAIT_CRC_HI:
-      crc_hi = b;
-      st = WAIT_CRC_LO;
+      s.crc_hi = b;
+      s.st = WAIT_CRC_LO;
       break;
     case WAIT_CRC_LO:
     {
       // 校验范围 = 类型 + 长度 + 载荷（与上位机一致，不含两个帧头字节）
       uint8_t frame[kMaxPayload + 2];
-      frame[0] = type;
-      frame[1] = need;
-      memcpy(&frame[2], buf, need);
-      const uint16_t calc = crc16(frame, static_cast<uint16_t>(need + 2));
-      const uint16_t recv = static_cast<uint16_t>((crc_hi << 8) | b);
-      if (calc == recv && type == kTypeUpImu && need == kUpImuLen)
+      frame[0] = s.type;
+      frame[1] = s.need;
+      memcpy(&frame[2], s.buf, s.need);
+      const uint16_t calc = crc16(frame, static_cast<uint16_t>(s.need + 2));
+      const uint16_t recv = static_cast<uint16_t>((s.crc_hi << 8) | b);
+      if (calc == recv && s.type == kTypeUpImu && s.need == kUpImuLen)
       {
         for (int i = 0; i < 3; ++i)
         {
-          out.imu.gyro[i] = readF32(&buf[i * 4]);
-          out.imu.accel[i] = readF32(&buf[12 + i * 4]);
+          out.imu.gyro[i] = readF32(&s.buf[i * 4]);
+          out.imu.accel[i] = readF32(&s.buf[12 + i * 4]);
         }
         out.imu.valid = true;
       }
-      else if (calc == recv && type == kTypeUpRc && need == kUpRcLen)
+      else if (calc == recv && s.type == kTypeUpRc && s.need == kUpRcLen)
       {
         // 16 通道小端 u16
         for (int i = 0; i < 16; ++i)
         {
-          out.rc.ch[i] = static_cast<uint16_t>(buf[i * 2] | (buf[i * 2 + 1] << 8));
+          out.rc.ch[i] = static_cast<uint16_t>(s.buf[i * 2] | (s.buf[i * 2 + 1] << 8));
         }
         out.rc.valid = true;
       }
-      else if (calc == recv && type == kTypeUpGnss && need == kUpGnssLen)
+      else if (calc == recv && s.type == kTypeUpGnss && s.need == kUpGnssLen)
       {
-        out.gnss.lat_rad = readF64(&buf[kGnssOffLat]);
-        out.gnss.lon_rad = readF64(&buf[kGnssOffLon]);
-        out.gnss.alt_wgs84_m = readF32(&buf[kGnssOffAlt]);
-        out.gnss.vn = readF32(&buf[kGnssOffVel]);
-        out.gnss.ve = readF32(&buf[kGnssOffVel + 4]);
-        out.gnss.vd = readF32(&buf[kGnssOffVel + 8]);
-        out.gnss.horz_acc_m = readF32(&buf[kGnssOffAcc]);
-        out.gnss.vert_acc_m = readF32(&buf[kGnssOffAcc + 4]);
-        out.gnss.spd_acc_mps = readF32(&buf[kGnssOffAcc + 8]);
-        out.gnss.fix = static_cast<int8_t>(buf[kGnssOffFix]);
-        out.gnss.num_sv = static_cast<int8_t>(buf[kGnssOffSv]);
+        out.gnss.lat_rad = readF64(&s.buf[kGnssOffLat]);
+        out.gnss.lon_rad = readF64(&s.buf[kGnssOffLon]);
+        out.gnss.alt_wgs84_m = readF32(&s.buf[kGnssOffAlt]);
+        out.gnss.vn = readF32(&s.buf[kGnssOffVel]);
+        out.gnss.ve = readF32(&s.buf[kGnssOffVel + 4]);
+        out.gnss.vd = readF32(&s.buf[kGnssOffVel + 8]);
+        out.gnss.horz_acc_m = readF32(&s.buf[kGnssOffAcc]);
+        out.gnss.vert_acc_m = readF32(&s.buf[kGnssOffAcc + 4]);
+        out.gnss.spd_acc_mps = readF32(&s.buf[kGnssOffAcc + 8]);
+        out.gnss.fix = static_cast<int8_t>(s.buf[kGnssOffFix]);
+        out.gnss.num_sv = static_cast<int8_t>(s.buf[kGnssOffSv]);
         out.gnss.valid = true;
       }
-      else if (calc == recv && type == kTypeUpCrsf && need > 0 && need <= kMaxPayload)
+      else if (calc == recv && s.type == kTypeUpCrsf && s.need > 0 && s.need <= kMaxPayload)
       {
         // 长度可变：CRSF 帧长由自身 LEN 决定（典型通道帧 26B），这里只做上限保护
-        memcpy(out.crsf.bytes, &buf[0], need);
-        out.crsf.len = need;
+        memcpy(out.crsf.bytes, &s.buf[0], s.need);
+        out.crsf.len = s.need;
         out.crsf.valid = true;
       }
-      else if (calc == recv && type == kTypeUpBaro && need == 4)
+      else if (calc == recv && s.type == kTypeUpBaro && s.need == 4)
       {
-        out.baro.alt_up_m = readF32(&buf[0]);
+        out.baro.alt_up_m = readF32(&s.buf[0]);
         out.baro.valid = true;
       }
       else
       {
-        ++drop;
+        ++s.drop;
       }
-      st = WAIT_H0;
+      s.st = WAIT_H0;
       break;
     }
     default:
-      st = WAIT_H0;
+      s.st = WAIT_H0;
       break;
     }
   }

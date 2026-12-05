@@ -1125,6 +1125,27 @@ void handleImuTask()
   if (g_hil_mode)
   {
     const hil_link::UpFrame f = hil_link::poll(Serial8);
+
+    // ★ 文本逃生（2026-12-05）：上位机在 Serial8 上发 "hil off\n" 即可退出。
+    //   没有这条通道时只能接 Serial6 发命令或断电复位——实测上位机 close()
+    //   写的 hil off 会被二进制解析器当垃圾丢掉，板子永远停在 HIL 模式；
+    //   而 HIL 下行是 50Hz 持续回帧，下一次 open() 等不到静默窗口（12s 超时），
+    //   结果就是「每次重连都得先复位板子」。
+    if (f.exit_requested)
+    {
+      g_hil_mode = false;
+      g_hil_gnss = HilGnssInjection{};
+      g_hil_last_rc_ms = 0U;
+      g_hil_last_imu_ms = 0U;
+      g_hil_last_gnss_ms = 0U;
+      g_hil_last_baro_ms = 0U;
+      isLinkUp = false;  // 退出即断链，等真实接收机重新建立
+      hil_link::resetParser();
+      Serial8.println(F("[DBG] HIL OFF (text command on Serial8)"));
+      return;
+    }
+
+    const uint32_t now_ms = millis();
     if (f.imu.valid)
     {
       icm_gyro_x = f.imu.gyro[0];
@@ -1140,6 +1161,7 @@ void handleImuTask()
       IMU_Packet.accelerometer_y = f.imu.accel[1];
       IMU_Packet.accelerometer_z = f.imu.accel[2];
       imu_read_success = true;
+      g_hil_last_imu_ms = now_ms;
     }
     if (f.rc.valid)
     {
@@ -1150,7 +1172,7 @@ void handleImuTask()
         raw_rc_values[i] = f.rc.ch[i];
       }
       isLinkUp = true;
-      g_hil_last_rc_ms = millis();
+      g_hil_last_rc_ms = now_ms;
     }
     if (f.crsf.valid)
     {
@@ -1166,6 +1188,7 @@ void handleImuTask()
       // 注意 DPS310 驱动在 HIL 模式下已停写，否则这里会被 71Hz 的真实读数覆盖。
       baro_altitude = f.baro.alt_up_m;
       baro_altitude_raw = f.baro.alt_up_m;
+      g_hil_last_baro_ms = now_ms;
     }
     if (f.gnss.valid)
     {
@@ -1183,8 +1206,13 @@ void handleImuTask()
       g_hil_gnss.spd_acc_mps = f.gnss.spd_acc_mps;
       g_hil_gnss.fix = f.gnss.fix;
       g_hil_gnss.num_sv = f.gnss.num_sv;
+      g_hil_last_gnss_ms = now_ms;
     }
-    if (hil_link::rcTimedOut(millis(), g_hil_last_rc_ms))
+    // --- 四路独立的超时兜底 ---
+    // 只停某一路时（例如上位机只停 IMU、遥控照发），飞控会拿冻结的旧值继续
+    // 积分与控制，表现成「系统很稳」。这种虚假收敛比明显发散更难发现，
+    // 所以每一路都要有自己的门限，不能只靠遥控超时兜底。
+    if (hil_link::rcTimedOut(now_ms, g_hil_last_rc_ms))
     {
       // ★ 安全兜底：上位机崩溃/拔线/进程被杀时不会再有 RC 帧进来。
       //   没有这一条，isLinkUp 会永远停在 true，飞控保持解锁——
@@ -1193,6 +1221,26 @@ void handleImuTask()
       //   isLinkUp 门控走安全分支。
       isLinkUp = false;
       g_hil_last_rc_ms = 0U;  // 复位，下次收到帧重新起算
+    }
+    if (hil_link::stale(now_ms, g_hil_last_imu_ms, hil_link::kImuTimeoutMs))
+    {
+      // IMU 停发：判失效。继续用最后一帧积分等于把姿态估计冻住，
+      // 而控制环还在按冻结姿态输出，属于最危险的一类静默失效。
+      imu_read_success = false;
+      g_hil_last_imu_ms = 0U;
+    }
+    if (hil_link::stale(now_ms, g_hil_last_gnss_ms, hil_link::kGnssTimeoutMs))
+    {
+      // GNSS 停发：撤销 valid，navigation_task 自动回落到无 GNSS 退化路径，
+      // 而不是每 5ms 把同一帧旧位置当新历元反复灌进 EKF。
+      g_hil_gnss.valid = false;
+      g_hil_last_gnss_ms = 0U;
+    }
+    if (hil_link::stale(now_ms, g_hil_last_baro_ms, hil_link::kBaroTimeoutMs))
+    {
+      // 气压停发：清时间戳，让 navigation_task 的气压观测门控生效，
+      // 避免同一个高度值被反复观测把估计「钉住」。
+      g_hil_last_baro_ms = 0U;
     }
     return;
   }

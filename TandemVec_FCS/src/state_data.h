@@ -813,6 +813,14 @@ extern bool g_hil_mode;
 // 用途：上位机崩溃/拔线时让 isLinkUp 自动转 false，避免飞控保持解锁。
 extern uint32_t g_hil_last_rc_ms;
 
+// HIL 各路注入数据的最后到达时刻（millis）。0 = 还没收到过。
+// 为什么需要：只停某一路时（例如 IMU 停发但遥控仍在发），飞控会拿着冻结的
+// 旧值继续积分与控制，表现得像「系统很稳」。这种虚假收敛比明显发散更难发现，
+// 所以每一路都要有自己的新鲜度门限，不能只靠遥控超时兜底。
+extern uint32_t g_hil_last_imu_ms;
+extern uint32_t g_hil_last_gnss_ms;
+extern uint32_t g_hil_last_baro_ms;
+
 // HIL GNSS 注入。字段刻意与导航实际消费面对齐，不复制 UBX 全部诊断字段。
 // 单独定义而不是复用 hil_link::GnssFrame，是因为 state_data.h 被 hil_link.h 依赖，
 // 反向 include 会成环。

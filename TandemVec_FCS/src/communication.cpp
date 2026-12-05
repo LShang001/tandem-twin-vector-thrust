@@ -984,7 +984,7 @@ void handleAnoCom()
   // ★ 2026-11-05：USB 调试口（Serial8）DBG 入口——没有数传接线时也能进控制台。
   // Serial8 只用于 printf 输出、不承载 AnoCom 帧，因此可直接 read（无需 Serial6 的
   // peek/帧头保护）；进入后 s_dbg_port 指向 Serial8，命令回显与打印都走 USB。
-  if (!s_dbg_mode) {
+  if (!s_dbg_mode && !g_hil_mode) {
     while (Serial8.available() && !s_dbg_mode) {
       const int c = Serial8.peek();
       // AnoCom 帧头：停止消费，整帧留给 AnoComUsb.receiveData() 解析
@@ -1083,15 +1083,23 @@ void handleAnoCom()
 #ifdef BFS_ANOCOM_ON_USB
   // ★ USB 调试口的 AnoCom 上行（参数读写/变量请求）：匿名上位机插 USB 也能调参。
   //   下行遥测仍只走 Serial6（避免 USB 口被 200Hz 遥测占满、影响 DBG 文本可读性）。
-  static bool usb_rx_callback_registered = false;
-  if (!usb_rx_callback_registered)
+  // ★ HIL 模式下必须跳过：Serial8 此刻是 HIL 二进制注入口，receiveData() 会
+  //   while(available) 读空缓冲区去找 0xAB 帧头，把 HIL 帧的字节整批吃掉。
+  //   它和上面的 DBG 扫描器、handleImuTask 的 hil_link::poll 是同一个口上的
+  //   三个消费者，谁也拿不到完整数据；任务按注册顺序执行，所以丢帧取决于
+  //   哪一拍先到期——表现为随机的注入丢失，而不是稳定失败。
+  if (!g_hil_mode)
   {
-    AnoComUsb.setRxCallback(onAnoRxFrame);
-    usb_rx_callback_registered = true;
+    static bool usb_rx_callback_registered = false;
+    if (!usb_rx_callback_registered)
+    {
+      AnoComUsb.setRxCallback(onAnoRxFrame);
+      usb_rx_callback_registered = true;
+    }
+    s_ano_port = &AnoComUsb;
+    AnoComUsb.receiveData();
+    s_ano_port = &AnoCom;
   }
-  s_ano_port = &AnoComUsb;
-  AnoComUsb.receiveData();
-  s_ano_port = &AnoCom;
 #endif
   // ★ 2026-08-10 上行自愈：_rxIndex 半帧冻结（available()=0 时退出循环，
   //   _rxIndex 卡 1-7 → 后续帧头错位永凑不齐 → 上行哑火，下行照发）。
@@ -3755,20 +3763,49 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
     }
     if (strcmp(arg, "on") == 0)
     {
-      g_hil_mode = true;
-      s_dbg_port->println(F("[DBG] HIL ON: injection active, telemetry resumed"));
-      // ★ 必须退出 DBG：handleAnoCom 在 s_dbg_mode 为真时直接 return，
-      //   遥测（含 0xF1 与 HIL 下行帧）全部停发。实测留在 DBG 里时
-      //   Serial5 转发正常（另一任务）但 0x81/0xF1 恒为 0。
-      //   HIL 的下行是直接 Serial8.write，不依赖 s_dbg_port，所以退出 DBG 后照样发。
-      s_dbg_mode = false;
-      s_dbg_port = &Serial6;
-      s_dbg_last_activity_ms = 0;
-      anoVarsListCancel();
+      // ★ 解锁状态下拒绝进入 HIL（2026-12-05）。
+      //   HIL 会把姿态来源从真实 IMU 换成 Serial8 注入，飞行中误触发等于
+      //   瞬间切断 IMU——与 DBG 入口、param set 同一口径，这里不能例外。
+      if (g_is_unlocked)
+      {
+        s_dbg_port->println(F("[DBG] 已解锁，拒绝进入 HIL（会切断真实 IMU）"));
+      }
+      else
+      {
+        // 清掉上一次会话的残留：GNSS 注入值、四路时间戳、解析器半帧。
+        // 不清的话 hil off 再 hil on 时，第一拍会把旧位置当新历元灌进 EKF，
+        // 而半帧残留会让首帧 CRC 对不上（最多丢一帧，但不该靠运气）。
+        g_hil_gnss = HilGnssInjection{};
+        g_hil_last_rc_ms = 0U;
+        g_hil_last_imu_ms = 0U;
+        g_hil_last_gnss_ms = 0U;
+        g_hil_last_baro_ms = 0U;
+        hil_link::resetParser();
+        isLinkUp = false;  // 等注入帧重新建立链路，不继承上一次的解锁态
+        g_hil_mode = true;
+        s_dbg_port->println(F("[DBG] HIL ON: injection active, telemetry resumed"));
+        // ★ 必须退出 DBG：handleAnoCom 在 s_dbg_mode 为真时直接 return，
+        //   遥测（含 0xF1 与 HIL 下行帧）全部停发。实测留在 DBG 里时
+        //   Serial5 转发正常（另一任务）但 0x81/0xF1 恒为 0。
+        //   HIL 的下行是直接 Serial8.write，不依赖 s_dbg_port，所以退出 DBG 后照样发。
+        s_dbg_mode = false;
+        s_dbg_port = &Serial6;
+        s_dbg_last_activity_ms = 0;
+        anoVarsListCancel();
+      }
     }
     else if (strcmp(arg, "off") == 0)
     {
       g_hil_mode = false;
+      // 退出即清干净：残留的 GNSS 注入值与时间戳会让下一次 hil on 带上旧状态，
+      // 半帧残留会让首帧解析错位。isLinkUp 一并复位，等真实接收机重新建立。
+      g_hil_gnss = HilGnssInjection{};
+      g_hil_last_rc_ms = 0U;
+      g_hil_last_imu_ms = 0U;
+      g_hil_last_gnss_ms = 0U;
+      g_hil_last_baro_ms = 0U;
+      hil_link::resetParser();
+      isLinkUp = false;
       s_dbg_port->println(F("[DBG] HIL OFF: Serial8 back to debug console"));
     }
     else

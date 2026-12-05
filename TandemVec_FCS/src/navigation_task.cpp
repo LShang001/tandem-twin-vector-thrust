@@ -51,6 +51,7 @@ void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us);
 #include "QuaternionMath.h"
 #include "imu_odr_config.h"   // IMU 采样率唯一真源（健康判据的期望速率由它派生）
 #include "accel_observer.h"   // 三轴运动加速度观测器（只读观测量，供上位机制导）
+#include "hil_link.h"         // HIL 注入的新鲜度判据（气压观测门控用 stale/kBaroTimeoutMs）
 
 #include "ins_gnss_dynamic_weight.h"
 #include "ins_rtk_vertical_trust.h"
@@ -3888,8 +3889,17 @@ void handleNavigationSystem()
       const bool baro_off_by_rtk = false;
 #endif
 
+      // HIL 气压新鲜度：注入停发后不能再把同一个高度值反复当观测。
+      // 不做这一条时，上位机一停发气压，EKF 就每 40ms 把冻结值喂一次，
+      // 高度被「钉」在最后那个点上——表现成完美收敛，其实没有任何新信息。
+      // 非 HIL 时恒为 true，实飞路径一个分支都不多。
+      const bool hil_baro_fresh =
+          !g_hil_mode ||
+          (!hil_link::stale(millis(), g_hil_last_baro_ms, hil_link::kBaroTimeoutMs) &&
+           g_hil_last_baro_ms != 0U);
+
       double baro_absolute_altitude_m = 0.0;
-      if (!baro_gated && !baro_off_by_rtk &&
+      if (!baro_gated && !baro_off_by_rtk && hil_baro_fresh &&
           InsComputeAbsoluteBaroAltitude(
               origin_alt_m, baro_altitude, &baro_absolute_altitude_m))
       {

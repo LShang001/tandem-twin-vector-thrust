@@ -168,6 +168,95 @@ int main()
     CHECK(!hil_link::poll(gu2).gnss.valid, "GNSS CRC 错帧被拒收");
   }
 
+  printf("\n== stale：多路独立超时 ==\n");
+  CHECK(!hil_link::stale(1000, 0, hil_link::kImuTimeoutMs), "last=0 不判超时");
+  CHECK(!hil_link::stale(1100, 1000, hil_link::kImuTimeoutMs), "差值 100 恰等于门限不超时");
+  CHECK(hil_link::stale(1101, 1000, hil_link::kImuTimeoutMs), "差值 101 > 100 超时");
+  CHECK(hil_link::kImuTimeoutMs < hil_link::kGnssTimeoutMs,
+        "IMU 门限比 GNSS 紧（1600Hz vs 10Hz）");
+  CHECK(!hil_link::stale(500, 0, hil_link::kBaroTimeoutMs), "气压从未收到时不判超时");
+  CHECK(hil_link::stale(0x00000060u, 0xFFFFFFF0u, hil_link::kImuTimeoutMs),
+        "回绕后差值 112ms > 100 判超时");
+
+  printf("\n== resetParser：丢掉上一次的半帧 ==\n");
+  {
+    // 构造一条合法 IMU 帧，先只喂前 10 字节让状态机停在 WAIT_PAYLOAD
+    float up[6] = {0.1f, 0.2f, 0.3f, 0.0f, 0.0f, -9.79f};
+    uint8_t body[hil_link::kUpImuLen + 2];
+    body[0] = hil_link::kTypeUpImu;
+    body[1] = hil_link::kUpImuLen;
+    memcpy(&body[2], up, hil_link::kUpImuLen);
+    const uint16_t c = hil_link::crc16(body, hil_link::kUpImuLen + 2);
+    uint8_t frame[64];
+    frame[0] = hil_link::kHead0;
+    frame[1] = hil_link::kHead1;
+    memcpy(&frame[2], body, hil_link::kUpImuLen + 2);
+    frame[4 + hil_link::kUpImuLen] = static_cast<uint8_t>(c >> 8);
+    frame[5 + hil_link::kUpImuLen] = static_cast<uint8_t>(c & 0xFF);
+    const int frameLen = 6 + hil_link::kUpImuLen;
+
+    Uart half;
+    half.data = frame; half.len = 10; half.pos = 0;
+    hil_link::poll(half);  // 停在载荷中途
+
+    hil_link::resetParser();  // 不 reset 的话，下次整帧会被拼进这半条 → CRC 必错
+    Uart full;
+    full.data = frame; full.len = frameLen; full.pos = 0;
+    CHECK(hil_link::poll(full).imu.valid, "resetParser 后完整帧正常解析");
+  }
+
+  printf("\n== 文本逃生：Serial8 上的 hil off ==\n");
+  {
+    hil_link::resetParser();
+    const char *cmd = "hil off\n";
+    Uart u;
+    u.data = reinterpret_cast<const uint8_t *>(cmd);
+    u.len = 8; u.pos = 0;
+    const hil_link::UpFrame r = hil_link::poll(u);
+    CHECK(r.exit_requested, "收到 \"hil off\\n\" 置 exit_requested");
+    CHECK(!r.imu.valid, "退出请求自身不携带数据帧");
+  }
+  {
+    hil_link::resetParser();
+    const char *cmd = "hil on\n";
+    Uart u;
+    u.data = reinterpret_cast<const uint8_t *>(cmd);
+    u.len = 7; u.pos = 0;
+    CHECK(!hil_link::poll(u).exit_requested, "\"hil on\" 不触发退出");
+  }
+  {
+    hil_link::resetParser();
+    const char *cmd = "HIL OFF\n";
+    Uart u;
+    u.data = reinterpret_cast<const uint8_t *>(cmd);
+    u.len = 8; u.pos = 0;
+    CHECK(!hil_link::poll(u).exit_requested, "大写不触发（协议固定小写）");
+  }
+  {
+    // 文本命令与二进制帧在同一批字节里：两者都要正确处理，互不吞掉
+    hil_link::resetParser();
+    float up[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -9.79f};
+    uint8_t body[hil_link::kUpImuLen + 2];
+    body[0] = hil_link::kTypeUpImu;
+    body[1] = hil_link::kUpImuLen;
+    memcpy(&body[2], up, hil_link::kUpImuLen);
+    const uint16_t c = hil_link::crc16(body, hil_link::kUpImuLen + 2);
+    uint8_t mix[80];
+    const char *cmd = "hil off\n";
+    memcpy(mix, cmd, 8);
+    mix[8] = hil_link::kHead0;
+    mix[9] = hil_link::kHead1;
+    memcpy(&mix[10], body, hil_link::kUpImuLen + 2);
+    mix[12 + hil_link::kUpImuLen] = static_cast<uint8_t>(c >> 8);
+    mix[13 + hil_link::kUpImuLen] = static_cast<uint8_t>(c & 0xFF);
+    const int mixLen = 14 + hil_link::kUpImuLen;
+    Uart u;
+    u.data = mix; u.len = mixLen; u.pos = 0;
+    const hil_link::UpFrame r = hil_link::poll(u);
+    CHECK(r.exit_requested, "混排时文本命令被识别");
+    CHECK(r.imu.valid, "混排时二进制帧也完整解析");
+  }
+
   printf("\n");
   if (g_fail == 0)
   {

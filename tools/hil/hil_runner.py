@@ -262,6 +262,16 @@ class HilRunner:
         self.ser.dsrdtr = False
         self.ser.rtscts = False
         self.ser.open()
+        # ★ 先尝试退出上一次可能残留的 HIL 模式（固件在 WAIT_H0 里认这条文本）。
+        #   上一次会话异常退出（进程被杀、线松了、板子没复位）时，固件会停在
+        #   HIL 模式并以 50 Hz 持续回帧，直接等静默只能白等 12 s，然后强发的
+        #   DBG / hil on 又被二进制解析器当垃圾吃掉，连接必失败。板子正常时这行
+        #   只是被 DBG 扫描器忽略，无副作用。
+        try:
+            self.ser.write(b"hil off\n")
+            time.sleep(0.05)
+        except Exception:
+            pass
         # ★ 等启动日志发完再发命令：板子上电要打印 UBX 配置、磁力计、IMU 等
         #   四百多字节，固定 sleep 后发 hil on 会被日志吃掉（实测收到 481 B
         #   启动日志但无 HIL ON 回应）。判据改成「连续 0.6 s 无新字节」。
@@ -324,13 +334,32 @@ class HilRunner:
         return None
 
     def close(self):
+        """退出 HIL 并关闭串口。
+
+        2026-12-05 修复：原实现只写 hil off\\n 就关闭，但 HIL 模式下 Serial8
+        是二进制协议口，文本命令无人受理，固件一直停在 HIL 模式。后果不是
+        多耗一点电——固件每 5 ms 回 46×3+74 字节，下一次 open() 的「等静默」
+        永远等不到（12 s 超时后强发 DBG / hil on，字节又被二进制解析器当垃圾
+        丢掉），实测表现就是「每次重连都必须先断电复位板子」。现在固件侧已认
+        这条文本命令，这里也读回确认，不再盲发。
+        """
         if self.ser:
+            confirmed = False
             try:
-                self.ser.write(b"hil off\n")
-                time.sleep(0.2)
+                for _ in range(3):
+                    self.ser.write(b"hil off\n")
+                    time.sleep(0.15)
+                    chunk = self.ser.read(4096)
+                    if chunk and b"HIL OFF" in chunk:
+                        confirmed = True
+                        break
             except Exception:
                 pass
-            self.ser.close()
+            print(f"  退出 HIL: {'已确认' if confirmed else '未确认（固件可能仍在 HIL 模式）'}")
+            try:
+                self.ser.close()
+            except Exception:
+                pass
             self.ser = None
 
     def stats(self):
