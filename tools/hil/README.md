@@ -66,7 +66,24 @@ CRC16 覆盖「类型 + 长度 + 载荷」，不含两个帧头字节。
 |---|---|
 | `hil_proto.py` | 协议编解码（与固件 `hil_link.h` 严格对应），含自测 |
 | `hil_runner.py` | 主循环：注入 + 回读 + plant 闭环 |
+| `check_proto_parity.py` | **协议一致性验证**：编译固件真实头文件与 Python 对拍，不需要板子 |
+| `proto_parity_check.cpp` | 上面那个验证用的固件侧取样程序 |
 | `deta100.py` | DETA100 编解码，**未采用**，保留作对比参考 |
+
+## 协议一致性验证（不需要板子）
+
+改完固件或上位机协议后先跑这个，再上板：
+
+```powershell
+py -3.12 tools/hil/check_proto_parity.py
+```
+
+它编译 `hil_link.h` 取 5 个 CRC 用例与上下行整帧 hex，与 `hil_proto.py` 逐字节比对。判据是 7 项全等 + 帧长正确（上行 60 hex、下行 92 hex）。改坏任一侧即 FAIL。
+
+**这个脚本会自己揭穿两类假绿**：
+
+- **陈旧字节码**：`hil_proto.py` 改动后若命中 `__pycache__` 里的旧 `.pyc`，import 出来的是旧实现。脚本设 `sys.dont_write_bytecode = True` 规避。
+- **输出截断**：两边 hex 都被截断后可能恰好相等。脚本加帧长度断言，长度不对直接判 FAIL。
 
 固件侧：`TandemVec_FCS/src/hil_link.h`（协议与状态机）、`sensor_imu.cpp`（注入）、`communication.cpp`（下行帧 + `hil` 命令）、`state_data.h/cpp`（`g_hil_mode`）。
 
