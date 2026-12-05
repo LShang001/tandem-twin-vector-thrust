@@ -34,6 +34,7 @@
 #include "OnboardMavProtocol.h" // 机载链帧语义纯函数层（宿主测试共用同一份判定）
 #include "mavlink_rc.h"   // MAVLink RC 输入解析（与 CRSF 二选一，DBG `rcproto` 切换）
 #include "rc_mav_telem.h"
+#include "crash_log.h"      // HardFault 崩溃现场（RTC 备份寄存器）
 #include "param_store.h"  // 参数 Flash 持久化（bank2 扇区 0，2026-12-05） // RC=MAVLink 时的遥测下行（ELRS 翻译白名单消息）
 #include "ano_params.h"   // AnoCom 参数在线读写（0xE0/0xE1 完整实现）
 #include "ano_vars.h"     // 通用变量上报（0xF2 值帧 / 0xF3 清单 / DBG vars）
@@ -3688,6 +3689,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG]   id                - online ID: b=I名义/I实际, 激励, 建议Kp (飞完标定动作后读)"));
         serial.println(F("[DBG]   ver               - version info"));
         serial.println(F("[DBG]   rstcause          - last reset source (power-on / watchdog / software)"));
+        serial.println(F("[DBG]   crash [clear|test] - HardFault 崩溃现场（PC/CFSR/BFAR，复位后保留）"));
         serial.println(F("[DBG]   flow              - optical flow sensor auto-detect status"));
         serial.println(F("[DBG]   flowdump <ms>     - dump UART7 flow bytes (115200, max 2000ms)"));
         serial.println(F("[DBG]   gpsproto [ubx|nmea|auto] [baud] - GNSS 解析协议查看/切换"));
@@ -5340,6 +5342,68 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         if (rsr & RCC_RSR_LPWRRSTF) serial.print(F("低功耗复位 "));
         serial.println();
         RCC->RSR |= RCC_RSR_RMVF;
+      }
+      else if (strncmp(line, "crash", 5) == 0)
+      {
+        // 2026-12-05：HardFault 崩溃现场（RTC 备份寄存器，复位后保留）。
+        // test 会故意触发总线错误并复位，仅在地面、未解锁时允许。
+        const char *csub = line + 5;
+        while (*csub == ' ')
+        {
+          ++csub;
+        }
+        if (strncmp(csub, "clear", 5) == 0)
+        {
+          crashlog::clear();
+          serial.println(F("[DBG] crash record cleared"));
+          return;
+        }
+        if (strncmp(csub, "test", 4) == 0)
+        {
+          if (g_is_unlocked)
+          {
+            serial.println(F("[DBG] 已解锁，拒绝触发测试崩溃"));
+            return;
+          }
+          serial.println(F("[DBG] 故意触发 HardFault，板子将复位，随后读 crash 查看记录"));
+          serial.flush();
+          delay(50);
+          // 0xFFFFFFFF 无映射，必然总线错误 → HardFault
+          *(volatile uint32_t *)0xFFFFFFFFUL = 0xDEADBEEFUL;
+          return;
+        }
+        crashlog::CrashRecord cr;
+        if (!crashlog::load(cr))
+        {
+          serial.println(F("[DBG] 无崩溃记录（上次启动以来正常）"));
+          return;
+        }
+        serial.print(F("[DBG] 上次崩溃: PC=0x"));
+        serial.print(cr.pc, HEX);
+        serial.print(F(" LR=0x"));
+        serial.print(cr.lr, HEX);
+        serial.print(F(" xPSR=0x"));
+        serial.println(cr.psr, HEX);
+        serial.print(F("[DBG] CFSR=0x"));
+        serial.print(cr.cfsr, HEX);
+        serial.print(F(" HFSR=0x"));
+        serial.print(cr.hfsr, HEX);
+        serial.print(F(" BFAR=0x"));
+        serial.print(cr.bfar, HEX);
+        serial.print(F(" MMFAR=0x"));
+        serial.println(cr.mfar, HEX);
+        serial.print(F("[DBG] 解读: "));
+        if (cr.cfsr & (1u << 9)) serial.print(F("精确总线错误 "));
+        if (cr.cfsr & (1u << 10)) serial.print(F("非精确总线错误 "));
+        if (cr.cfsr & (1u << 0)) serial.print(F("取指访问违规 "));
+        if (cr.cfsr & (1u << 1)) serial.print(F("数据访问违规 "));
+        if (cr.cfsr & (1u << 16)) serial.print(F("未定义指令 "));
+        if (cr.cfsr & (1u << 24)) serial.print(F("未对齐访问 "));
+        if (cr.cfsr & (1u << 25)) serial.print(F("除零 "));
+        if (cr.hfsr & (1u << 30)) serial.print(F("(FORCED:由其它故障升级)"));
+        serial.println();
+        serial.print(F("[DBG] 定位: arm-none-eabi-addr2line -e firmware.elf -f -p 0x"));
+        serial.println(cr.pc, HEX);
       }
       else if (strncmp(line, "exit", 4) == 0) {
         serial.println(F("[DBG] Debug mode OFF. Back to telemetry."));
