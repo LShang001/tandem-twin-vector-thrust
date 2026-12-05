@@ -5467,6 +5467,21 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(g_ekf_tilt_sigma_deg, 2);
         serial.print(F("deg conv="));
         serial.println(g_ekf_converged ? 1 : 0);
+        // 磁矢量观测的融合/拒绝累计：拒绝率持续偏高说明标定、外磁干扰或门限问题。
+        {
+          const uint32_t mf = nav_ekf.mag_vector_fused_count();
+          const uint32_t mr = nav_ekf.mag_vector_reject_count();
+          const uint32_t mt = mf + mr;
+          serial.print(F("[DBG] mag fused="));
+          serial.print(mf);
+          serial.print(F(" reject="));
+          serial.print(mr);
+          serial.print(F(" total="));
+          serial.print(mt);
+          serial.print(F(" reject_pct="));
+          serial.print(mt > 0 ? (100.0f * static_cast<float>(mr) / static_cast<float>(mt)) : 0.0f, 1);
+          serial.println();
+        }
       }
       else if (strncmp(line, "exit", 4) == 0) {
         serial.println(F("[DBG] Debug mode OFF. Back to telemetry."));
