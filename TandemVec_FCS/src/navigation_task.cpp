@@ -1979,7 +1979,15 @@ void handleNavigationSystem()
 #else
   const bool prelaunch_align_ok = false;
 #endif
+  // ★ HIL 模式下静止确认恒为 false。
+  //   静止判据基于 IMU 方差，而 HIL 的 plant 在自由落体时比力恒为 0（失重，
+  //   物理上正确），方差也是 0——飞控会把自由落体判成静止。一旦判成静止，
+  //   ZUPT 会把速度强制归零、高度永不积分；同时气压观测因 innovation 过大被
+  //   NIS 拒收，形成死锁。实测：plant 落地 15 m，estimated_height 纹丝不动。
+  //   这条门会一并禁掉 ZUPT、静止重力辅助、静态陀螺零偏与静止零位移保持。
+  //   真实飞行不会自由落体，HIL 外的行为不变。
   bool is_static_confirmed =
+      !g_hil_mode &&
       (static_det.confirmed_static || prelaunch_align_ok) &&
       s_imu_health.staticAidsAllowed();
   // 诊断镜像：静止检测状态（DBG `ekfbias` 读，判「静止校准有没有真正触发」）
