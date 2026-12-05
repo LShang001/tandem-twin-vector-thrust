@@ -285,6 +285,29 @@ IMU/GNSS，气压不在模拟范围内；真实飞行不受影响。</p>
 <p><strong>仍存在</strong>：油门在 0% 与 100%
 之间跳、高度环振荡。这是控制环增益/模式的问题，不是台架接线问题——台架的职责（把
 plant 真值喂进飞控、把执行器输出读回）已经成立。</p>
+<h2 id="遥控注入支持-crsf-透传2026-12-05-补">遥控注入支持 CRSF
+透传（2026-12-05 补）</h2>
+<p>最初用自定义 0x02 直接写 aw_rc_values，只验证「通道值进得去」，绕过了
+CRSF 解析器。补了 0x04 透传原始 CRSF
+字节，把帧头/地址表/长度校验/CRC8/11bit 解包/onPacketChannels
+整条链一起验。</p>
+<h3 id="为什么要改库">为什么要改库</h3>
+<p>CrsfSerial 构造时绑死 HardwareSerial&amp;，_port 不能运行时更换；HIL
+注入口是 Serial8、真实遥控口是 Serial1。给库加了 injectBytes()
+公开入口，逐字节逻辑与 handleSerialIn() 一致（只换数据源），末尾同样跑
+checkPacketTimeout() / checkLinkDown()。正常飞行路径不受影响，仍只走
+loop() -&gt; handleSerialIn() -&gt; _port.read()。</p>
+<h3 id="对拍">对拍</h3>
+<p>crsf_hex 逐字节一致：</p>
+<p><code>C818167BEF7DEFBDF7BEF7DEFBDF7BEF7DEFBDF7BEF7DEFBDF5D</code></p>
+<p>协议一致性验证从 9 项扩到 10 项。PWM 988→172、2012→1810、中位
+1500→991，与固件 sendCrsfRcChannels 同一公式。</p>
+<h3 id="实测">实测</h3>
+<p><code>python tools\hil\hil_runner.py --port COM13 --mode closedloop --seconds 10 --arm --gnss --rc-proto crsf</code></p>
+<p><code>遥控注入：CH5=1800（解锁） CH3=1500 CH7=2000，50.0Hz t= 4.0s motF=63.5% motR=63.6% alt=0.52m t= 8.0s motF= 0.0% motR= 0.1% alt=0.12m 统计: IMU 1999 帧、遥控 500 帧、GNSS 100 帧、状态 511 帧、0xF1 511 帧、Serial5 1022 帧、CRC 错 0</code></p>
+<p>解锁生效（电机 0% → 63.5%）就证明 aw_rc_values 是被 CRSF
+解析器写入的——解析失败时该数组不会被写，isLinkUp
+也起不来，飞控不会进控制分支。</p>
 <h2 id="本轮修掉的四个真-bug都是实测才暴露的">本轮修掉的四个真
 bug（都是实测才暴露的）</h2>
 <table>
@@ -333,5 +356,5 @@ class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb7-
 <span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cd</span> D<span class="op">:</span>\tandem-twin-vector-thrust</span>
 <span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 17:22</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 17:31</footer></article></body>
 </html>
