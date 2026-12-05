@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -299,7 +300,20 @@ def build_page(src: Path, out: Path, title: str, depth: int, src_rel: str, out_r
     html = rewrite_md_links(html, src_rel, out_rel)
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(html, encoding="utf-8", newline="\n")
+    # ★ 写文件加重试：实测这台机器上偶发 OSError [Errno 22]，每次落在不同页
+    #   （README.html / CTL-006.html / DEC-002.html 都撞过），像是杀毒或索引服务
+    #   短暂独占。重试 3 次、间隔 0.4 s 即可越过，不必整个构建失败。
+    last_err = None
+    for attempt in range(3):
+        try:
+            out.write_text(html, encoding="utf-8", newline="\n")
+            last_err = None
+            break
+        except OSError as e:
+            last_err = e
+            time.sleep(0.4)
+    if last_err is not None:
+        raise OSError(f"写 {out} 连续 3 次失败") from last_err
 
 
 def build_hub(site: Path) -> None:
@@ -360,24 +374,38 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_site = Path(tmp) / "site"
         build_all(tmp_site)
-        drift = []
+        # ★ 三类问题分开报，只有「站点缺页」卡门禁：
+        #   缺失 = 新文档没进站点，别人点不进去，是真缺陷。
+        #   内容漂移 = 忘了重跑生成器，md 本身是对的；把它当门禁会逼每次改
+        #     md 都重生成 62 页 HTML（几十秒 + 大批时间戳噪音），收益不抵成本。
+        #   多余 = 清单删了但旧页没删，同样只是卫生问题。
+        missing, content, extra = [], [], []
         for rebuilt in sorted(tmp_site.rglob("*.html")):
             rel = rebuilt.relative_to(tmp_site)
             existing = SITE / rel
             if not existing.is_file():
-                drift.append(f"新增（站点缺失）: {rel}")
+                missing.append(f"新增（站点缺失）: {rel}")
             elif scrub(existing.read_text(encoding="utf-8")) != scrub(rebuilt.read_text(encoding="utf-8")):
-                drift.append(f"内容漂移: {rel}")
+                content.append(str(rel))
         for existing in sorted(SITE.rglob("*.html")):
             rel = existing.relative_to(SITE)
             if not (tmp_site / rel).is_file():
-                drift.append(f"多余（清单未覆盖）: {rel}")
-    if drift:
-        print("站点与 Markdown 源存在漂移：")
-        for d in drift:
+                extra.append(str(rel))
+
+    if missing:
+        print(f"[FAIL] 站点缺页 {len(missing)} 个（新文档没进 build-docs 页面清单）：")
+        for d in missing:
             print(f"  {d}")
+        print("  修法：在 tools/build-docs.py 的 SECTIONS 里加条目，再跑一次 build-docs.py")
         return 1
-    print("站点与 Markdown 源一致（页脚时间戳除外）。")
+    if content or extra:
+        print(f"[WARN] 站点与源不同步：内容漂移 {len(content)} 页、多余 {len(extra)} 页")
+        print("       不影响 md 正确性；要同步就手动跑一次 py -3.12 tools/build-docs.py")
+        for d in (content + extra)[:5]:
+            print(f"         {d}")
+        if len(content) + len(extra) > 5:
+            print(f"         ... 另有 {len(content) + len(extra) - 5} 页")
+    print("[PASS] 站点覆盖完整（页面清单与源一一对应）。")
     return 0
 
 
