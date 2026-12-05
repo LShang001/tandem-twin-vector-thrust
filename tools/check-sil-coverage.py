@@ -56,6 +56,8 @@ EXEMPT: dict[str, str] = {
     "task_scheduler.cpp": "TIM8 调度器，SIL 用确定步长循环替代",
     "ano_vars.cpp": "遥测变量表，与算法无关",
     "ano_params.cpp": "参数注册表；fw_algo 单独追加，SIL 侧不编",
+    "crash_log.cpp": "HardFault 现场写 RTC 备份寄存器，需真实异常与备份域；SIL 不触发硬件异常",
+    "param_store.cpp": "参数写内部 Flash（bank2 扇区 0），需真实 Flash 驱动；SIL 不落盘",
 }
 
 

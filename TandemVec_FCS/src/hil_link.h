@@ -9,7 +9,8 @@
  *          继承进台架。本链路自带标准 CRC16 全表，帧头 0xAA 0x55 与 DBG 的 ASCII
  *          文本可区分，上下行对称。
  *
- * @frame   上行 AA 55 01 LEN <payload> CRC16(大端)
+ * @frame   机体系 FRD（上行 IMU 的角速度与加速度）；NED（上行 GNSS 的速度）；
+ *          下行执行器为指令量、姿态为欧拉角。帧结构本身与坐标系无关。
  *          下行 AA 55 81 LEN <payload> CRC16(大端)
  *          上行 payload: 6 x float32 小端 = gyro_x,y,z(rad/s) + accel_x,y,z(m/s^2)
  *          下行 payload: 10 x float32 小端 =
