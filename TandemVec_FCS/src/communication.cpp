@@ -3690,6 +3690,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG]   ver               - version info"));
         serial.println(F("[DBG]   rstcause          - last reset source (power-on / watchdog / software)"));
         serial.println(F("[DBG]   crash [clear|test] - HardFault 崩溃现场（PC/CFSR/BFAR，复位后保留）"));
+        serial.println(F("[DBG]   ekf               - EKF 15 状态 sigma + GNSS 残差/门控 + 收敛判据"));
         serial.println(F("[DBG]   flow              - optical flow sensor auto-detect status"));
         serial.println(F("[DBG]   flowdump <ms>     - dump UART7 flow bytes (115200, max 2000ms)"));
         serial.println(F("[DBG]   gpsproto [ubx|nmea|auto] [baud] - GNSS 解析协议查看/切换"));
@@ -5404,6 +5405,53 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println();
         serial.print(F("[DBG] 定位: arm-none-eabi-addr2line -e firmware.elf -f -p 0x"));
         serial.println(cr.pc, HEX);
+      }
+      else if (strcmp(line, "ekf") == 0)
+      {
+        // 2026-12-05：EKF 内部可观测。协方差、关键 sigma、GNSS 残差与门控状态
+        // 以前只能通过 SIL 推测，实机读不到；这里一次读全，供估计器问题定量归因。
+        // 状态序：0-2 pos(NED)，3-5 vel(NED)，6-8 att(r,p,y)，9-11 ba，12-14 bg。
+        static const char *const kStateNames[15] = {
+            "pos_n", "pos_e", "pos_d",
+            "vel_n", "vel_e", "vel_d",
+            "att_r", "att_p", "att_y",
+            "ba_x",  "ba_y",  "ba_z",
+            "bg_x",  "bg_y",  "bg_z"};
+        serial.print(F("[DBG] ekf sigma:"));
+        for (int i = 0; i < 15; ++i)
+        {
+          const float s = std::sqrt(std::fmax(nav_ekf.covariance_diag(i), 0.0f));
+          serial.print(' ');
+          serial.print(kStateNames[i]);
+          serial.print('=');
+          // 位置用 2 位小数（米），其余 4 位（m/s、rad、m/s²、rad/s 量级更小）
+          serial.print(s, i < 3 ? 2 : 4);
+        }
+        serial.println();
+        serial.print(F("[DBG] yaw_sig="));
+        serial.print(nav_ekf.yaw_sigma_rad() * 57.29578f, 2);
+        serial.print(F("deg tilt_sig="));
+        serial.print(nav_ekf.tilt_sigma_rad() * 57.29578f, 2);
+        serial.print(F("deg bg_sig="));
+        serial.print(nav_ekf.gyro_bias_sigma_radps(), 5);
+        serial.print(F(" healthy="));
+        serial.println(nav_ekf.covariance_is_healthy() ? 1 : 0);
+        serial.print(F("[DBG] gnss resid_pos="));
+        serial.print(nav_ekf.gnss_resid_pos_ne_m(), 2);
+        serial.print(F("m resid_vel="));
+        serial.print(nav_ekf.gnss_resid_vel_ne_mps(), 2);
+        serial.print(F("m/s gate_pos_out="));
+        serial.print(nav_ekf.gnss_gate_pos_outlier() ? 1 : 0);
+        serial.print(F(" gate_vel_out="));
+        serial.println(nav_ekf.gnss_gate_vel_outlier() ? 1 : 0);
+        serial.print(F("[DBG] converge pos_sig="));
+        serial.print(g_ekf_pos_sigma_m, 2);
+        serial.print(F("m vel_sig="));
+        serial.print(g_ekf_vel_sigma_mps, 2);
+        serial.print(F("m/s tilt="));
+        serial.print(g_ekf_tilt_sigma_deg, 2);
+        serial.print(F("deg conv="));
+        serial.println(g_ekf_converged ? 1 : 0);
       }
       else if (strncmp(line, "exit", 4) == 0) {
         serial.println(F("[DBG] Debug mode OFF. Back to telemetry."));
