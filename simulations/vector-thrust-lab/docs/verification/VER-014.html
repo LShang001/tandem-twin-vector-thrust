@@ -364,6 +364,65 @@ N</td>
 <p><strong>决定性隔离实验</strong>：在真实 HIL 循环里把 plant
 输入换成硬编码 100%，plant 上升 114 m；换回飞控回传值则下落。差异不在
 plant，在飞控侧的位置锚定。</p>
+<h2
+id="定高闭环的完整根因链五层逐层剥开">定高闭环的完整根因链（五层，逐层剥开）</h2>
+<p>定高从「不跟随」到「稳定悬停」，是五个独立缺陷叠加：</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>缺陷</th>
+<th>现象</th>
+<th>修法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>GNSS 注入 pvt_tow_ms 固定 0</td>
+<td>只有第一帧进 EKF，其余被 duplicate iTOW 丢掉</td>
+<td>改用 millis()</td>
+</tr>
+<tr>
+<td>2</td>
+<td>气压观测整块跳过（上一轮的临时补丁）</td>
+<td>高度只剩 10 Hz GNSS 观测</td>
+<td>改为注入气压（协议 0x05），恢复观测</td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>static_pos_hold</strong></td>
+<td>位置被锚死在原点，气压与 GNSS 全被覆盖</td>
+<td>HIL 模式禁用（!g_hil_mode）</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>is_static_confirmed → ZUPT</strong></td>
+<td>比力恒 0（自由落体）被判成静止，ZUPT
+把速度强制归零，高度永不积分</td>
+<td>HIL 模式禁整个静止确认</td>
+</tr>
+<tr>
+<td>5</td>
+<td><strong>GNSS 速度差分间隔用错</strong></td>
+<td>用 plant 步长 5 ms 去除 0.1 s 的位置差，噪声放大 20 倍；注入垂速在
+−1.9~+6.1 m/s 乱跳</td>
+<td>按 GNSS 真实采样间隔差分</td>
+</tr>
+</tbody>
+</table>
+<p>第 3、4 条是同一个错误前提的两层：<strong>plant 自由落体时比力恒为
+0（失重，物理上正确），而飞控用它判静止</strong>。第 3 条是下游表现，第
+4 条才是上游根因——上一版只禁了 static_pos_hold，治标。</p>
+<p>第 5 条解释了最后的极限环：垂速噪声让 PID 一路撞 FlightCtrlParams.h
+的 lt_vel 限幅（out_min=-18.75、out_max=+12.5）。</p>
+<h3 id="修后实测-2">修后实测</h3>
+<p><code>t(s)   plant_d  est_h   v_up    acc_u   motF% 4.1   -0.11   +0.97   -1.19   -5.79   27.9 6.2   -0.15   +0.42   +2.81  -18.75    0.0 9.9   -0.13   +0.09   -0.46   -6.44   25.2 11.9   -0.17   +0.18   +1.95  -18.75    0.0</code></p>
+<p>高度从「14 秒掉到 −29 m」变成<strong>稳定在 −0.10~−0.17
+m</strong>（悬停 10–17 cm）。</p>
+<p><strong>仍未收敛的是电机</strong>：在 0% 与 58~74% 之间跳。垂速 _up
+仍有 ±2.8 m/s 抖动，PID
+持续撞限幅。这是高度环增益/滤波带宽与垂速估计质量的问题，属于飞控调参范围——台架侧的职责（注入真值、读回输出、闭环成立）已经完成。</p>
 <h2 id="本轮修掉的四个真-bug都是实测才暴露的">本轮修掉的四个真
 bug（都是实测才暴露的）</h2>
 <table>
@@ -412,5 +471,5 @@ class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb7-
 <span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cd</span> D<span class="op">:</span>\tandem-twin-vector-thrust</span>
 <span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 17:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 17:54</footer></article></body>
 </html>
