@@ -315,8 +315,11 @@ def main(argv):
     last_rc = 0.0
     last_status = None
     frames = 0
+    # 初始比力必须用 plant 自己的 g：固件 TandemVec_Config.h 是 9.79，
+    # 不是全球平均 9.80665。差 0.017 m/s² 看着小，但闭环里会被 EKF 读成常值偏置。
+    g_ref = plant.g if isinstance(plant, FwSilPlant) else G
     gyro = (0.0, 0.0, 0.0)
-    accel = (0.0, 0.0, -G)  # 静止：机体系比力约 (0,0,-g)
+    accel = (0.0, 0.0, -g_ref)  # 静止：机体系比力约 (0,0,-g)
 
     try:
         while time.time() - t0 < args.seconds:
@@ -333,7 +336,9 @@ def main(argv):
                 last_status = st
                 frames += 1
                 if plant is not None:
-                    gyro, accel = plant.step(st, step_dt)
+                    # plant 积分用固定步长：真实时间差会受调度抖动影响，
+                    # 拿抖动 dt 积分等于给 plant 引入随机扰动。
+                    gyro, accel = plant.step(st, dt)
                 if frames % int(args.rate) == 0:
                     print(
                         f"  t={now - t0:5.1f}s  vaneF={st.tvc_front_deg:+6.2f} "
