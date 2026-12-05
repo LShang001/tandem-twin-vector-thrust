@@ -65,8 +65,24 @@ struct TaskStats
   uint32_t late_count;         // 迟到次数（间隔 > 1.5×名义周期 = 漏拍）
   uint32_t missed_count;       // 上次 flag 未消费又被 ISR 置位的次数（真正丢执行）
   uint32_t nominal_period_us;  // 名义周期
+  // 2026-12-05：执行耗时直方图。只看平均和最大值会漏掉长尾——偶发 2~3ms 卡顿
+  // 在平均里被稀释，却足以打乱 5ms 周期任务。桶边界见 execUsBucket()。
+  uint16_t hist[8];
 };
 static TaskStats s_stats[MAX_TASKS] = {};
+
+/** 执行耗时归档到 8 个桶：250/500/750/1000/1500/2000/3000 us，末桶 >=3000 */
+static inline uint8_t execUsBucket(uint32_t us)
+{
+  if (us < 250U) return 0;
+  if (us < 500U) return 1;
+  if (us < 750U) return 2;
+  if (us < 1000U) return 3;
+  if (us < 1500U) return 4;
+  if (us < 2000U) return 5;
+  if (us < 3000U) return 6;
+  return 7;
+}
 
 // 任务耗时统计运行时开关（2026-12-05）：默认关闭——飞行时不打点、不累加，
 // 统计开销为零；需要观察调度时由 DBG `prof on` 或 `tasks` 命令开启。
@@ -181,6 +197,43 @@ void schedulerStatsPrint(arduino::Print &out)
   out.print(F("% 最大单轮="));
   out.print(s_loop_max_pass_us);
   out.println(F("us"));
+  schedulerStatsReset();
+}
+
+/**
+ * @brief 打印任务执行耗时直方图并复位窗口（DBG `tasks hist`）
+ * @param[out] out 输出流（DBG 串口或测试用 Print）
+ * @note 平均/最大值之外的第三种视角：长尾。偶发 2~3ms 卡顿在平均里被稀释，
+ *       但足以打乱 5ms 周期；直方图直接暴露这类分布。打印后同样复位窗口。
+ */
+void schedulerHistPrint(arduino::Print &out)
+{
+  const uint32_t window_ms = millis() - s_stats_window_start_ms;
+  out.print(F("[DBG] == 执行耗时直方图（us，窗口 "));
+  out.print(window_ms);
+  out.println(F("ms）=="));
+  out.println(F("[DBG] 名称          <250 <500 <750 <1k  <1.5k <2k  <3k  >=3k"));
+  for (uint8_t i = 0; i < taskCount; i++)
+  {
+    const TaskStats &st = s_stats[i];
+    if (st.run_count == 0)
+    {
+      continue;
+    }
+    const char *name = tasks[i].name != nullptr ? tasks[i].name : "-";
+    out.print(F("[DBG] "));
+    out.print(name);
+    for (uint8_t pad = static_cast<uint8_t>(strlen(name)); pad < 12; pad++)
+    {
+      out.print(' ');
+    }
+    for (uint8_t b = 0; b < 8; b++)
+    {
+      out.print(st.hist[b]);
+      out.print(' ');
+    }
+    out.println();
+  }
   schedulerStatsReset();
 }
 
@@ -488,6 +541,7 @@ void taskExecutor()
       const uint32_t exec_us = t1 - t0;
       st.run_count++;
       st.exec_sum_us += exec_us;
+      st.hist[execUsBucket(exec_us)]++;
       if (exec_us > st.exec_max_us)
       {
         st.exec_max_us = exec_us;

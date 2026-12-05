@@ -4040,8 +4040,23 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
           serial.println(F("[DBG] 任务统计已开启，2s 后再次执行 tasks 看完整窗口"));
           return;
         }
-        // 实际/名义Hz、耗时、间隔抖动、迟到、CPU负荷（打印后清零）
-        schedulerStatsPrint(serial);
+        // 2026-12-05：tasks hist 输出执行耗时直方图（看长尾），否则输出统计表
+        {
+          const char *tsub = line + 5;
+          while (*tsub == ' ')
+          {
+            ++tsub;
+          }
+          if (strncmp(tsub, "hist", 4) == 0)
+          {
+            schedulerHistPrint(serial);
+          }
+          else
+          {
+            // 实际/名义Hz、耗时、间隔抖动、迟到、CPU负荷（打印后清零）
+            schedulerStatsPrint(serial);
+          }
+        }
       }
       else if (strncmp(line, "prof", 4) == 0) {
         // 统计开关（2026-12-05）：默认全关，飞行零开销；地面按需开启。

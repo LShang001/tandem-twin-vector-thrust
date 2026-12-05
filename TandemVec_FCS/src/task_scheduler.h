@@ -63,6 +63,9 @@ bool addTaskNamed(void (*function)(), float interval, const char *name);
 /** @brief 当前统计窗口长度 [ms]（DBG tasks 消费后重置） */
 uint32_t schedulerWindowMs();
 
+// 任务执行耗时直方图打印（DBG `tasks hist`，打印后复位窗口）
+void schedulerHistPrint(arduino::Print &out);
+
 /**
  * @brief 任务耗时统计运行时开关（2026-12-05）
  *
