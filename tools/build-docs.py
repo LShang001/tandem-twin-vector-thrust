@@ -152,6 +152,8 @@ SECTIONS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
          "VER-012 目标达成度评估", "按目标三子句逐条对账：做到了什么、没做到什么、哪些做不到"),
         ("docs/07-验证与确认/VER-013-共轴随机与摄动测试-2026-11-04.md", "verification/VER-013.html",
          "VER-013 共轴随机种子与模型摄动测试", "随机种子分布与力臂/惯量摄动的敏感性边界"),
+        ("docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md", "verification/VER-014.html",
+         "VER-014 HIL 硬件在环台架实机验证", "Serial8 注入 IMU/遥控/GNSS 与 0xF1/Serial5 回读，含四个实测 bug"),
         ("docs/07-验证与确认/SAFE-001-初步安全计划.md", "verification/SAFE-001.html",
          "SAFE-001 初步安全计划", "纯软件仿真范围声明、软件层面风险与缓解、硬件化前瞻议题登记"),
     ]),

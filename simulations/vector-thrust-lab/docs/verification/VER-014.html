@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.12.1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>VER-014 HIL 硬件在环台架实机验证 ·
+纵列双发矢量推力飞行器</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    /* CSS for syntax highlighting */
+    html { -webkit-text-size-adjust: 100%; }
+    pre > code.sourceCode { white-space: pre; position: relative; }
+    pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+    pre > code.sourceCode > span:empty { height: 1.2em; }
+    .sourceCode { overflow: visible; }
+    code.sourceCode > span { color: inherit; text-decoration: inherit; }
+    div.sourceCode { margin: 1em 0; }
+    pre.sourceCode { margin: 0; }
+    @media screen {
+    div.sourceCode { overflow: auto; }
+    }
+    @media print {
+    pre > code.sourceCode { white-space: pre-wrap; }
+    pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+    }
+    pre.numberSource code
+      { counter-reset: source-line 0; }
+    pre.numberSource code > span
+      { position: relative; left: -4em; counter-increment: source-line; }
+    pre.numberSource code > span > a:first-child::before
+      { content: counter(source-line);
+        position: relative; left: -1em; text-align: right; vertical-align: baseline;
+        border: none; display: inline-block;
+        -webkit-touch-callout: none; -webkit-user-select: none;
+        -khtml-user-select: none; -moz-user-select: none;
+        -ms-user-select: none; user-select: none;
+        padding: 0 4px; width: 4em;
+        color: #aaaaaa;
+      }
+    pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+    div.sourceCode
+      {   }
+    @media screen {
+    pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+    }
+    code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+    code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+    code span.at { color: #7d9029; } /* Attribute */
+    code span.bn { color: #40a070; } /* BaseN */
+    code span.bu { color: #008000; } /* BuiltIn */
+    code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+    code span.ch { color: #4070a0; } /* Char */
+    code span.cn { color: #880000; } /* Constant */
+    code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+    code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+    code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+    code span.dt { color: #902000; } /* DataType */
+    code span.dv { color: #40a070; } /* DecVal */
+    code span.er { color: #ff0000; font-weight: bold; } /* Error */
+    code span.ex { } /* Extension */
+    code span.fl { color: #40a070; } /* Float */
+    code span.fu { color: #06287e; } /* Function */
+    code span.im { color: #008000; font-weight: bold; } /* Import */
+    code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+    code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+    code span.op { color: #666666; } /* Operator */
+    code span.ot { color: #007020; } /* Other */
+    code span.pp { color: #bc7a00; } /* Preprocessor */
+    code span.sc { color: #4070a0; } /* SpecialChar */
+    code span.ss { color: #bb6688; } /* SpecialString */
+    code span.st { color: #4070a0; } /* String */
+    code span.va { color: #19177c; } /* Variable */
+    code span.vs { color: #4070a0; } /* VerbatimString */
+    code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="../docstyle.css" />
+<style>.provenance{margin-top:36px;padding-top:10px;border-top:1px solid var(--line,#333);font-size:11px;color:var(--dim,#888);letter-spacing:.05em}</style></head>
+<body><article><a class="back" href="../index.html">← 返回文档中心</a>
+<h1 id="hil-实机验证记录2026-12-05">HIL 实机验证记录（2026-12-05）</h1>
+<p>目标：验证 Serial8 硬件在环台架在真实飞控板上跑通完整链路。</p>
+<h2 id="环境">环境</h2>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>板子</td>
+<td>STM32H743VIT6，跑 CoaxialVTVL_ICM45686</td>
+</tr>
+<tr>
+<td>连接</td>
+<td>荣耀本（magicbook），CH343 USB 转串口，<strong>COM13</strong></td>
+</tr>
+<tr>
+<td>波特率</td>
+<td>4 Mbaud（板上 <code>BFS_DBG_UART_BAUD</code>）</td>
+</tr>
+<tr>
+<td>烧录</td>
+<td><code>pio run -e CoaxialVTVL_ICM45686 -t upload</code>，Verified
+OK</td>
+</tr>
+<tr>
+<td>固件 HEAD</td>
+<td><code>9fa96b44</code>（含 HIL 全部改动）</td>
+</tr>
+<tr>
+<td>上位机</td>
+<td>同机 <code>tools/hil/hil_runner.py</code>，plant DLL 用 msys64 g++
+编译</td>
+</tr>
+</tbody>
+</table>
+<h2 id="实测-1开环验证链路">实测 1：开环（验证链路）</h2>
+<pre><code>python tools\hil\hil_runner.py --port COM13 --mode openloop --seconds 6</code></pre>
+<p>结果：</p>
+<pre><code>启动日志 969 B，末尾 [Nav] System Active (Dead Reckoning Yaw Mode)!
+HIL 模式: 已进入（收到 4208 B）
+t=4.0s vaneF=+0.00 vaneR=+0.00 motF=0.0% motR=0.0% alt=-0.00m roll=+0.40° pitch=-0.39°
+统计: IMU 1199 帧、遥控 300 帧、GNSS 0 帧、收到状态 311 帧、0xF1 311 帧、
+      Serial5 621 帧、CRC 错 0、丢弃字节 111</code></pre>
+<p>判读：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>期望</th>
+<th>实测</th>
+<th>结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IMU 注入</td>
+<td>200/s</td>
+<td>1199 / 6s ≈ 200/s</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>遥控注入</td>
+<td>50/s</td>
+<td>300 / 6s = 50/s</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>HIL 下行帧</td>
+<td>50/s</td>
+<td>311 / 6s ≈ 52/s</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><strong>0xF1 执行器帧</strong></td>
+<td>50/s</td>
+<td><strong>311 / 6s ≈ 52/s</strong></td>
+<td>✅</td>
+</tr>
+<tr>
+<td><strong>Serial5 下行</strong></td>
+<td>100/s</td>
+<td><strong>621 / 6s ≈ 104/s</strong></td>
+<td>✅</td>
+</tr>
+<tr>
+<td>CRC 错</td>
+<td>0</td>
+<td>0</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>姿态收敛</td>
+<td>静止注入 → 近零</td>
+<td>roll +0.40° / pitch −0.39°</td>
+<td>✅</td>
+</tr>
+</tbody>
+</table>
+<p>未加 <code>--arm</code> 时电机 0%、摆角
+0——符合预期（未解锁不进控制分支）。</p>
+<h2 id="实测-2闭环验证注入驱动真实控制律">实测
+2：闭环（验证注入驱动真实控制律）</h2>
+<pre><code>python tools\hil\hil_runner.py --port COM13 --mode closedloop --seconds 12 --arm --gnss</code></pre>
+<p>结果：</p>
+<pre><code>HIL 模式: 已进入（收到 4208 B）
+遥控注入：CH5=1800（解锁） CH3=1500 CH7=2000，50.0Hz
+plant：固件 SIL 同款（m=0.70 kg、悬停油门 24.9%）
+t= 4.0s vaneF=-0.01 vaneR=+0.00 motF=58.7% motR=58.5% alt=0.00m roll=+0.55° pitch=-0.41°
+t= 8.0s vaneF=-0.03 vaneR=+0.00 motF=58.9% motR=58.2% alt=0.00m roll=+0.68° pitch=-0.44°
+t=12.0s vaneF=-0.03 vaneR=+0.01 motF=57.9% motR=56.7% alt=0.02m roll=+0.82° pitch=-0.49°
+统计: IMU 2399 帧、遥控 600 帧、GNSS 120 帧、收到状态 610 帧、0xF1 611 帧、
+      Serial5 1222 帧、CRC 错 0</code></pre>
+<p>判读：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>实测</th>
+<th>结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>遥控注入解锁</td>
+<td>电机从 0% 变成 57.9~58.9%</td>
+<td>✅ 解锁判据走真实逻辑</td>
+</tr>
+<tr>
+<td>控制律在工作</td>
+<td>摆角有微调（−0.01~−0.03°），电机差速存在</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>数据量</td>
+<td>IMU 200/s、遥控 50/s、GNSS 10/s、状态 50/s</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>CRC 错</td>
+<td>0</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><strong>定高闭环</strong></td>
+<td><code>alt</code> 恒在 0.00~0.02 m，未随 plant 位置变化</td>
+<td>⚠️ <strong>未闭合</strong></td>
+</tr>
+</tbody>
+</table>
+<h2 id="未闭合项与初判">未闭合项与初判</h2>
+<p><code>alt</code> 不动，说明飞控的 <code>estimated_height</code>（来自
+EKF）没跟着 plant 走。可能原因：</p>
+<ol type="1">
+<li>固件启动日志是 <code>[Nav] Init with FAKE Origin (No GPS)</code> +
+<code>Dead Reckoning Yaw Mode</code>——无 GNSS 时 EKF
+的位置通道不积分，只做姿态与航向。</li>
+<li>注入的 GNSS（10 Hz、fix=3、精度 0.5/1.0/0.1 m）可能被
+<code>gnssEpochPassesFullQuality</code> 拒了，需要读
+<code>gnss_status</code> 确认。</li>
+<li>模式通道 CH7=2000 是否被识别成自动/定高档，需读 <code>mode</code>
+确认。</li>
+</ol>
+<p><strong>这三条都要用 AnoVars 或遥测读回来定论，不能猜。</strong></p>
+<h2 id="本轮修掉的四个真-bug都是实测才暴露的">本轮修掉的四个真
+bug（都是实测才暴露的）</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>现象</th>
+<th>根因</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>打开串口 0 字节，所有波特率静默</td>
+<td>pyserial 默认拉 DTR/RTS，CH343 把板子挂住。改
+<code>dsrdtr=False</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>收到 481 B 启动日志但无 <code>HIL ON</code> 回应</td>
+<td>固定 sleep 0.5 s 就发命令，被上电日志淹没。改「连续 0.6 s
+无新字节」</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>DBG\n</code> 完全无响应</td>
+<td>固件判定 <code>dbg_line_len == 3 &amp;&amp; "DBG"</code>，发
+<code>DBG\r\n</code> 时 <code>\r</code> 计入长度变 4，永不匹配</td>
+</tr>
+<tr>
+<td>4</td>
+<td>进了 DBG 但 0x81/0xF1 恒 0</td>
+<td><code>handleAnoCom</code> 在 <code>s_dbg_mode</code> 为真时直接
+return，遥测全停。<code>hil on</code> 后必须退出 DBG</td>
+</tr>
+</tbody>
+</table>
+<p>第 4 条最有迷惑性：Serial5 转发在另一个任务里仍有 605 帧，只有
+0x81/0xF1 是 0——这个差异把根因指向了 <code>handleAnoCom</code> 的提前
+return。</p>
+<h2 id="复现步骤">复现步骤</h2>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 板子接荣耀本 COM13；先复位（pio upload 后有时停在 halt）</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cd</span> D<span class="op">:</span>\tandem-twin-vector-thrust</span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 17:05</footer></article></body>
+</html>
