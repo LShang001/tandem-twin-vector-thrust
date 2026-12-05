@@ -245,6 +245,7 @@ class HilRunner:
         self.recv = 0
         self.rc_sent = 0
         self.f1_recv = 0
+        self.last_s5 = None
         self.s5_recv = 0
 
     def open(self, timeout: float = 5.0):
@@ -309,6 +310,8 @@ class HilRunner:
         # 0xF1 与 Serial5 帧也计数，供统计判断固件是否真的在转发
         self.f1_recv += len(parsed.f1)
         self.s5_recv += len(parsed.s5)
+        if parsed.s5:
+            self.last_s5 = parsed.s5[-1]
         if parsed.hil:
             self.recv += len(parsed.hil)
             return parsed.hil[-1]
