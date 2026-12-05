@@ -381,6 +381,9 @@ def main(argv):
     ap.add_argument("--mode", choices=["openloop", "closedloop"], default="openloop")
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--rate", type=float, default=200.0, help="注入频率 Hz")
+    ap.add_argument("--timing", action="store_true",
+                    help="采集主循环实际周期分布（p50/p95/p99/max 与超差占比）。"
+                         "用来判断 Python 版是否够快，还是需要换编译型实现")
     ap.add_argument("--arm", action="store_true",
                     help="注入解锁通道（CH5=1800）。不解除锁飞控不会真正控制，闭环形同虚设")
     ap.add_argument("--throttle", type=int, default=RC_MID, help="油门 PWM（CH3）")
@@ -451,6 +454,7 @@ def main(argv):
     dt = 1.0 / args.rate
     t0 = time.time()
     last = t0
+    timing_samples = [] if args.timing else None
     last_rc = 0.0
     last_status = None
     frames = 0
@@ -467,6 +471,10 @@ def main(argv):
                 continue
             step_dt = now - last
             last = now
+            # 时序采样：step_dt 是相邻两次注入的真实间隔，直接反映这套
+            # Python 主循环（忙等 + 串口读写 + plant 积分）的时间分辨率。
+            if timing_samples is not None:
+                timing_samples.append(step_dt)
             rc = channels if (now - last_rc) >= 1.0 / args.rc_hz else None
             if rc is not None:
                 last_rc = now
@@ -521,6 +529,28 @@ def main(argv):
           f"GNSS {gnss_sent} 帧、气压 {baro_sent} 帧、收到状态 {s['recv']} 帧、"
           f"0xF1 {s['f1_recv']} 帧、Serial5 {s['s5_recv']} 帧、"
           f"CRC 错 {s['crc_err']}、丢弃字节 {s['dropped']}")
+
+    if timing_samples:
+        arr = sorted(timing_samples)
+        n = len(arr)
+
+        def _pct(p):
+            return arr[min(n - 1, int(n * p))]
+
+        target = dt * 1000.0
+        over20 = sum(1 for x in arr if x > dt * 1.2)
+        over100 = sum(1 for x in arr if x > dt * 2.0)
+        print(f"\n主循环时序（目标 {target:.2f} ms / {args.rate:.0f} Hz，样本 {n}）：")
+        print(f"  p50={_pct(0.50) * 1e3:.3f} ms  p95={_pct(0.95) * 1e3:.3f} ms  "
+              f"p99={_pct(0.99) * 1e3:.3f} ms  max={arr[-1] * 1e3:.3f} ms")
+        print(f"  超目标 20%：{over20} 拍（{over20 * 100.0 / n:.2f}%）　"
+              f"超目标 100%（丢拍）：{over100} 拍（{over100 * 100.0 / n:.2f}%）")
+        # 判据：p99 落在目标周期的 1.2 倍以内 = Python 版的时间分辨率够用；
+        # 超过就说明瓶颈在解释器/OS 调度，换编译型实现才有意义。
+        ok = _pct(0.99) <= dt * 1.2
+        print("  结论：" + ("Python 版时序够用，不必为实时性换语言"
+                           if ok else "p99 超目标 20%，瓶颈在解释器/OS 调度"))
+
     if last_status is None:
         print("未收到任何状态帧——检查接线/波特率/是否真进了 HIL 模式")
         return 1
