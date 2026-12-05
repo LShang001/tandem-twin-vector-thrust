@@ -274,7 +274,7 @@ class HilRunner:
         self.ser.write(b"DBG\n")
         time.sleep(0.5)
         dbg_ack = self.ser.read(4096)
-        self.ser.write(b"hil on\r\n")
+        self.ser.write(b"hil on\n")
         time.sleep(0.6)
         raw = dbg_ack + self.ser.read(4096)
         ok = b"HIL ON" in raw
@@ -305,7 +305,7 @@ class HilRunner:
     def close(self):
         if self.ser:
             try:
-                self.ser.write(b"\r\nhil off\r\n")
+                self.ser.write(b"hil off\n")
                 time.sleep(0.2)
             except Exception:
                 pass
