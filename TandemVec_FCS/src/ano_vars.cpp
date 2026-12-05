@@ -322,6 +322,64 @@ void anoVarsHandleRx(AnoComProtocol &ano, uint8_t funcCode,
 // ------------------------------------------------------------------
 //  DBG vars 命令（handleDebugConsole 分派）
 // ------------------------------------------------------------------
+namespace {
+// DBG `vars list` 分片游标（2026-12-05）：一次任务调用只输出若干行，
+// 由 handleDebugTask 每拍推进，避免 134 行同步格式化占满 5ms 调度周期。
+uint16_t s_vars_list_cursor = 0;
+bool s_vars_list_active = false;
+} // namespace
+
+void anoVarsListStart()
+{
+    s_vars_list_cursor = 0;
+    s_vars_list_active = true;
+}
+
+bool anoVarsListActive()
+{
+    return s_vars_list_active;
+}
+
+void anoVarsListCancel()
+{
+    s_vars_list_active = false;
+}
+
+/**
+ * @brief 分片输出变量清单（每拍最多 lines 行）
+ * @return true 表示还有剩余行，需要下一拍继续
+ */
+bool anoVarsListStep(Uart &serial, uint8_t lines)
+{
+    if (!s_vars_list_active)
+    {
+        return false;
+    }
+    if (s_vars_list_cursor == 0)
+    {
+        serial.print(F("[DBG] vars list: "));
+        serial.print(ANO_VARS_COUNT);
+        serial.println(F(" registered"));
+    }
+    for (uint8_t n = 0; n < lines && s_vars_list_cursor < ANO_VARS_COUNT;
+         ++n, ++s_vars_list_cursor)
+    {
+        serial.print(F("  "));
+        serial.print(s_vars_list_cursor);
+        serial.print(' ');
+        serial.print(kAnoVars[s_vars_list_cursor].name);
+        serial.print(F(" type="));
+        serial.println((int)kAnoVars[s_vars_list_cursor].type);
+    }
+    if (s_vars_list_cursor >= ANO_VARS_COUNT)
+    {
+        serial.println(F("[DBG] vars list end"));
+        s_vars_list_active = false;
+        return false;
+    }
+    return true;
+}
+
 void anoVarsDebugCommand(Uart &serial, char *args)
 {
     // 跳前导空格（分派传入 line+4，命令与参数间有空格）
@@ -349,18 +407,10 @@ void anoVarsDebugCommand(Uart &serial, char *args)
     }
     if (strncmp(args, "list", 4) == 0 && (args[4] == '\0' || args[4] == ' '))
     {
-        serial.print(F("[DBG] vars list: "));
-        serial.print(ANO_VARS_COUNT);
-        serial.println(F(" registered"));
-        for (uint16_t i = 0; i < ANO_VARS_COUNT; i++)
-        {
-            serial.print(F("  "));
-            serial.print(i);
-            serial.print(F(" "));
-            serial.print(kAnoVars[i].name);
-            serial.print(F(" type="));
-            serial.println((int)kAnoVars[i].type);
-        }
+        // 2026-12-05：改为分片输出（每拍 8 行，约 200B），命令本身立即返回，
+        // 由 handleDebugTask 逐拍推进，避免单拍格式化 134 行扰动飞控时序。
+        anoVarsListStart();
+        serial.println(F("[DBG] vars list 分片输出中（每拍 8 行）"));
         return;
     }
     if (strncmp(args, "add ", 4) == 0)

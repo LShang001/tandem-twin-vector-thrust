@@ -38,6 +38,15 @@
 #include "state_data.h"
 
 /**
+ * @brief 导航分段统计运行时开关（2026-12-05）
+ *
+ * 默认 false：不做 navprof 分段累加，也不做每 2s 的 [NAVP] 周期打印，
+ * 飞行时不产生这部分 CPU 开销。需要观察导航分段耗时时由
+ * DBG `prof nav on`（或 `navprof`）开启，`prof nav off` 关闭。
+ */
+extern volatile bool g_navProfEnabled;
+
+/**
  * @brief 检查 GNSS 数据是否新鲜 (用于导航)
  *
  * 判断最后一次 UBX 数据接收时间是否在 GNSS_NAV_DATA_TIMEOUT_MS (300ms) 内。

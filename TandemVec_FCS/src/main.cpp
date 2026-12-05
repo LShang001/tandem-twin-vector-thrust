@@ -48,7 +48,9 @@
 #include "flight_control.h"    // 飞行控制
 #include "communication.h"     // 通信与遥测
 #include "mavlink_bridge.h"    // MAVLink 双向（STATUSTEXT 事件桥接，2026-08-10）
-#include "can_bus.h"           // CAN 总线通信
+#include "can_bus.h"
+#include "ano_params.h"    // 参数注册表读写（上电加载持久化参数用）
+#include "param_store.h"       // 参数 Flash 持久化（上电自动加载，2026-12-05）           // CAN 总线通信
 
 // ===== 仅 main.cpp 使用的实现型头文件 =====
 // DETA100_module.h 含解析实现和内部静态状态，必须只在 main.cpp 中引入。
@@ -162,7 +164,13 @@ void setup()
   // 1. 串口初始化 (按波特率从高到低排列)
   // ====================================================================
   Serial3.begin(1500000);          // USART3: 黑匣子数据记录 (15Mbaud, 最高速)
-  Serial8.begin(921600);           // UART8:  USB Type-C 调试输出 (921600 baud)
+  // 调试串口波特率：默认 921600（CH343 USB 转串口的常规稳定档）。
+  // 测链路上限时用 -DBFS_DBG_UART_BAUD=<值> 覆盖，默认构建行为不变；
+  // 详见 tools/hilmon-使用说明.md §7 与 docs/registers/固件调试工具链-2026-11-01.md。
+#ifndef BFS_DBG_UART_BAUD
+#define BFS_DBG_UART_BAUD 4000000
+#endif
+  Serial8.begin(BFS_DBG_UART_BAUD); // UART8: USB Type-C 调试输出
   // UART4 每次 begin 都会清 FIFOEN 并恢复框架默认 IRQ 优先级，统一在
   // ubxGnssSerialBegin 内配置并重启接收；后续 UBX 探测/切速也走同一入口。
   (void)ubxGnssSerialBegin(gpsSerialPort, 921600UL); // UART4: DETA100 IMU/GNSS 模块数据输入
@@ -481,6 +489,24 @@ void setup()
   //   速率环 α 限幅生效；否则 PID 一直是结构体默认的 ±5729 deg/s²，与"舵角上限"
   //   的物理语义脱节。其它机型该函数只是把参数原样同步给 PID，行为不变。
   applyFlightCtrlParams();
+
+  // 2026-12-05：上电自动加载 Flash 持久化参数（bank2 扇区 0），覆盖编译默认值。
+  // 无记录 / 校验失败 / 参数表条数变化时静默回退默认值，不影响启动与飞行。
+  {
+    static float savedParams[paramstore::kMaxParams];
+    uint16_t savedCount = 0;
+    if (paramstore::storeLoad(savedParams, &savedCount) && savedCount == anoParamCount())
+    {
+      for (uint16_t i = 0; i < savedCount; ++i)
+      {
+        (void)anoParamWriteFloat(i, savedParams[i]);
+      }
+      applyFlightCtrlParams();
+      Serial.print(F("[PARAM] 已从 Flash 加载 "));
+      Serial.print(savedCount);
+      Serial.println(F(" 条持久化参数"));
+    }
+  }
 
   // --- DETA100 数据源 (仅当检测到 DETA100 时注册) ---
   // 必须在状态估计层之前注册，确保同周期内 handleNavigationSystem 读到本周期最新的 DETA100 数据。

@@ -63,6 +63,15 @@ bool addTaskNamed(void (*function)(), float interval, const char *name);
 /** @brief 当前统计窗口长度 [ms]（DBG tasks 消费后重置） */
 uint32_t schedulerWindowMs();
 
+/**
+ * @brief 任务耗时统计运行时开关（2026-12-05）
+ *
+ * 默认 false：飞行时不执行每任务的 micros 打点与累加，不产生统计开销。
+ * 需要观察调度时由 DBG `prof on`（或直接 `tasks`）开启，`prof off` 关闭。
+ * 关闭不影响任务执行本身。
+ */
+extern volatile bool g_taskProfEnabled;
+
 /** @brief 窗口内 taskExecutor 单轮最大耗时 [us] */
 uint32_t schedulerLoopMaxPassUs();
 

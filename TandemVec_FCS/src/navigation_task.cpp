@@ -32,6 +32,10 @@
  * @see     `navigation_task.h`、`FW-NAV-代码理论核查.md`、`docs/04-数学建模/代码理论核查/`
  */
 
+// 导航分段统计运行时开关（2026-12-05）：默认关闭，飞行零开销；
+// DBG `prof nav on` / `navprof` 命令按需开启。
+volatile bool g_navProfEnabled = false;
+
 #ifdef BFS_NAV_PROFILE
 #include <stdint.h>
 void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us);
@@ -288,6 +292,12 @@ void clearNavProfileBuckets()
  */
 void printNavProfileIfDue()
 {
+  // 2026-12-05：运行时开关默认关闭——导航分段统计与 2s 周期打印都不做，
+  // 飞行零开销；DBG `prof nav on` 或 `navprof` 命令按需开启。
+  if (!g_navProfEnabled)
+  {
+    return;
+  }
   static uint32_t last_print_ms = 0;
   const uint32_t now_ms = millis();
   if (now_ms - last_print_ms < 2000)
@@ -352,6 +362,11 @@ void printNavProfileIfDue()
  */
 void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us)
 {
+  // 2026-12-05：运行时开关默认关闭，关闭时不做累加（每拍 9 段 × 200Hz）。
+  if (!g_navProfEnabled)
+  {
+    return;
+  }
   if (stage >= NAV_PROFILE_STAGE_COUNT)
   {
     return;

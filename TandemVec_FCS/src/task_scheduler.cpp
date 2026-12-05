@@ -67,6 +67,10 @@ struct TaskStats
   uint32_t nominal_period_us;  // 名义周期
 };
 static TaskStats s_stats[MAX_TASKS] = {};
+
+// 任务耗时统计运行时开关（2026-12-05）：默认关闭——飞行时不打点、不累加，
+// 统计开销为零；需要观察调度时由 DBG `prof on` 或 `tasks` 命令开启。
+volatile bool g_taskProfEnabled = false;
 static uint32_t s_stats_window_start_ms = 0;  // 观测窗口起点（毫秒）
 // ★ 2026-11-08 修复：窗口基准从 micros() 改为 millis()。
 //   micros() 在 32 位上 71.6 分钟就回绕一次，长航时后「窗口」被算小、
@@ -451,6 +455,13 @@ void taskExecutor()
 
     if (should_run)
     {
+      // 统计按需开启（2026-12-05）：关闭时只执行任务本体，不做 micros 打点与累加，
+      // 避免长期占用 CPU；DBG `prof on` / `tasks` 命令按需开启。
+      if (!g_taskProfEnabled)
+      {
+        tasks[i].function();
+        continue;
+      }
       TaskStats &st = s_stats[i];
       const uint32_t t0 = micros();
       // 间隔统计在执行前采样：任务内部可能触发 reset（DBG `tasks` 命令

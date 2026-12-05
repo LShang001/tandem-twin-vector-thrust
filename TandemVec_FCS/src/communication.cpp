@@ -33,7 +33,8 @@
 #include "MAVLink.h"
 #include "OnboardMavProtocol.h" // 机载链帧语义纯函数层（宿主测试共用同一份判定）
 #include "mavlink_rc.h"   // MAVLink RC 输入解析（与 CRSF 二选一，DBG `rcproto` 切换）
-#include "rc_mav_telem.h" // RC=MAVLink 时的遥测下行（ELRS 翻译白名单消息）
+#include "rc_mav_telem.h"
+#include "param_store.h"  // 参数 Flash 持久化（bank2 扇区 0，2026-12-05） // RC=MAVLink 时的遥测下行（ELRS 翻译白名单消息）
 #include "ano_params.h"   // AnoCom 参数在线读写（0xE0/0xE1 完整实现）
 #include "ano_vars.h"     // 通用变量上报（0xF2 值帧 / 0xF3 清单 / DBG vars）
 #include "mavlink_bridge.h" // MAVLink 双向（QGC 参数读写/命令/STATUSTEXT）
@@ -90,6 +91,16 @@ static uint32_t s_flashServiceCount = 0;
 static uint32_t s_flashPushCount = 0;
 // 调试模式标志（文件级，handleDebugTask 置位，handleAnoCom 读取跳过遥测）
 static bool s_dbg_mode = false;
+
+// DBG 空闲计时（2026-12-05）：最后一次收到命令字节的时刻。
+// 上位机崩溃、拔线或用户忘记退出时，固件在 BFS_DBG_IDLE_TIMEOUT_MS 无输入后
+// 自动退出并恢复遥测——这是对"解锁退出"的补充：解锁管飞行安全，本项管上位机异常。
+static uint32_t s_dbg_last_activity_ms = 0;
+static constexpr uint32_t BFS_DBG_IDLE_TIMEOUT_MS = 600000UL; // 10 分钟
+
+// 诊断帧运行时开关（2026-12-05）：控制 0xF4/0xF5 是否发送，默认开启（保持原有行为）。
+// 关闭可省约 250 B/s 带宽；DBG `diag off` 关闭、`diag on` 恢复。
+static bool s_anoComDiagEnabled = true;
 // I2C 总线诊断（DBG `i2cscan`）：定义在文件后部，命令分发处先用前向声明
 static void debugI2cScan(Uart &serial);
 // ★ 2026-11-05：DBG 控制台的当前串口。默认 Serial6（数传）；编译期开启
@@ -824,9 +835,59 @@ void handleDebugTask()
   static char dbg_line[64];
   static uint8_t dbg_line_len = 0;
 
-  if (s_dbg_mode) {
-    handleDebugConsole(*s_dbg_port, dbg_line, &dbg_line_len, sizeof(dbg_line), s_dbg_mode);
+  // 2026-12-05：解锁瞬间强制退出 DBG，恢复遥测链路（与入口门控构成双保险）。
+  // 地面未解锁时正常使用调试台；一旦遥控器解锁，DBG 立即关闭，
+  // 避免飞行中遗留调试态导致遥测中断、调度被拉长。
+  if (s_dbg_mode && g_is_unlocked) {
+    s_dbg_port->println(F("[DBG] 已解锁，自动退出调试模式，遥测恢复"));
+    s_dbg_mode = false;
+    s_dbg_port = &Serial6;
+    s_dbg_last_activity_ms = 0;
+    anoVarsListCancel();
+    return;
   }
+
+  if (!s_dbg_mode) {
+    return;
+  }
+
+  // 首次进入（任一入口置 true 后本项为 0）：起算空闲计时。
+  // 退出时清零，下次进入自动重新起算，三处入口不必各自维护。
+  if (s_dbg_last_activity_ms == 0) {
+    s_dbg_last_activity_ms = millis();
+  }
+
+  // 2026-12-05：空闲超时兜底。上位机崩溃/拔线/忘关时不会有 exit 命令，
+  // 固件在 10 分钟无输入后自行退出并恢复遥测，不会一直占着调试态。
+  if (millis() - s_dbg_last_activity_ms > BFS_DBG_IDLE_TIMEOUT_MS) {
+    s_dbg_port->println(F("[DBG] 空闲超时，自动退出调试模式，遥测恢复"));
+    s_dbg_mode = false;
+    s_dbg_port = &Serial6;
+    s_dbg_last_activity_ms = 0;
+    anoVarsListCancel();
+    return;
+  }
+
+  // 2026-12-05：长列表分片优先推进（每拍 8 行，约 200B）。若此时有新的用户
+  // 输入，则取消分片让交互命令优先，避免用户等待整个列表输出完。
+  if (anoVarsListActive()) {
+    if (s_dbg_port->available()) {
+      anoVarsListCancel();
+    } else {
+      // 2026-12-05：分片粒度 8 → 32 行/拍。8 行/拍时长输出只有约 37 KB/s，
+      // 成为 vars list 的瓶颈；32 行/拍约 150 KB/s（单拍输出 ~770 B、约 200 µs，
+      // 仍在 5 ms 拍内且有 CPU 余量）。DBG 只在未解锁时可用，不影响飞行。
+      anoVarsListStep(*s_dbg_port, 64);
+      return;
+    }
+  }
+
+  // 有新输入就刷新空闲计时（available 只查询不消费，交给 handleDebugConsole 处理）
+  if (s_dbg_port->available()) {
+    s_dbg_last_activity_ms = millis();
+  }
+
+  handleDebugConsole(*s_dbg_port, dbg_line, &dbg_line_len, sizeof(dbg_line), s_dbg_mode);
 }
 
 /**
@@ -898,6 +959,13 @@ void handleAnoCom()
       Serial6.read();   // 非帧头字节才消费
       if (c == '\n') {
         if (dbg_line_len == 3 && dbg_line[0] == 'D' && dbg_line[1] == 'B' && dbg_line[2] == 'G') {
+          // 2026-12-05：解锁状态下拒绝进入 DBG——飞行中误触发会停遥测、改变时序。
+          // 地面（未解锁）调试不受影响；已进 DBG 后解锁由 handleDebugTask 自动退出。
+          if (g_is_unlocked) {
+            dbg_line_len = 0;
+            Serial6.println(F("[DBG] 已解锁，拒绝进入调试模式（保持遥测与时序）"));
+            break;
+          }
           s_dbg_mode = true;
           dbg_line_len = 0;
           Serial6.println(F("[DBG] Debug mode ON. Type 'help' for commands, 'exit' to quit."));
@@ -926,6 +994,12 @@ void handleAnoCom()
       Serial8.read();
       if (c == '\n') {
         if (dbg_line_len == 3 && dbg_line[0] == 'D' && dbg_line[1] == 'B' && dbg_line[2] == 'G') {
+          // 2026-12-05：解锁状态下拒绝进入 DBG（同 Serial6 口径）。
+          if (g_is_unlocked) {
+            dbg_line_len = 0;
+            Serial8.println(F("[DBG] 已解锁，拒绝进入调试模式（保持遥测与时序）"));
+            break;
+          }
           s_dbg_mode = true;
           s_dbg_port = &Serial8;
           dbg_line_len = 0;
@@ -971,6 +1045,11 @@ void handleAnoCom()
           esc_buf[esc_idx++] = c;
           if (esc_idx == 4) {
             esc_idx = 0;
+            // 2026-12-05：解锁状态下拒绝从 MAVLink 切回 DBG。
+            if (g_is_unlocked) {
+              Serial6.println(F("[DBG] 已解锁，拒绝进入调试模式（保持遥测与时序）"));
+              continue;
+            }
             s_mav_active = false;
             s_dbg_mode = true;
             Serial6.println(F("[DBG] Debug mode ON (from MAVLink). Type 'help'."));
@@ -1187,6 +1266,8 @@ void handleAnoCom()
         // 0xF4 运行时健康帧（灵活格式帧）——**仅调试环境编译**。
         // 匿名助手 2.0.11 不解析 0xF4/0xF5 这类灵活格式帧，实飞固件发了也看不到，
         // 白占约 250 B/s。Flight 环境不定义 BFS_ANOCOM_DIAG，这两帧整个不编译。
+        // 2026-12-05：改为运行时开关（默认开启，DBG `diag off` 关闭）。
+        if (s_anoComDiagEnabled)
         {
           uint8_t imu_health[36];
           float imu_ring_drop = 0.0f;
@@ -1242,7 +1323,8 @@ void handleAnoCom()
         // 0xF5 链路诊断（1Hz）：序列/运行时间/发送跳过/丢组/导航与ring状态。
         // 与 0xF4 同属 BFS_ANOCOM_DIAG（匿名助手不解析灵活格式帧）。
         // 空口/PC丢帧时序列仍连续；板子停或协议丢帧时序列/计数会暴露。
-        if ((t % 200U) == 1U)
+        // 2026-12-05：同样受运行时开关控制（`diag off` 时 0xF4/0xF5 均停发）。
+        if (s_anoComDiagEnabled && (t % 200U) == 1U)
         {
           uint8_t diag[32];
           static uint32_t s_diag_seq = 0;
@@ -3376,6 +3458,76 @@ static void debugParamCmd(Uart &serial, char *args)
     serial.print(F("[DBG] param count="));
     serial.println(anoParamCount());
     serial.println(F("[DBG] usage: param get <name|id> | param set <name|id> <value>"));
+    serial.println(F("[DBG]        param save | param load | param erase（Flash 持久化）"));
+    return;
+  }
+  // 2026-12-05：参数持久化（Flash bank2 扇区 0，与磁标定扇区 7 分离）。
+  // save/load/erase 不需要参数名，必须在 name 校验之前处理。
+  if (strcmp(sub, "save") == 0)
+  {
+    static float values[paramstore::kMaxParams];
+    const uint16_t n = anoParamCount();
+    if (n == 0U || n > paramstore::kMaxParams)
+    {
+      serial.println(F("[DBG] param save: 参数条数超出存储上限"));
+      return;
+    }
+    for (uint16_t i = 0; i < n; ++i)
+    {
+      if (!anoParamReadFloat(i, &values[i]))
+      {
+        values[i] = 0.0f;
+      }
+    }
+    serial.print(F("[DBG] saving "));
+    serial.print(n);
+    serial.println(F(" params to Flash (bank2 sector 0)..."));
+    serial.flush();
+    const bool ok = paramstore::storeSave(values, n);
+    serial.println(ok ? F("[DBG] param save: OK (写入并读回校验通过)")
+                      : F("[DBG] param save: FAILED"));
+    return;
+  }
+  if (strcmp(sub, "load") == 0)
+  {
+    static float values[paramstore::kMaxParams];
+    uint16_t n = 0;
+    if (!paramstore::storeLoad(values, &n))
+    {
+      serial.println(F("[DBG] param load: 无有效记录（未保存过或校验失败）"));
+      return;
+    }
+    const uint16_t cnt = anoParamCount();
+    if (n != cnt)
+    {
+      serial.print(F("[DBG] param load: 条数不符 记录="));
+      serial.print(n);
+      serial.print(F(" 当前="));
+      serial.print(cnt);
+      serial.println(F("，拒绝加载（参数表已变，值会错位）"));
+      return;
+    }
+    uint16_t applied = 0;
+    for (uint16_t i = 0; i < n; ++i)
+    {
+      if (anoParamWriteFloat(i, values[i]))
+      {
+        ++applied;
+      }
+    }
+    applyFlightCtrlParams();
+    serial.print(F("[DBG] param load: "));
+    serial.print(applied);
+    serial.print('/');
+    serial.print(n);
+    serial.println(F(" 条已应用"));
+    return;
+  }
+  if (strcmp(sub, "erase") == 0)
+  {
+    const bool ok = paramstore::storeErase();
+    serial.println(ok ? F("[DBG] param erase: OK（下次上电用编译默认值）")
+                      : F("[DBG] param erase: FAILED"));
     return;
   }
   if (name[0] == '\0')
@@ -3490,7 +3642,13 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
                         uint8_t maxLen, bool &dbgMode)
 {
   // ---- 收集一行（\n 结尾）----
-  while (serial.available()) {
+  // 2026-12-05：每拍最多读 96 字节。PC 连发多条命令时命令按拍分散执行，
+  // 避免一次占满 5ms 调度周期；正常交互（一行 ≤64 字节）不受影响。
+  // 输入预算：每拍最多读 256 字节（原 96）。单条命令通常 <50 字节，一拍即读完；
+  // 批量粘贴多条命令时，96 字节/拍 = 19 KB/s 输入上限会成为瓶颈，提到 256 后
+  // 单拍即可吃下多条。用 uint16_t 避免 256 在 uint8_t 下溢出成 0。
+  uint16_t rx_budget = 256;
+  while (serial.available() && (rx_budget-- > 0)) {
     char c = (char)serial.read();
     if (c == '\n') {
       line[*lineLen] = '\0';
@@ -3499,6 +3657,15 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       // ---- 解析命令 ----
       // ★ 2026-11-05：param 子命令（读写参数注册表，与 AnoCom 0xE0/0xE1 同语义）
       if (strncmp(line, "param", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
+        // 2026-12-05：解锁状态下拒绝写参数（只读查询仍放行），避免飞行中误改。
+        {
+          const char *p = line + 5;
+          while (*p == ' ') ++p;
+          if (g_is_unlocked && strncmp(p, "set", 3) == 0) {
+            serial.println(F("[DBG] 已解锁，拒绝执行 param set（保持飞控时序）"));
+            return;
+          }
+        }
         debugParamCmd(serial, line + 5);
       }
       else if (strcmp(line, "vanes") == 0) {
@@ -3507,6 +3674,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       else if (strncmp(line, "help", 4) == 0) {
         serial.println(F("[DBG] Commands:"));
         serial.println(F("[DBG]   param [get|set] <name|id> [value] - 参数读写（与 AnoCom 0xE0/0xE1 同一张注册表）"));
+        serial.println(F("[DBG]   param save|load|erase - Flash 持久化（bank2 扇区 0，上电自动加载）"));
         serial.println(F("[DBG]   ws <r> <g> <b>   - send color frame (0-255)"));
         serial.println(F("[DBG]   wsoff             - turn WS2812 off"));
         serial.println(F("[DBG]   wsseq [ms]        - auto test sequence (default 500)"));
@@ -3519,6 +3687,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG]   tasks             - task schedule stats (Hz/抖动/迟到/负荷, 打印后清零)"));
         serial.println(F("[DBG]   id                - online ID: b=I名义/I实际, 激励, 建议Kp (飞完标定动作后读)"));
         serial.println(F("[DBG]   ver               - version info"));
+        serial.println(F("[DBG]   rstcause          - last reset source (power-on / watchdog / software)"));
         serial.println(F("[DBG]   flow              - optical flow sensor auto-detect status"));
         serial.println(F("[DBG]   flowdump <ms>     - dump UART7 flow bytes (115200, max 2000ms)"));
         serial.println(F("[DBG]   gpsproto [ubx|nmea|auto] [baud] - GNSS 解析协议查看/切换"));
@@ -3689,9 +3858,17 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         debugTim4Dump(serial);
       }
       else if (strncmp(line, "flash ", 6) == 0) {
+        if (g_is_unlocked) {
+          serial.println(F("[DBG] 已解锁，拒绝执行 flash（保持飞控时序）"));
+          return;
+        }
         debugFlashCommand(serial, line + 6);
       }
       else if (strncmp(line, "magcal", 6) == 0) {
+        if (g_is_unlocked) {
+          serial.println(F("[DBG] 已解锁，拒绝执行 magcal（保持飞控时序）"));
+          return;
+        }
         // ★ 2026-11-19 修复：`magcal <子命令>` 的参数带前导空格（" params"），
         //   而 debugMagCalCommand 内部是按精确 strcmp 匹配子命令的，导致除不带
         //   参数的 `magcal` 以外，start/stop/save/guided/params 全部落到
@@ -3703,6 +3880,10 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         debugMagCalCommand(serial, magArgs);
       }
       else if (strcmp(line, "i2cscan") == 0) {
+        if (g_is_unlocked) {
+          serial.println(F("[DBG] 已解锁，拒绝执行 i2cscan（保持飞控时序）"));
+          return;
+        }
         // I2C 总线在线诊断：逐地址探测 + 空闲电平 + 芯片身份
         debugI2cScan(serial);
       }
@@ -3849,8 +4030,79 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         }
       }
       else if (strncmp(line, "tasks", 5) == 0) {
-        // 任务调度统计：实际/名义Hz、耗时、间隔抖动、迟到、CPU负荷（打印后清零）
+        // 任务调度统计（2026-12-05 改为按需采集）：统计默认关闭以省 CPU。
+        // 首次执行自动开启并提示，2s 后再执行即可读到完整窗口。
+        if (!g_taskProfEnabled) {
+          g_taskProfEnabled = true;
+          serial.println(F("[DBG] 任务统计已开启，2s 后再次执行 tasks 看完整窗口"));
+          return;
+        }
+        // 实际/名义Hz、耗时、间隔抖动、迟到、CPU负荷（打印后清零）
         schedulerStatsPrint(serial);
+      }
+      else if (strncmp(line, "prof", 4) == 0) {
+        // 统计开关（2026-12-05）：默认全关，飞行零开销；地面按需开启。
+        //   prof on / prof off        任务耗时统计
+        //   prof nav on / prof nav off 导航分段统计 + [NAVP] 周期打印
+        //   prof                      查看两者状态
+        const char *arg = line + 4;
+        while (*arg == ' ') ++arg;
+        if (strncmp(arg, "nav", 3) == 0) {
+          const char *v = arg + 3;
+          while (*v == ' ') ++v;
+          if (strncmp(v, "on", 2) == 0) {
+            g_navProfEnabled = true;
+            serial.println(F("[DBG] 导航分段统计已开启（2s 后输出 [NAVP]）"));
+          } else if (strncmp(v, "off", 3) == 0) {
+            g_navProfEnabled = false;
+            serial.println(F("[DBG] 导航分段统计已关闭"));
+          } else {
+            serial.print(F("[DBG] prof nav "));
+            serial.println(g_navProfEnabled ? F("on") : F("off"));
+          }
+        } else if (strncmp(arg, "on", 2) == 0) {
+          g_taskProfEnabled = true;
+          serial.println(F("[DBG] 任务统计已开启"));
+        } else if (strncmp(arg, "off", 3) == 0) {
+          g_taskProfEnabled = false;
+          serial.println(F("[DBG] 任务统计已关闭（统计开销归零）"));
+        } else {
+          serial.print(F("[DBG] prof task="));
+          serial.print(g_taskProfEnabled ? F("on") : F("off"));
+          serial.print(F(" nav="));
+          serial.println(g_navProfEnabled ? F("on") : F("off"));
+        }
+      }
+      else if (strncmp(line, "diag", 4) == 0) {
+        // 诊断帧开关（0xF4/0xF5，约 250 B/s）：默认开，关闭可省带宽。
+        const char *arg = line + 4;
+        while (*arg == ' ') ++arg;
+        if (strncmp(arg, "on", 2) == 0) {
+          s_anoComDiagEnabled = true;
+          serial.println(F("[DBG] 诊断帧 0xF4/0xF5 已开启"));
+        } else if (strncmp(arg, "off", 3) == 0) {
+          s_anoComDiagEnabled = false;
+          serial.println(F("[DBG] 诊断帧 0xF4/0xF5 已关闭"));
+        } else {
+          serial.print(F("[DBG] diag "));
+          serial.println(s_anoComDiagEnabled ? F("on") : F("off"));
+        }
+      }
+      else if (strcmp(line, "feature") == 0) {
+        // 运行时能力总览（2026-12-05）：所有可通过 DBG 切换、无需重烧的开关。
+        serial.println(F("[DBG] == 运行时开关（无需重烧）=="));
+        serial.print(F("[DBG] prof task="));
+        serial.print(g_taskProfEnabled ? F("on") : F("off"));
+        serial.print(F(" nav="));
+        serial.println(g_navProfEnabled ? F("on") : F("off"));
+        serial.print(F("[DBG] diag(F4/F5)="));
+        serial.println(s_anoComDiagEnabled ? F("on") : F("off"));
+        serial.print(F("[DBG] proto="));
+        serial.println(s_mav_active ? F("mavlink") : F("anocom"));
+        serial.print(F("[DBG] unlock="));
+        serial.println(g_is_unlocked
+                         ? F("1（危险命令已禁，DBG 入口已关）")
+                         : F("0（调试全功能可用）"));
       }
       else if (strcmp(line, "ubxstat") == 0) {
         // UBX 解析器健康统计：拒绝路径不再静默（审计 P1-7）
@@ -4068,12 +4320,22 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(g_is_unlocked ? 1 : 0);
         serial.print(F(" uptime_s="));
         serial.println(millis() / 1000UL);
-        serial.print(F("[DBG] loop cpu_permille="));
-        serial.print(schedulerCpuPermille());
-        serial.print(F(" max_pass_us="));
-        serial.print(schedulerLoopMaxPassUs());
-        serial.print(F(" win_s="));
-        serial.println(schedulerWindowMs() / 1000UL);
+        // 2026-12-05：任务统计默认关闭，关闭时只报无条件维护的单拍最大耗时，
+        // 不打印恒 0 的 CPU/窗口读数。
+        if (!g_taskProfEnabled)
+        {
+          serial.print(F("[DBG] loop 统计关闭（DBG `prof on` 开启） max_pass_us="));
+          serial.println(schedulerLoopMaxPassUs());
+        }
+        else
+        {
+          serial.print(F("[DBG] loop cpu_permille="));
+          serial.print(schedulerCpuPermille());
+          serial.print(F(" max_pass_us="));
+          serial.print(schedulerLoopMaxPassUs());
+          serial.print(F(" win_s="));
+          serial.println(schedulerWindowMs() / 1000UL);
+        }
 
         serial.print(F("[DBG] imu state="));
         serial.print(g_imu_health_state);
@@ -4149,14 +4411,23 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(g_nav_stage_max_us[1] / 1000.0f, 1); serial.print(F("/"));
         serial.print(g_nav_stage_max_us[2] / 1000.0f, 1); serial.print(F("/"));
         serial.println(g_nav_stage_max_us[3] / 1000.0f, 1);
-        serial.print(F("[DBG] navprof tu_max_ms="));
-        serial.print(g_nav_prof_tu_max_us / 1000.0f, 2);
-        serial.print(F(" pos_max_ms="));
-        serial.print(g_nav_prof_pos_max_us / 1000.0f, 2);
-        serial.print(F(" gnss_max_ms="));
-        serial.print(g_nav_prof_gnss_max_us / 1000.0f, 2);
-        serial.print(F(" delay_max_ms="));
-        serial.println(g_nav_prof_delay_max_us / 1000.0f, 2);
+        // 2026-12-05：navprof 改为按需采集（DBG `prof nav on`）。关闭时明确提示，
+        // 不打印恒 0 的误导读数。
+        if (!g_navProfEnabled)
+        {
+          serial.println(F("[DBG] navprof 关闭（DBG `prof nav on` 开启分段统计）"));
+        }
+        else
+        {
+          serial.print(F("[DBG] navprof tu_max_ms="));
+          serial.print(g_nav_prof_tu_max_us / 1000.0f, 2);
+          serial.print(F(" pos_max_ms="));
+          serial.print(g_nav_prof_pos_max_us / 1000.0f, 2);
+          serial.print(F(" gnss_max_ms="));
+          serial.print(g_nav_prof_gnss_max_us / 1000.0f, 2);
+          serial.print(F(" delay_max_ms="));
+          serial.println(g_nav_prof_delay_max_us / 1000.0f, 2);
+        }
 #ifdef BFS_IMU_ISR_RING
         serial.print(F("[DBG] p1 ring_size="));
         serial.print(imuRingSize());
@@ -4328,6 +4599,10 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         }
       }
       else if (strncmp(line, "ubxcfg", 6) == 0) {
+        if (g_is_unlocked) {
+          serial.println(F("[DBG] 已解锁，拒绝执行 ubxcfg（保持飞控时序）"));
+          return;
+        }
         // UBX 接收机自动配置（重跑 / 状态查询 / 固化）
         //   ubxcfg          — 重跑配置（921600, 10Hz, 不固化）
         //   ubxcfg save     — 重跑并固化到接收机闪存
@@ -5043,6 +5318,28 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG] TandemVec FCS debug console"));
         serial.print(F("[DBG] F_CPU="));
         serial.println(F_CPU);
+        // 2026-12-05：加编译时间戳——烧了两版分不清哪个是常事，这一行直接给答案
+        serial.print(F("[DBG] build="));
+        serial.print(F(__DATE__));
+        serial.print(' ');
+        serial.println(F(__TIME__));
+      }
+      else if (strncmp(line, "rstcause", 8) == 0) {
+        // 2026-12-05：复位原因。之前只能看到"板子重启了"，分不清上电/看门狗/软件复位。
+        // 读 RCC->CSR 的复位标志位，读完清标志（RMVF），保证下次复位读到的是新的。
+        const uint32_t rsr = RCC->RSR;
+        serial.print(F("[DBG] RCC_RSR=0x"));
+        serial.println(rsr, HEX);
+        serial.print(F("[DBG] 复位源: "));
+        if (rsr & RCC_RSR_PORRSTF) serial.print(F("上电 "));
+        if (rsr & RCC_RSR_BORRSTF) serial.print(F("欠压 "));
+        if (rsr & RCC_RSR_PINRSTF) serial.print(F("复位引脚 "));
+        if (rsr & RCC_RSR_SFTRSTF) serial.print(F("软件复位 "));
+        if (rsr & RCC_RSR_IWDG1RSTF) serial.print(F("独立看门狗 "));
+        if (rsr & RCC_RSR_WWDG1RSTF) serial.print(F("窗口看门狗 "));
+        if (rsr & RCC_RSR_LPWRRSTF) serial.print(F("低功耗复位 "));
+        serial.println();
+        RCC->RSR |= RCC_RSR_RMVF;
       }
       else if (strncmp(line, "exit", 4) == 0) {
         serial.println(F("[DBG] Debug mode OFF. Back to telemetry."));
