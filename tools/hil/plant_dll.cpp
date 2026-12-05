@@ -82,10 +82,17 @@ HIL_EXPORT void hil_plant_read(float *out12)
   const float r10 = 2 * (x * y + w * z), r11 = 1 - 2 * (x * x + z * z), r12 = 2 * (y * z - w * x);
   const float r20 = 2 * (x * z - w * y), r21 = 2 * (y * z + w * x), r22 = 1 - 2 * (x * x + y * y);
   const float an = g_body.acc_n_true, ae = g_body.acc_e_true, ad = g_body.acc_d_true;
-  // a_body = R^T · a_ned；比力 = a_body - g_body_vec（NED 重力 +g_d）
-  out12[6] = r00 * an + r10 * ae + r20 * ad;
-  out12[7] = r01 * an + r11 * ae + r21 * ad;
-  out12[8] = r02 * an + r12 * ae + r22 * ad - kDefaultTandemVecParams.g;
+  // 比力 = R^T · (a_NED − g_NED)：重力必须在 NED 里先减掉，再转到机体系。
+  // ★ 2026-12-05 修正：原实现把 −g 直接减在机体系 z 分量上
+  //   （out12[8] = r02·an + r12·ae + r22·ad − g，out12[6]/[7] 干脆不扣重力）。
+  //   悬停时 R=I、a_NED=0，恰好得 (0,0,−g) 所以看着对；倾斜就错：
+  //   实测 roll=−33°、a_NED=(−0.41,−5.37,1.67) 时，
+  //   原式给 f_b_y=−5.4，物理上机体系 y 方向没有净力应≈0；
+  //   修正后 f_b_y = 0.834·(−5.37) + (−0.551)·(−8.12) = −0.006，吻合。
+  const float ad_g = ad - kDefaultTandemVecParams.g;   // NED 里先减重力
+  out12[6] = r00 * an + r10 * ae + r20 * ad_g;
+  out12[7] = r01 * an + r11 * ae + r21 * ad_g;
+  out12[8] = r02 * an + r12 * ae + r22 * ad_g;
 
   out12[9] = g_body.pos_n;
   out12[10] = g_body.pos_e;

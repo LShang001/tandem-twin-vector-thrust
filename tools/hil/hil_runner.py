@@ -226,13 +226,6 @@ class FwSilPlant:
 
     def step(self, status: "hil_proto.StatusFrame", dt: float):
         """按飞控回传的执行器值推进一步，返回要注入的 (gyro, accel)。"""
-        if not hasattr(self, '_dbg_n'):
-            self._dbg_n = 0
-        self._dbg_n += 1
-        if self._dbg_n % 200 == 0:   # 每约 1 s 打一次
-            print(f'    [plant in] vane=({status.tvc_front_deg:+7.3f},{status.tvc_rear_deg:+7.3f}) '
-                  f'mot=({status.mot_front_pct:6.2f},{status.mot_rear_pct:6.2f}) '
-                  f'pos_d_before={self.out[11]:+8.3f}')
         self.dll.hil_plant_step(status.tvc_front_deg, status.tvc_rear_deg,
                                 status.mot_front_pct, status.mot_rear_pct, dt)
         self.dll.hil_plant_read(self.out)
