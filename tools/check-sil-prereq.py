@@ -11,8 +11,8 @@
               / `g_ekf_converged = true` 的直接赋值 → FAIL（必须走集中函数）
            R2 入口里调了 runGNCExecutive() 却既没调 declareFlightReady() 也没调
               handleNavigationSystem() → FAIL（解锁门必然拒绝）
-           R3 flight_control.cpp 的首次解锁门（s_has_armed_once 附近）上方 12 行内
-              出现 `#ifndef FW_SIL_REAL_NAV` → FAIL（安全检查不得被 SIL 宏旁路）
+           R3 flight_control.cpp 的解锁门（armGateRequiresNavReady 调用点）上方
+              12 行内出现 `#ifndef FW_SIL_REAL_NAV` → FAIL（安全检查不得被 SIL 宏旁路）
          输出：逐项 PASS/FAIL + 退出码
 @theory  2026-12-03 实测：前置条件在 6 个入口手抄 6 遍，同一 bug 11-07 修过一次
         只修了 2 处，guidance/mode_main 漏到 12-03；且解锁门被 #ifndef FW_SIL_REAL_NAV
@@ -87,18 +87,21 @@ def check_entries() -> int:
 def check_unlock_gate_not_bypassed() -> None:
     text = FLIGHT_CTRL.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
+    # 锚点：解锁门判据的调用点（2026-12-05 起判据收在 ArmGatePlan.h 的
+    # armGateRequiresNavReady，原先的 s_has_armed_once 已删除）。
+    # 不钉死变量名，只认"这道门在这里、且没有被 SIL 宏旁路"。
     for i, line in enumerate(lines):
-        if "s_has_armed_once" in line and "static bool" in line:
+        if "armGateRequiresNavReady" in line and "(" in line:
             window = lines[max(0, i - 12):i]
             # 预处理指令必在行首；注释里提到宏名不算（否则解释性注释会误报）
             if any(re.match(r"^\s*#ifndef\s+FW_SIL_REAL_NAV", w) for w in window):
                 problems.append(
-                    f"R3 flight_control.cpp:{i+1} 首次解锁门被 #ifndef FW_SIL_REAL_NAV "
+                    f"R3 flight_control.cpp:{i+1} 解锁门被 #ifndef FW_SIL_REAL_NAV "
                     f"旁路：SIL 宏不得关掉安全检查，前置条件由 declareFlightReady() 构造")
             else:
-                print(f"  [ok] flight_control.cpp:{i+1} 首次解锁门未被 SIL 宏旁路")
+                print(f"  [ok] flight_control.cpp:{i+1} 解锁门未被 SIL 宏旁路")
             return
-    problems.append("R3 flight_control.cpp 里找不到首次解锁门（s_has_armed_once）")
+    problems.append("R3 flight_control.cpp 里找不到解锁门（armGateRequiresNavReady）")
 
 
 def main() -> int:

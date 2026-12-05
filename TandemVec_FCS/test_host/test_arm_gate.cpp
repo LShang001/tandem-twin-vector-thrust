@@ -1,5 +1,6 @@
 /**
  * @file    test_arm_gate.cpp
+ * @module  宿主测试/控制（解锁门判据）
  * @brief   解锁门（ArmGatePlan.h）回归：地面必查、空中放行
  * @details 覆盖三类必须成立的行为：
  *          ① 地面「锁定→解锁」必须要求检查导航就绪（防止 EKF 已坏还放行起飞）；
