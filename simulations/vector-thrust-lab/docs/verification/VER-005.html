@@ -1166,9 +1166,10 @@ P1（属控制域，见 VER-004 C-6）</td>
 <code>handleHorizontalEstimation</code> 前先做闭环对比</td>
 </tr>
 <tr>
-<td>P1</td>
+<td>✅ 已完成</td>
 <td>N-6 参数不持久化</td>
-<td>文档写"0xAB 不写 Flash"；或另立任务实现持久化（不在本文范围）</td>
+<td>2026-12-05 已实现：<code>param save/load/erase</code> 写 bank2 扇区
+0，上电自动加载，CRC32 校验，条数变化拒载</td>
 </tr>
 <tr>
 <td>P2</td>
@@ -1201,5 +1202,5 @@ C-1/C-2/C-3 与本报告 N-2/N-1
 §6.2（导航对拍证据）。</li>
 <li><code>TandemVec_FCS/test_host/fw_sil/run_real_acceptance.py</code>、<code>run_coaxial_acceptance.sh</code>、<code>build_and_run_coaxial.sh</code>。</li>
 </ol>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-005-共轴机型原始固件对照-导航与系统.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-005-共轴机型原始固件对照-导航与系统.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 15:25</footer></article></body>
 </html>

@@ -174,8 +174,8 @@ py -3.12 tools/gcs_ctl.py selftest                    # 端到端自检（会自
   地面站侧上传接口已就绪但飞控不落地，属固件侧待实现。
 - **远程解锁/切模式**：固件安全拒绝（解锁与模式由 RC CH5 硬判定），
   `MAV_CMD_COMPONENT_ARM_DISARM`/`DO_SET_MODE` 会回 ACK 但不执行。这是设计红线。
-- **参数持久化**：固件 `param save` 只回校验帧、不写 Flash，重启回默认值。
-  需要保存就用 `param dump` 落盘、下次 `param load` 重放。
+- **参数持久化**：固件 `param save` 把全部参数写入内部 Flash（bank2 扇区 0），
+  上电自动加载；`param erase` 清除记录回编译默认值。
 - **AnoCom 专有帧**（0xF1 摆角/0xF2 变量/DETA100 状态）在 MAVLink 链路上不存在，
   界面对应面板会显示"本链路不上报"——这是正确的降级，不是 bug。
 

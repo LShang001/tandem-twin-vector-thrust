@@ -13,7 +13,7 @@
 | Serial5 | UART5 | 上位机轨迹规划接口 + 制导指令接收（921600 baud） |
 | Serial6 | USART6 | AnoCom / MAVLink 地面站通信，互斥使用（**波特率见 `state_data.h` 的 `SERIAL6_BAUDRATE`**，2026-08-07 对齐 2.4G 数传为 2M，随数传模块可调；调试模式入口 "DBG\n"，见 AGENTS.md §调试工具链） |
 | Serial7 | UART7 | 光流传感器接口（自动识别：LQS48@921600 / MTF02P@115200） |
-| Serial8 | UART8 | USB Type-C 调试输出（921600 baud）；**CH343 是板载贴片芯片**，UART8(PE0/PE1) 到板边 C 口走 **PCB 走线**，不是外部杜邦线或 USB-TTL 模块 → 该口通信异常时**不要先怀疑接线接触不良**，先查软件/配置（2026-11-07 用户确认） |
+| Serial8 | UART8 | USB Type-C 调试输出（4000000 baud，BFS_DBG_UART_BAUD 可覆盖）；**CH343 是板载贴片芯片**，UART8(PE0/PE1) 到板边 C 口走 **PCB 走线**，不是外部杜邦线或 USB-TTL 模块 → 该口通信异常时**不要先怀疑接线接触不良**，先查软件/配置（2026-11-07 用户确认） |
 
 ## 已验证关键事实（不得随意修改）
 
