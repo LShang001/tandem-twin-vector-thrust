@@ -327,12 +327,16 @@ namespace {
 // 由 handleDebugTask 每拍推进，避免 134 行同步格式化占满 5ms 调度周期。
 uint16_t s_vars_list_cursor = 0;
 bool s_vars_list_active = false;
+// 2026-12-05：dump 模式——同一套分片机制输出「名称=当前值」，
+// 一次拿全 134 个变量的值，不必逐条 vars get。
+bool s_vars_list_dump = false;
 } // namespace
 
-void anoVarsListStart()
+void anoVarsListStart(bool dump)
 {
     s_vars_list_cursor = 0;
     s_vars_list_active = true;
+    s_vars_list_dump = dump;
 }
 
 bool anoVarsListActive()
@@ -357,9 +361,23 @@ bool anoVarsListStep(Uart &serial, uint8_t lines)
     }
     if (s_vars_list_cursor == 0)
     {
-        serial.print(F("[DBG] vars list: "));
-        serial.print(ANO_VARS_COUNT);
-        serial.println(F(" registered"));
+        if (s_vars_list_dump)
+        {
+            serial.print(F("[DBG] vars dump: "));
+            serial.print(ANO_VARS_COUNT);
+            serial.println(F(" values"));
+        }
+        else
+        {
+            serial.print(F("[DBG] vars list: "));
+            serial.print(ANO_VARS_COUNT);
+            serial.println(F(" registered"));
+        }
+    }
+    // dump 模式每行更长（名称=值），每拍限制 32 行，避免单拍输出超 1KB
+    if (s_vars_list_dump && lines > 32)
+    {
+        lines = 32;
     }
     for (uint8_t n = 0; n < lines && s_vars_list_cursor < ANO_VARS_COUNT;
          ++n, ++s_vars_list_cursor)
@@ -368,12 +386,21 @@ bool anoVarsListStep(Uart &serial, uint8_t lines)
         serial.print(s_vars_list_cursor);
         serial.print(' ');
         serial.print(kAnoVars[s_vars_list_cursor].name);
-        serial.print(F(" type="));
-        serial.println((int)kAnoVars[s_vars_list_cursor].type);
+        if (s_vars_list_dump)
+        {
+            serial.print('=');
+            serial.println(anoVarGetValue(kAnoVars[s_vars_list_cursor]), 4);
+        }
+        else
+        {
+            serial.print(F(" type="));
+            serial.println((int)kAnoVars[s_vars_list_cursor].type);
+        }
     }
     if (s_vars_list_cursor >= ANO_VARS_COUNT)
     {
-        serial.println(F("[DBG] vars list end"));
+        serial.println(s_vars_list_dump ? F("[DBG] vars dump end")
+                                        : F("[DBG] vars list end"));
         s_vars_list_active = false;
         return false;
     }
@@ -409,8 +436,16 @@ void anoVarsDebugCommand(Uart &serial, char *args)
     {
         // 2026-12-05：改为分片输出（每拍 8 行，约 200B），命令本身立即返回，
         // 由 handleDebugTask 逐拍推进，避免单拍格式化 134 行扰动飞控时序。
-        anoVarsListStart();
-        serial.println(F("[DBG] vars list 分片输出中（每拍 8 行）"));
+        anoVarsListStart(false);
+        serial.println(F("[DBG] vars list 分片输出中"));
+        return;
+    }
+    if (strncmp(args, "dump", 4) == 0 && (args[4] == '\0' || args[4] == ' '))
+    {
+        // 2026-12-05：一次输出全部变量的当前值（名称=值），比逐条 vars get 快一个数量级。
+        // 与 list 共用分片机制，dump 模式每拍 32 行。
+        anoVarsListStart(true);
+        serial.println(F("[DBG] vars dump 分片输出中（每拍 32 行）"));
         return;
     }
     if (strncmp(args, "add ", 4) == 0)

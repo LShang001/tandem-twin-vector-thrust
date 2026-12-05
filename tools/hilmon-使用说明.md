@@ -117,6 +117,17 @@ prof nav on / prof nav off   # 导航分段统计 + 每 2s 的 [NAVP] 周期打�
 - 迟到/丢执行在 DBG 模式下必然增长，只有退出 DBG、静止窗口内采一次 tasks 才能当调度判据。
 - 负荷% 是单任务 CPU 占比，Navigation 约 40% 符合实测基线。
 
+### 3.0 端口与批量取值
+
+```powershell
+hilmon dbg "health"                  # 不给 --port：自动扫描找能进 DBG 的串口（约 7 秒）
+hilmon dbg --port COM13 "health"     # 显式指定端口，快，适合已知端口的日常使用
+hilmon dbg "vars dump"               # 一次拿全部变量的当前值（名称=值，134 条约 245 ms）
+```
+
+- 自动扫描会逐个打开系统串口、发 `DBG\n` 试响应，命中后补发 `exit` 不留调试态；扫不到会报错并提示显式给 `--port`。
+- `vars dump` 与 `vars list` 共用分片机制，dump 每拍 32 行。逐条 `vars get` 要 134 × 62 ms ≈ 8 秒，dump 一次 245 ms，快 34 倍。
+
 ### 3.0 版本与复位排查
 
 ```powershell

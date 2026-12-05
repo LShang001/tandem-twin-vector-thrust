@@ -39,7 +39,7 @@ void anoVarsDebugCommand(Uart &serial, char *args);
 // DBG `vars list` 分片输出（2026-12-05）：134 行约 3.4KB，单拍同步格式化会占满
 // 5ms 调度周期。Start 后由 handleDebugTask 每拍调 Step 输出最多 lines 行，
 // 把开销摊到多拍；期间有新的用户输入则 Cancel，保证交互命令优先。
-void anoVarsListStart();
+void anoVarsListStart(bool dump);
 bool anoVarsListStep(Uart &serial, uint8_t lines);
 bool anoVarsListActive();
 void anoVarsListCancel();
