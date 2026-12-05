@@ -247,6 +247,7 @@ class HilRunner:
         self.f1_recv = 0
         self.last_s5 = None
         self.last_diag = None
+        self.last_rc_diag = None
         self.s5_recv = 0
 
     def open(self, timeout: float = 5.0):
@@ -315,6 +316,8 @@ class HilRunner:
             self.last_s5 = parsed.s5[-1]
         if parsed.diag:
             self.last_diag = parsed.diag[-1]
+        if parsed.rc_diag:
+            self.last_rc_diag = parsed.rc_diag[-1]
         if parsed.hil:
             self.recv += len(parsed.hil)
             return parsed.hil[-1]

@@ -283,13 +283,15 @@ class DiagFrame:
 class ParsedDown:
     """一次 feed 解出的三种帧。三者共用一条串口，靠首字节区分。"""
     hil: list = None       # StatusFrame（自定义下行，含执行器/姿态摘要）
-    diag: list = None      # DiagFrame（垂直环诊断）
+    diag: list = None      # DiagFrame（0x82 垂直环诊断）
+    rc_diag: list = None   # 0x83 遥控注入诊断（与 0x82 同构，字段语义不同）
     f1: list = None        # F1Frame（AnoCom 0xF1 执行器帧）
     s5: list = None        # S5Frame（Serial5 下行 74B）
 
     def __post_init__(self):
         self.hil = self.hil or []
         self.diag = self.diag or []
+        self.rc_diag = self.rc_diag or []
         self.f1 = self.f1 or []
         self.s5 = self.s5 or []
 
@@ -340,9 +342,12 @@ class DownParser:
             return None
         vals = struct.unpack("<10f", bytes(self.buf[4:4 + ln]))
         del self.buf[:total]
-        if typ in (TYPE_DOWN_DIAG, TYPE_DOWN_RC):
+        if typ == TYPE_DOWN_DIAG:
             self.diag_frames += 1
             return ("diag", DiagFrame(*vals))
+        if typ == TYPE_DOWN_RC:
+            self.diag_frames += 1
+            return ("rc", DiagFrame(*vals))
         self.frames += 1
         return ("hil", StatusFrame(*vals))
 
@@ -402,7 +407,12 @@ class DownParser:
                     r = self._try_hil()
                     if r is not None:
                         kind, frame = r
-                        (out.diag if kind == "diag" else out.hil).append(frame)
+                        if kind == "diag":
+                            out.diag.append(frame)
+                        elif kind == "rc":
+                            out.rc_diag.append(frame)
+                        else:
+                            out.hil.append(frame)
                 else:
                     r = self._try_s5()
                     if r is not None:
