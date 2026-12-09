@@ -11,6 +11,8 @@ const defs = [
   { id: 'position', name: '位置与速度', group: '监控', need: 'monitor', w: 5, h: 2, mod: './widgets/position.js' },
   { id: 'velvec', name: '速度矢量', group: '监控', need: 'monitor', w: 4, h: 3, mod: './widgets/velvec.js' },
   { id: 'gnss', name: 'GNSS 定位', group: '监控', need: 'monitor', w: 3, h: 2, mod: './widgets/gnss.js' },
+  { id: 'trail3d', name: '三维轨迹', group: '监控', need: 'monitor', w: 4, h: 2.2, mod: './widgets/trail3d.js' },
+  { id: 'map', name: '地图', group: '监控', need: 'monitor', w: 4, h: 2.2, mod: './widgets/map.js' },
   { id: 'actuator', name: '执行器输出', group: '监控', need: 'monitor', w: 5, h: 3, mod: './widgets/actuator.js' },
   { id: 'rc', name: '遥控输入', group: '监控', need: 'monitor', w: 4, h: 3, mod: './widgets/rc.js' },
   { id: 'imu', name: 'IMU 六轴', group: '监控', need: 'monitor', w: 4, h: 3, mod: './widgets/imu.js' },
@@ -38,6 +40,23 @@ const defs = [
 const cache = new Map();
 
 export const WIDGETS = defs;
+
+// 运行时面板发现：服务端 /api/widgets 扫目录 + 插件声明，
+// 丢一个 widget 文件 / 插件目录即出现在「面板」菜单，无需改本注册表。
+export async function syncRemoteWidgets() {
+  try {
+    const r = await fetch('/api/widgets');
+    const d = await r.json();
+    for (const w of (d.widgets || [])) {
+      if (!w.id || defs.some((x) => x.id === w.id)) continue;
+      defs.push({
+        id: w.id, name: w.name || w.id, group: w.group || '插件',
+        need: w.need || null, w: w.w || 4, h: w.h || 2, mod: w.url,
+      });
+    }
+  } catch (e) { /* 服务未就绪时用内置清单 */ }
+  return defs;
+}
 
 export function widgetDef(id) {
   return defs.find((d) => d.id === id) || null;

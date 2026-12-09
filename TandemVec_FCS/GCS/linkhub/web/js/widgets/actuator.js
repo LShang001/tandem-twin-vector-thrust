@@ -42,7 +42,7 @@ export default {
         <div class="spacer"></div>
         <button class="mini" data-act="pick">通道选择</button>
       </div>
-      <div class="act-body" data-k="body"></div>`;
+      <div class="act-body two-col" data-k="body"></div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const body = q('body');
     let lastSig = '';

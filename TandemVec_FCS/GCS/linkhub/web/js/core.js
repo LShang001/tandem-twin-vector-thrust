@@ -111,6 +111,25 @@ export function openExternal(url) {
   }
 }
 
+// ---------- 复制 ----------
+// 剪贴板 API 不可用（非安全上下文等）时退回选区 + execCommand，两条路都试
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
 // ---------- API ----------
 export async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };
@@ -295,11 +314,30 @@ function scheduleFlush(lastMsg) {
   });
 }
 
+// 顶栏链路灯：WebSocket 通断 + 串口是否在出数，两级合成一个灯。
+// 只报 WS 通会掩盖「服务活着但串口死了」——那正是台架最需要一眼看到的故障。
+let wsOn = false;
 function setLink(on) {
+  wsOn = on;
+  paintLink();
+}
+export function linkHealth() {
+  const s = state.status || {};
+  if (!wsOn) return { cls: 'bad', txt: '服务断开', tip: 'WebSocket 未连接，服务可能已停' };
+  if (!s.running) return { cls: 'bad', txt: '串口未连', tip: '服务在跑但串口未连接，点灯查看诊断' };
+  const age = s.last_rx_age_ms;
+  if (age == null || age > 1500 || !(s.fps > 0)) {
+    return { cls: 'warn', txt: '链路停滞', tip: `串口已连但 ${age == null ? '—' : Math.round(age)}ms 无新数据，点灯查看诊断` };
+  }
+  return { cls: 'on', txt: '链路正常', tip: `${s.port}@${s.baud} · ${Math.round(s.fps)}fps · 数据龄 ${Math.round(age)}ms` };
+}
+function paintLink() {
   const p = $('pLink');
   if (!p) return;
-  p.querySelector('.dot').className = 'dot ' + (on ? 'on' : 'bad');
-  $('pLinkTxt').textContent = on ? '链路正常' : '服务断开';
+  const h = linkHealth();
+  p.querySelector('.dot').className = 'dot ' + h.cls;
+  setText($('pLinkTxt'), h.txt);
+  p.title = h.tip;
 }
 
 function connectWS() {
@@ -334,6 +372,7 @@ export function startWS() {
 
 function renderTop() {
   const s = state.status || {};
+  paintLink();
   const el = $('pFps'); if (el) el.textContent = num(s.fps, 0);
   const age = $('pAge');
   if (age) {
@@ -436,6 +475,249 @@ async function doConnect() {
   }
 }
 
+// ---------- 链路诊断弹层 ----------
+// 顶栏灯点一下就把「串口 / 帧率 / 数据龄 / 校验 / 分发端口 / 最后错误」摊开，
+// 并给重连 / 探测两个动作：台架排查不用先翻页面再翻面板。
+export function openLinkDiag() {
+  closeModal('linkDiag');
+  const s = state.status || {};
+  const u = s.udp || {};
+  const h = linkHealth();
+  const rows = [
+    ['串口', `${s.port || '—'} @ ${s.baud || '—'}`],
+    ['运行模式', s.mode === 'dbg' ? 'DBG 调试' : '遥测'],
+    ['实时帧率', `${num(s.fps, 1)} fps（均值 ${num(s.fps_avg, 1)}）`],
+    ['数据龄', s.last_rx_age_ms == null ? '—' : num(s.last_rx_age_ms, 1) + ' ms'],
+    ['累计帧 / 校验失败', `${s.frames_total ?? '—'} / ${s.bad_total ?? '—'}`],
+    ['UDP 分发', `本机 ${u.local ?? '—'} · 助手 ${u.assistant ?? '—'} · 广播 ${u.broadcast ?? '—'}`],
+    ['回程命令口', `${u.cmd ?? '—'}（已写 ${s.cmd_written ?? 0} 次）`],
+  ];
+  const m = document.createElement('div');
+  m.className = 'modal';
+  m.id = 'linkDiag';
+  m.innerHTML = `<div class="modal-card">
+    <div class="hd"><span class="dot ${h.cls}"></span><h3>链路诊断 · ${esc(h.txt)}</h3>
+      <div class="spacer"></div><button class="mini" data-x>✕</button></div>
+    <div class="bd">
+      ${rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
+      ${s.last_error ? `<div class="alert warn" style="margin-top:10px">${esc(s.last_error)}</div>` : ''}
+      <div class="toolbar" style="margin:12px 0 0">
+        <button class="primary" data-act="reconnect">重新连接串口</button>
+        <button class="ghost" data-act="probe">重新探测串口</button>
+        <button class="ghost" data-act="goto">打开链路面板</button>
+      </div>
+      <div class="hint" style="margin-top:8px">灯绿＝串口在出数；黄＝已连但停滞（查数传/DBG 模式）；红＝未连或服务停。</div>
+    </div></div>`;
+  document.body.appendChild(m);
+  m.addEventListener('click', async (ev) => {
+    if (ev.target === m || ev.target.closest('[data-x]')) { closeModal('linkDiag'); return; }
+    const b = ev.target.closest('button[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'reconnect') {
+      closeModal('linkDiag');
+      const port = $('portSel')?.value || s.port;
+      const baud = Number($('baudSel')?.value || s.baud || 921600);
+      try {
+        await api('/api/link/connect', { method: 'POST', body: { port, baud } });
+        toast(`已重连 ${port}@${baud}`);
+      } catch (e) { toast('重连失败：' + e.message, 'err'); }
+    } else if (b.dataset.act === 'probe') {
+      loadPorts(true);
+      toast('正在探测串口…');
+    } else if (b.dataset.act === 'goto') {
+      closeModal('linkDiag');
+      showView('overview');
+    }
+  });
+}
+
+// ---------- 通用弹层关闭 ----------
+export function closeModal(id) {
+  document.getElementById(id)?.remove();
+}
+
+// ---------- 命令面板（Ctrl+K） ----------
+// 所有跨页动作收进一个可搜索入口：切页 / 主题 / 缩放 / 连接 / 录制 / 诊断。
+// 键盘全程可用：↑↓ 选、Enter 执行、Esc 关；鼠标点也行。
+const PALETTE_KEY = 'linkhub.palette.recent';
+function paletteCommands() {
+  const cmds = [];
+  for (const v of VIEWS) {
+    if (v.need && !state.modules.includes(v.need)) continue;
+    cmds.push({ name: `前往：${v.name}`, kw: v.id, group: '页面', fn: () => showView(v.id) });
+  }
+  cmds.push(
+    { name: '主题：深色', kw: 'dark theme', group: '界面', fn: () => applyTheme('dark') },
+    { name: '主题：浅色', kw: 'light theme', group: '界面', fn: () => applyTheme('light') },
+    { name: '主题：跟随系统', kw: 'auto theme', group: '界面', fn: () => applyTheme('auto') },
+    { name: '界面放大 5%', kw: 'zoom +', group: '界面', fn: () => setUiScale(getUiScale() + 0.05) },
+    { name: '界面缩小 5%', kw: 'zoom -', group: '界面', fn: () => setUiScale(getUiScale() - 0.05) },
+    { name: '界面缩放重置 100%', kw: 'zoom 0', group: '界面', fn: () => setUiScale(1) },
+    { name: '恢复本页默认布局', kw: 'reset layout', group: '界面', fn: () => { resetLayoutSafe(); } },
+    { name: '用系统浏览器打开本页', kw: 'browser external', group: '界面', fn: () => openExternal(location.href) },
+    { name: '链路诊断', kw: 'link doctor diag', group: '链路', fn: () => openLinkDiag() },
+    { name: '重新探测串口', kw: 'probe serial', group: '链路', fn: () => loadPorts(true) },
+    { name: '连接 / 断开串口', kw: 'connect disconnect', group: '链路', fn: () => doConnect() },
+    { name: '快捷键帮助', kw: 'help keys ?', group: '帮助', fn: () => openHelp() },
+    { name: '重看新手引导', kw: 'onboarding guide', group: '帮助', fn: () => openOnboard(true) },
+  );
+  if (state.modules.includes('record')) {
+    cmds.push(
+      { name: '开始录制 CSV', kw: 'record start', group: '记录', fn: () => recordCtl('start') },
+      { name: '停止录制', kw: 'record stop', group: '记录', fn: () => recordCtl('stop') },
+      { name: '停止回放', kw: 'replay stop', group: '记录', fn: () => recordCtl('replay_stop') },
+    );
+  }
+  if (state.modules.includes('alarm')) {
+    cmds.push({ name: '清空报警事件', kw: 'alarms clear', group: '维护', fn: async () => {
+      try { await api('/api/alarms/clear', { method: 'POST' }); toast('报警事件已清空'); }
+      catch (e) { toast('清空失败：' + e.message, 'err'); }
+    } });
+  }
+  return cmds;
+}
+async function recordCtl(act) {
+  try {
+    await api('/api/record/' + act, { method: 'POST' });
+    toast(act === 'start' ? '已开始录制' : act === 'stop' ? '已停止录制' : '已停止回放');
+  } catch (e) { toast('操作失败：' + e.message, 'err'); }
+}
+function resetLayoutSafe() {
+  // layout.js 的 resetLayout 只清存储；重渲染当前页才看得见效果
+  import('./layout.js').then((m) => {
+    m.resetLayout(state.view);
+    showView(state.view);
+    toast('已恢复默认布局');
+  });
+}
+
+let palState = null;
+export function openPalette() {
+  closePalette();
+  const wrap = document.createElement('div');
+  wrap.className = 'modal palette-modal';
+  wrap.id = 'palette';
+  wrap.innerHTML = `<div class="palette-card">
+    <input id="palInput" type="text" placeholder="输入命令或页面名…（↑↓ 选择，Enter 执行，Esc 关闭）" autocomplete="off">
+    <div class="pal-list" id="palList"></div>
+    <div class="pal-foot">Ctrl+K 开关 · 共 <b id="palCount">0</b> 条</div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const input = wrap.querySelector('#palInput');
+  const list = wrap.querySelector('#palList');
+  const all = paletteCommands();
+  palState = { items: all, sel: 0 };
+  const paint = () => {
+    const q = input.value.trim().toLowerCase();
+    const items = q ? all.filter((c) => (c.name + ' ' + c.kw).toLowerCase().includes(q)) : all;
+    palState.items = items;
+    palState.sel = Math.min(palState.sel, Math.max(0, items.length - 1));
+    setText(wrap.querySelector('#palCount'), String(items.length));
+    let html = '';
+    let group = '';
+    items.forEach((c, i) => {
+      if (c.group !== group) { group = c.group; html += `<div class="pal-group">${esc(group)}</div>`; }
+      html += `<button class="pal-item ${i === palState.sel ? 'sel' : ''}" data-i="${i}">${esc(c.name)}</button>`;
+    });
+    if (!items.length) html = '<div class="empty">没有匹配的命令</div>';
+    list.innerHTML = html;
+    list.querySelector('.pal-item.sel')?.scrollIntoView({ block: 'nearest' });
+  };
+  const run = (i) => {
+    const c = palState.items[i];
+    closePalette();
+    if (c) c.fn();
+  };
+  input.addEventListener('input', () => { palState.sel = 0; paint(); });
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); palState.sel = Math.min(palState.sel + 1, palState.items.length - 1); paint(); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); palState.sel = Math.max(palState.sel - 1, 0); paint(); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); run(palState.sel); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); }
+  });
+  list.addEventListener('click', (ev) => {
+    const b = ev.target.closest('.pal-item');
+    if (b) run(Number(b.dataset.i));
+  });
+  wrap.addEventListener('pointerdown', (ev) => { if (ev.target === wrap) closePalette(); });
+  paint();
+  input.focus();
+}
+export function closePalette() {
+  document.getElementById('palette')?.remove();
+  palState = null;
+}
+
+// ---------- 快捷键帮助 ----------
+export function openHelp() {
+  closeModal('helpModal');
+  const rows = [
+    ['Ctrl+K', '命令面板'],
+    ['Ctrl+1…8', '按顺序切页面（总览/波形/参数/校准/分析/记录/诊断/设置）'],
+    ['Ctrl+Alt+= / - / 0', '界面放大 / 缩小 / 重置'],
+    ['Esc', '关闭面板 / 弹层 / 抽屉'],
+    ['?', '本帮助'],
+    ['拖标题栏 / 右边缘 / 下边缘 / 右下角', '移动 / 调宽 / 调高 / 缩放面板'],
+    ['⧉ / ✕', '面板弹独立窗 / 隐藏（可撤销）'],
+    ['Shift+拖拽（曲线）', '选区测量 Δt / Δv'],
+    ['单击数值', '复制该数值'],
+  ];
+  const m = document.createElement('div');
+  m.className = 'modal';
+  m.id = 'helpModal';
+  m.innerHTML = `<div class="modal-card">
+    <div class="hd"><h3>快捷键与手势</h3><div class="spacer"></div><button class="mini" data-x>✕</button></div>
+    <div class="bd"><table class="help-table"><tbody>
+      ${rows.map(([k, v]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(v)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+  document.body.appendChild(m);
+  m.addEventListener('click', (ev) => {
+    if (ev.target === m || ev.target.closest('[data-x]')) closeModal('helpModal');
+  });
+}
+
+// ---------- 首跑引导 ----------
+// 只弹一次（localStorage 记版本）。把这次踩过的坑前置成 30 秒说明：
+// 端口顺延、助手怎么填、面板怎么拼、命令面板在哪。
+const ONBOARD_KEY = 'linkhub.onboard';
+export function openOnboard(force = false) {
+  if (!force) {
+    try { if (localStorage.getItem(ONBOARD_KEY)) return; } catch (e) { return; }
+  }
+  closeModal('onboard');
+  const m = document.createElement('div');
+  m.className = 'modal';
+  m.id = 'onboard';
+  m.innerHTML = `<div class="modal-card">
+    <div class="hd"><h3>欢迎用 LinkHub</h3><div class="spacer"></div><button class="mini" data-x>✕</button></div>
+    <div class="bd">
+      <div class="onb-list">
+        <div class="onb-item"><b>串口只归 LinkHub</b><span>它独占数传串口，再分三路 UDP：本机地面站、匿名助手、局域网广播。其他软件别再直接开 COM。</span></div>
+        <div class="onb-item"><b>端口被占会自动顺延</b><span>实际端口以「链路状态」面板和顶栏灯诊断为准，不要背固定数字。</span></div>
+        <div class="onb-item"><b>匿名助手这样填</b><span>绑定端口＝链路面板的「助手」口；远端＝127.0.0.1:「回程」口；勾「自动」。链路面板里有一键复制。</span></div>
+        <div class="onb-item"><b>面板自由拼</b><span>拖标题栏移动、拖边缘缩放、⧉ 弹独立窗放第二块屏；✕ 隐藏后可撤销。Ctrl+K 打开命令面板。</span></div>
+      </div>
+      <div class="toolbar" style="margin:14px 0 0">
+        <button class="primary" data-act="ok">开始使用</button>
+        <button class="ghost" data-act="keys">看快捷键</button>
+      </div>
+    </div></div>`;
+  document.body.appendChild(m);
+  m.addEventListener('click', (ev) => {
+    if (ev.target === m || ev.target.closest('[data-x]') || ev.target.closest('[data-act=ok]')) {
+      try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (e) { /* 隐私模式 */ }
+      closeModal('onboard');
+      if (ev.target.closest('[data-act=keys]')) openHelp();
+      return;
+    }
+    if (ev.target.closest('[data-act=keys]')) {
+      try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (e) { /* 隐私模式 */ }
+      closeModal('onboard');
+      openHelp();
+    }
+  });
+}
+
 // ---------- 启动 ----------
 async function boot() {
   const urlTheme = (new URLSearchParams(location.search).get('theme') || '').toLowerCase();
@@ -462,12 +744,42 @@ async function boot() {
   $('btnConnect').addEventListener('click', doConnect);
 
   // 全局缩放快捷键 Ctrl+Alt+= / - / 0：不占用浏览器自身的 Ctrl+± 缩放
+  // 步进 5%：细粒度调节，配合面板网格 72 列 × 15px 的细步进
   window.addEventListener('keydown', (ev) => {
     if (!ev.ctrlKey || !ev.altKey) return;
-    if (ev.key === '=' || ev.key === '+') { ev.preventDefault(); setUiScale(getUiScale() + 0.1); }
-    else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); setUiScale(getUiScale() - 0.1); }
+    if (ev.key === '=' || ev.key === '+') { ev.preventDefault(); setUiScale(getUiScale() + 0.05); }
+    else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); setUiScale(getUiScale() - 0.05); }
     else if (ev.key === '0') { ev.preventDefault(); setUiScale(1); }
   });
+
+  // 命令面板 / 切页 / 帮助 / Esc：输入框里不抢键（除 Esc 与 Ctrl+K）
+  window.addEventListener('keydown', (ev) => {
+    const inField = ev.target.closest && ev.target.closest('input,select,textarea');
+    if (ev.key === 'Escape') {
+      if (document.getElementById('palette')) { closePalette(); return; }
+      if (document.getElementById('helpModal')) { closeModal('helpModal'); return; }
+      if (document.getElementById('linkDiag')) { closeModal('linkDiag'); return; }
+      if (document.getElementById('onboard')) { closeModal('onboard'); return; }
+      closeDrawer();
+      return;
+    }
+    if (ev.ctrlKey && !ev.altKey && (ev.key === 'k' || ev.key === 'K')) {
+      ev.preventDefault();
+      if (document.getElementById('palette')) closePalette(); else openPalette();
+      return;
+    }
+    if (inField) return;
+    if (ev.ctrlKey && !ev.altKey && ev.key >= '1' && ev.key <= '8') {
+      const enabled = VIEWS.filter((v) => !v.need || state.modules.includes(v.need));
+      const v = enabled[Number(ev.key) - 1];
+      if (v) { ev.preventDefault(); showView(v.id); }
+      return;
+    }
+    if (ev.key === '?' && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); openHelp(); }
+  });
+
+  // 顶栏灯 = 链路诊断入口
+  $('pLink').addEventListener('click', openLinkDiag);
 
   // 数值单击即复制：框选之外再给一条最短复制路径。
   // 正在框选（已有选区）时不触发，避免把"想选中"误判成"想复制"。
@@ -494,6 +806,10 @@ async function boot() {
   });
 
   try { await loadModules(); } catch (e) { toast('模块清单读取失败：' + e.message, 'err'); }
+  try {
+    const { syncRemoteWidgets } = await import('./registry.js');
+    await syncRemoteWidgets();
+  } catch (e) { /* 插件面板发现失败不影响内置面板 */ }
   startWS();
   loadPorts(false);
 
@@ -505,6 +821,8 @@ async function boot() {
     const id = (location.hash || '').replace('#/', '');
     if (id && id !== state.view) showView(id);
   });
+
+  openOnboard();
 }
 
 // 只有主界面（有 #content 容器）才启动完整引导；独立窗口把本文件当库用

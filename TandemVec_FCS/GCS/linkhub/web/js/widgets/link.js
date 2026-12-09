@@ -1,7 +1,7 @@
 // 面板：链路状态（串口、帧率、分发端口、接入方式）
 // 骨架只建一次，tick 只写变化节点的文字：10Hz 整块重建 innerHTML 会闪屏、
 // 打断框选、重置面板内滚动，是"页面一直在刷新"观感的来源之一。
-import { num, esc, setText, put } from '../core.js';
+import { num, esc, setText, put, copyText, toast } from '../core.js';
 
 const ROWS = [
   ['port', '串口'], ['mode', '运行模式'], ['fps', '实时/平均帧率'],
@@ -12,9 +12,12 @@ const ROWS = [
 export default {
   id: 'link', name: '链路状态', group: '监控', need: null, w: 3, h: 2,
   mount(el, ctx) {
-    el.innerHTML = ROWS.map(([k, label]) =>
-      `<div class="kv"><span>${label}</span><b data-k="${k}">—</b></div>`).join('')
-      + '<div data-k="err"></div>';
+    el.innerHTML = '<div class="kv-grid compact">'
+      + ROWS.map(([k, label]) =>
+        `<div class="kv"><span>${label}</span><b data-k="${k}">—</b></div>`).join('')
+      + '</div>'
+      + '<div data-k="err"></div>'
+      + '<div data-k="copy" style="margin-top:6px"></div>';
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const render = () => {
       const s = ctx.state.status || {};
@@ -31,7 +34,31 @@ export default {
       setText(q('rec'), `${rec.on ? '录制中' : '未录制'} · ${rep.on ? '回放中' : '实时'}`);
       put(q('err'), s.last_error
         ? `<div class="alert warn" style="margin-top:8px">${esc(s.last_error)}</div>` : '');
+      // 匿名助手接入一键复制：端口顺延后不用手抄，照抄即对
+      const bind = u.assistant ?? '—';
+      const remote = u.cmd != null ? `127.0.0.1:${u.cmd}` : '—';
+      put(q('copy'), `
+        <div class="copy-row tight"><span>助手绑定端口</span><b>${esc(bind)}</b>
+          <button class="mini" data-copy="bind">复制</button></div>
+        <div class="copy-row tight"><span>助手远端</span><b>${esc(remote)}</b>
+          <button class="mini" data-copy="remote">复制</button></div>
+        <div class="copy-row tight"><span>整段配置（勾自动）</span><b>0.0.0.0 / ${esc(bind)} / ${esc(remote)}</b>
+          <button class="mini" data-copy="all">复制</button></div>`);
     };
+    // 复制按钮委托在容器上：put 重建按钮节点后监听仍在
+    el.addEventListener('click', async (ev) => {
+      const b = ev.target.closest('button[data-copy]');
+      if (!b) return;
+      const u = (ctx.state.status || {}).udp || {};
+      const bind = String(u.assistant ?? '');
+      const remote = u.cmd != null ? `127.0.0.1:${u.cmd}` : '';
+      const text = b.dataset.copy === 'bind' ? bind
+        : b.dataset.copy === 'remote' ? remote
+        : `绑定地址 0.0.0.0\n绑定端口 ${bind}\n远端主机 127.0.0.1\n远端端口 ${u.cmd ?? ''}\n勾「自动」`;
+      if (!bind && b.dataset.copy !== 'remote') { toast('端口未就绪', 'err'); return; }
+      const ok = await copyText(text);
+      toast(ok ? '已复制，去匿名助手粘贴' : '复制失败，请手动框选', ok ? '' : 'err');
+    });
     const off = ctx.onTick(render);
     render();
     return () => off();

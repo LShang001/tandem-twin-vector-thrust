@@ -21,29 +21,33 @@ const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适
 // 面板的最小高度（132px 为 1）：压缩时不能低于这个值，否则内容被裁。
 // 数值来自实测——各面板内容塞满时实际需要的高度。
 const MIN_H = {
-  pfd: 1.85, attitude: 1.85, flightstate: 2.6, position: 1.7, gnss: 1.55,
-  power: 1.3, trend: 1.75, actuator: 1.6, link: 1.45, funcs: 1.7, imu: 1.7,
+  pfd: 1.85, attitude: 1.85, flightstate: 2.2, position: 1.5, gnss: 1.4,
+  power: 1.25, trend: 1.75, actuator: 2.2, link: 1.8, funcs: 1.7, imu: 1.6,
   rc: 1.5, target: 1.7, velvec: 1.5, params: 2.6, calib: 2.2, spectrum: 2,
   stats: 1.5, record: 2, dbg: 2.2, flash: 1.8, hex: 1.5, device: 1.5,
-  modules: 2, wiring: 1.5, raw: 1.5, alarm: 1.5,
+  modules: 2, wiring: 1.5, raw: 1.5, alarm: 1.5, trail3d: 2.0, map: 1.8,
 };
 
 export function gridFor(width) {
-  if (width >= 1200) return { cols: 36, rowH: 30 };
-  if (width >= 820) return { cols: 24, rowH: 28 };
-  if (width >= 600) return { cols: 12, rowH: 26 };
-  return { cols: 6, rowH: 24 };
+  // 细粒度网格：列数与行高决定拖拽缩放的最小步进。
+  // 桌面 72 列 × 15px：宽步进 ≈1.4% 屏宽、高步进 15px，比旧 36×30 细一倍。
+  if (width >= 1200) return { cols: 72, rowH: 15 };
+  if (width >= 820) return { cols: 48, rowH: 14 };
+  if (width >= 600) return { cols: 24, rowH: 13 };
+  return { cols: 12, rowH: 12 };
 }
 
 // 最小 / 最大跨度：保证面板缩到最小也能看清标题和一行内容
 function spanCols(w, cols) {
-  // 手机（6 列）：半宽及以上的面板默认占满整行，否则 3D 火箭、指标格挤成一团
-  if (cols <= 6 && w >= 5) return cols;
-  const min = cols <= 12 ? Math.max(1, Math.round(cols / 3)) : 4;
+  // 手机（6~12 列）：半宽及以上的面板默认占满整行，否则 3D 火箭、指标格挤成一团
+  if (cols <= 12 && w >= 5) return cols;
+  const min = cols <= 24 ? Math.max(2, Math.round(cols / 6)) : 6;
   return Math.max(min, Math.min(cols, Math.round(w / BASE * cols)));
 }
 function spanRows(h, rowH) {
-  return Math.max(4, Math.min(28, Math.round(h * BASE_ROW / rowH)));
+  // 上限跟着行高走：最高 6 个基准单位（792px），行高越细跨度数越大
+  const max = Math.ceil(6 * BASE_ROW / rowH) + 2;
+  return Math.max(3, Math.min(max, Math.round(h * BASE_ROW / rowH)));
 }
 function applySpan(card, item, g) {
   if (!item) return;
@@ -63,13 +67,14 @@ const TIER = {
 // 1050 高的屏幕一屏看完。
 export const DEFAULT_LAYOUTS = {
   overview: [
-    ['pfd', 6, 2.65], ['attitude', 3, 2.65], ['flightstate', 3, 2.65],
-    ['position', 5, 1.6], ['gnss', 3, 1.6], ['power', 4, 1.55],
-    ['actuator', 5, 2.5], ['trend', 4, 2.5], ['link', 3, 2.5],
+    ['pfd', 6, 2.3], ['attitude', 3, 2.3], ['flightstate', 3, 2.3],
+    ['position', 5, 1.5], ['gnss', 3, 1.5], ['power', 4, 1.4],
+    ['actuator', 5, 2.4], ['trail3d', 4, 2.4], ['map', 3, 2.4],
   ],
   telemetry: [
-    ['trend', 8, 2.7], ['funcs', 4, 2.7], ['imu', 4, 2.5],
-    ['velvec', 4, 2.5], ['target', 8, 2.5], ['rc', 4, 2.5], ['link', 8, 2.5],
+    ['trend', 8, 2.7], ['funcs', 4, 2.7],
+    ['imu', 4, 2.2], ['velvec', 4, 2.2], ['rc', 4, 2.2],
+    ['trail3d', 6, 2.2], ['map', 6, 2.2],
   ],
   params: [['params', 12, 4], ['link', 12, 1.5]],
   calib: [['calib', 8, 3], ['device', 4, 2]],
@@ -107,6 +112,38 @@ const LANDSCAPE_LAYOUTS = {
   params: [['params', 12, 2.8]],
   analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
   diag: [['dbg', 7, 2.6], ['hex', 5, 2.6]],
+};
+
+// iQOO Pad Pro 8.8"（2304×1440，16:10，DPR2 → CSS 约 1152×720 横 / 720×1152 竖）
+// 横屏一屏五块：主飞行显示器/姿态/飞行状态一排，曲线+链路一排；
+// 高度按 720 - 135 页头 = 585px 预算排（343+231=574），不滚一屏看完。
+const PAD_LANDSCAPE_LAYOUTS = {
+  overview: [
+    ['pfd', 5, 2.6], ['attitude', 3, 2.6], ['flightstate', 4, 2.6],
+    ['trail3d', 6, 1.75], ['map', 6, 1.75],
+  ],
+  telemetry: [['trend', 8, 2.6], ['imu', 4, 2.6], ['trail3d', 6, 1.75], ['map', 6, 1.75]],
+  params: [['params', 12, 3.6], ['link', 12, 1.5]],
+  calib: [['calib', 8, 3.2], ['device', 4, 3.2]],
+  analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
+  record: [['record', 12, 3.6]],
+  diag: [['dbg', 7, 2.6], ['hex', 5, 2.6]],
+  settings: [['modules', 12, 3.2], ['wiring', 6, 2], ['raw', 6, 2]],
+};
+// 竖屏一屏四排：主飞行显示器整行 → 姿态+飞行状态半宽 → 曲线整行；
+// 1152 - 135 = 1017px 预算（343+343+231=917，fitToScreen 再放大铺满）。
+const PAD_PORTRAIT_LAYOUTS = {
+  overview: [
+    ['pfd', 12, 2.4], ['attitude', 6, 2.4], ['flightstate', 6, 2.4],
+    ['trail3d', 6, 2.4], ['map', 6, 2.4],
+  ],
+  telemetry: [['trend', 12, 2.6], ['trail3d', 6, 2.2], ['map', 6, 2.2], ['funcs', 6, 2], ['imu', 6, 2]],
+  params: [['params', 12, 4.5], ['link', 12, 1.5]],
+  calib: [['calib', 12, 3.5]],
+  analysis: [['spectrum', 12, 2.6], ['stats', 12, 1.8]],
+  record: [['record', 12, 4]],
+  diag: [['dbg', 12, 3], ['hex', 12, 2]],
+  settings: [['modules', 12, 3.5], ['wiring', 12, 2]],
 };
 
 // 手机（宽 < 600，6 列 × 24px）：单列，首屏只放最要紧的两个。
@@ -171,8 +208,12 @@ function defaultsFor(page, width, height) {
   let table;
   if (width >= 1200) table = DEFAULT_LAYOUTS[page];
   else if (width < 600) table = PHONE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
-  else if (width / Math.max(1, height) > 1.05) table = LANDSCAPE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
-  else table = COMPACT_LAYOUTS[page];
+  else if (width / Math.max(1, height) > 1.05) {
+    // 平板横屏（含 iQOO Pad Pro 1152×720）用专门按 585px 高度预算排的布局
+    table = PAD_LANDSCAPE_LAYOUTS[page] || LANDSCAPE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
+  } else {
+    table = PAD_PORTRAIT_LAYOUTS[page] || COMPACT_LAYOUTS[page];
+  }
   const items = (table || DEFAULT_LAYOUTS[page] || []).map(([id, w, h]) => ({ id, w, h }));
   return fitToScreen(items, width, height);
 }
@@ -280,13 +321,37 @@ export async function renderWorkbench(container, page, opts = {}) {
   });
 
   applyGrid();
-  const onWinResize = () => { applyGrid(); closeMenu(); };
+  const onWinResize = () => { applyGrid(); closeMenu(); scheduleFit(); };
   window.addEventListener('resize', onWinResize);
 
   for (const it of items) {
     await mountItem(container, page, items, it);
   }
   applyGrid();
+
+  // 一屏自检：估算的页头余量和真实工具条/内边距/行_margin 总有累计误差，
+  // 挂载完成后量真实溢出，超 8px 就按实测比例再压一次行高（守 MIN_H）。
+  // 只压默认布局的本次渲染，不写回存储——用户手动拖过的布局不被偷偷改。
+  const autoFit = () => {
+    const over = container.scrollHeight - container.clientHeight;
+    if (over <= 8) return;
+    const cs = getComputedStyle(container);
+    const chrome = (bar.offsetHeight || 0)
+      + parseFloat(cs.paddingTop || 0) + parseFloat(cs.paddingBottom || 0);
+    const widgets = [...container.querySelectorAll('.widget')];
+    if (!widgets.length) return;
+    const byTop = new Map();
+    widgets.forEach((w) => {
+      byTop.set(w.offsetTop, Math.max(byTop.get(w.offsetTop) || 0, w.offsetHeight + 12));
+    });
+    const gridPx = [...byTop.values()].reduce((a, b) => a + b, 0);
+    const k2 = (container.clientHeight - chrome) / gridPx;
+    if (!(k2 > 0) || k2 >= 0.995) return;
+    items.forEach((it) => { it.h = Math.max(it.h * k2, MIN_H[it.id] || 1.2); });
+    applyGrid();
+  };
+  const scheduleFit = () => requestAnimationFrame(() => requestAnimationFrame(autoFit));
+  scheduleFit();
 
   let done = false;
   const cleanup = () => {
@@ -646,7 +711,7 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
     const sc = ev.target.closest('button[data-scale]');
     if (sc) {
       const d = Number(sc.dataset.scale);
-      const s = setUiScale(d === 0 ? 1 : getUiScale() + d * 0.1);
+      const s = setUiScale(d === 0 ? 1 : getUiScale() + d * 0.05);
       const val = menu.querySelector('[data-k=scaleval]');
       if (val) val.textContent = Math.round(s * 100) + '%';
       return;
