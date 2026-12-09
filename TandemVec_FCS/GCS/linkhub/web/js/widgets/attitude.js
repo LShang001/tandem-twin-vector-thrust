@@ -1,5 +1,5 @@
 // 面板：姿态（3D 火箭 + 三轴角度）
-import { num } from '../core.js';
+import { num, put } from '../core.js';
 import { createAttitude } from '../att3d.js';
 
 export default {
@@ -16,7 +16,7 @@ export default {
       </div>`;
     const cv = el.querySelector('canvas');
     const view = createAttitude(cv);
-    const set = (k, v) => { el.querySelector(`[data-k=${k}]`).innerHTML = v; };
+    const set = (k, v) => { put(el.querySelector(`[data-k=${k}]`), v); };
     const render = () => {
       const att = (ctx.state.tele || {})['3'] || {};
       const mode = (ctx.state.tele || {})['6'] || {};

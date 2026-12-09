@@ -25,7 +25,7 @@ html[data-theme="light"]{
 /* 数据区允许框选复制；只有拖拽把手/标题栏/菜单禁止选择，避免拖动时误选 */
 ::selection{background:color-mix(in srgb,var(--cyan) 35%,transparent);color:var(--text)}
 .metric b,.kv b,.ang b,.state-chip b,.tl-item b{cursor:copy}
-html,body{margin:0;min-height:100%;overflow-x:hidden;max-width:100%}
+html,body{margin:0;height:100%;overflow-x:hidden;max-width:100%}
 body{
   background:
     radial-gradient(900px 480px at 12% -8%,color-mix(in srgb,var(--cyan) 12%,transparent),transparent 60%),
@@ -37,10 +37,14 @@ body{
 }
 
 /* ============ 骨架 ============ */
-.app{display:grid;grid-template-columns:var(--nav-w) minmax(0,1fr);min-height:100vh}
+/* 应用壳：侧栏与顶栏固定不动，只有内容区内部滚动。
+   旧版整页一个滚动容器，且 body 的 overflow-x:hidden 会让 position:sticky
+   失效（body 变成不滚动的滚动容器），一滚就把导航和顶栏一起带走。 */
+body.shell{height:100%;overflow:hidden}
+.app{display:grid;grid-template-columns:var(--nav-w) minmax(0,1fr);height:100%}
 .side{
   background:var(--side);border-right:1px solid var(--line);
-  display:flex;flex-direction:column;position:sticky;top:0;height:100vh;z-index:30;
+  display:flex;flex-direction:column;height:100%;min-height:0;z-index:30;
 }
 .brand{display:flex;align-items:center;gap:10px;padding:16px 18px 14px}
 .brand .mark{width:24px;height:24px;border-radius:7px;flex:none;
@@ -71,17 +75,27 @@ body{
   border-radius:999px;padding:3px 9px;white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;max-width:130px}
 .ver{font:11px var(--mono);color:var(--dim)}
-.main{display:flex;flex-direction:column;min-width:0}
+/* 作者署名：侧栏脚部常显；窄屏侧栏收进抽屉后改在每页工具条右端显示 */
+.author{font:11px var(--mono);color:var(--dim);letter-spacing:.4px;white-space:nowrap}
+.author:hover{color:var(--cyan)}
+.wb-author{display:none;margin-left:2px}
+@media (max-width:1000px){.wb-author{display:inline}}
+/* 全局缩放行：− 百分比 + 重置 */
+.wb-scale{display:flex;align-items:center;gap:8px;cursor:default}
+.wb-scale b{font:600 12px var(--mono);color:var(--text);min-width:44px;text-align:center}
+.wb-scale .mini{min-height:26px;min-width:26px}
+.main{display:flex;flex-direction:column;min-width:0;height:100%;min-height:0}
 .top{
   display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px 20px;
-  border-bottom:1px solid var(--line);
+  border-bottom:1px solid var(--line);flex:none;
   background:color-mix(in srgb,var(--bg) 78%,transparent);
-  backdrop-filter:blur(14px);position:sticky;top:0;z-index:20;
+  backdrop-filter:blur(14px);position:relative;z-index:20;
 }
 .icon-btn{display:none;background:transparent;border:1px solid var(--line-2);
   border-radius:9px;padding:6px;color:var(--text);cursor:pointer}
-.content{padding:16px 20px 44px;display:grid;gap:14px;
-  grid-template-columns:minmax(320px,4fr) minmax(430px,6fr) minmax(300px,4fr);align-content:start}
+.content{padding:16px 20px 24px;display:grid;gap:14px;min-width:0;
+  grid-template-columns:minmax(320px,4fr) minmax(430px,6fr) minmax(300px,4fr);align-content:start;
+  flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
 .content.single{grid-template-columns:minmax(0,1fr)}
 .content.duo{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 
@@ -435,6 +449,8 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
 
 /* ============ 面板内窄容器适配（按面板宽度排，不按屏幕宽度） ============ */
 @container (max-width:420px){
+  /* 三列挤不下长值时，相对位移单独占一整行，避免被裁 */
+  .metric:has(b[data-k=pos]){grid-column:1/-1}
   /* 保持 3 列只缩字号：改成 2 列会让指标多出一行，把 panel 最后一排裁掉 */
   .metrics{grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px}
   .metric{padding:6px 8px}
@@ -482,14 +498,19 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
 
 /* ============ 曲线图例与通道标签 ============ */
 .trend-root{display:flex;flex-direction:column;height:100%;min-height:0}
-.trend-root>canvas{flex:1;min-height:56px;width:100%;display:block}
+.trend-root>canvas{flex:1;min-height:56px;width:100%;display:block;
+  touch-action:none;cursor:grab}
+.trend-root>canvas.panning{cursor:grabbing}
+.trend-live{flex:none}
+.trend-live.on{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 55%,transparent)}
 .trend-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
 .trend-top>.seg{flex:none}
 .trend-smooth{flex:none;font-size:11.5px;padding:3px 9px;min-height:0;border-radius:8px}
 .trend-smooth.on{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 50%,transparent);
   background:color-mix(in srgb,var(--cyan) 12%,transparent)}
-.trend-legend{display:flex;gap:14px;flex-wrap:wrap;min-width:0;flex:1}
-.tl-item{display:inline-flex;align-items:baseline;gap:6px;font-size:12px}
+/* basis auto：放不下时整块图例换行，而不是压缩溢出压到控件上 */
+.trend-legend{display:flex;gap:6px 14px;flex-wrap:wrap;min-width:0;flex:1 1 auto}
+.tl-item{display:inline-flex;align-items:baseline;gap:6px;font-size:12px;white-space:nowrap}
 .tl-item i{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none;
   align-self:center}
 .tl-item .tl-name{color:var(--muted)}

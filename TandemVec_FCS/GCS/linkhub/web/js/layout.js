@@ -8,7 +8,8 @@
 // 显示时按当前屏幕的列数 / 行高换算成网格跨度，所以同一个布局在
 // 桌面、平板、手机上比例一致。桌面 36 列 × 30px 行，缩放步进很细。
 
-import { esc, toast, api, state, onTick, currentTheme, toggleUiPref } from './core.js';
+import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
+  getUiScale, setUiScale } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
@@ -116,11 +117,12 @@ const PHONE_LAYOUTS = {
   diag: [['dbg', 12, 3]],
 };
 
-// 顶栏 + 页头 + 工具条占掉的高度（实测：桌面约 190，平板约 195，手机顶栏两行约 240）
+// 页头 + 工具条 + 内容区内边距占掉的高度。
+// 应用壳里顶栏在内容区外面，单独按实测高度扣（见 fitToScreen）
 function headroom(width) {
-  if (width >= 1200) return 190;
-  if (width >= 600) return 195;
-  return 240;
+  if (width >= 1200) return 130;
+  if (width >= 600) return 135;
+  return 130;
 }
 
 // 按屏幕宽度把面板排成行（跟网格排布规则一致，用于估算总高）
@@ -149,7 +151,12 @@ function fitToScreen(items, width, height) {
   const rows = packRows(items, g.cols);
   const totalRows = rows.reduce((s, r) => s + Math.max(...r.map((i) => i.h)), 0);
   if (totalRows <= 0) return items;
-  const avail = Math.max(240, height - headroom(width));
+  // 应用壳里内容区高度固定：直接量它（zoom 后的 CSS 像素，与网格单位同坐标系），
+  // 再扣页头/工具条/内边距；顶栏在内容区外，不用另扣
+  const contentEl = document.getElementById('content');
+  const inner = contentEl ? contentEl.clientHeight
+    : height - (document.querySelector('.top')?.offsetHeight || 0);
+  const avail = Math.max(240, inner - headroom(width));
   let k = avail / (totalRows * BASE_ROW);
   k = Math.max(0.82, Math.min(1.3, k));
   if (Math.abs(k - 1) < 0.05) return items;   // 差得不多就不动，免得布局无谓变形
@@ -212,9 +219,10 @@ function teardown(container) {
 export async function renderWorkbench(container, page, opts = {}) {
   teardown(container);
   const widthOf = () => container.clientWidth || window.innerWidth;
-  // 屏形看视口高度：容器首次渲染时内容还是空的，clientHeight 会是 0，
-  // 用它算宽高比会把竖屏误判成横屏
-  const heightOf = () => window.innerHeight || 1;
+  // 屏形看物理视口宽高比：widthOf 是 zoom 后的 CSS 像素，
+  // 高度要换算回同一坐标系，否则全局缩放会把竖屏误判成横屏
+  const heightOf = () => (window.innerHeight || 1)
+    * (widthOf() / (window.innerWidth || 1));
   const items = load(page, widthOf(), heightOf());
   container.classList.add('workbench');
 
@@ -238,7 +246,8 @@ export async function renderWorkbench(container, page, opts = {}) {
     </div>
     <div class="spacer"></div>
     <button class="ghost wb-menu-btn" data-act="menu" title="显示 / 隐藏面板与界面控件">▦ 面板 ▾</button>
-    <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>`;
+    <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>
+    <span class="author wb-author" title="作者">LShang001</span>`;
   container.innerHTML = '';
   container.appendChild(bar);
 
@@ -429,15 +438,18 @@ function enableDrag(card, container, page, items) {
     }
   };
 
-  // 拖到屏幕上下边缘自动滚屏：手指不动也会持续滚，长页面上能把面板拖到屏幕外
+  // 拖到内容区上下边缘自动滚屏：手指不动也会持续滚，长页面上能把面板拖到视口外。
+  // 应用壳里只有 #content 是滚动容器（侧栏/顶栏固定），不能滚 window
   const edgeScroll = () => {
     if (!st || !st.active) return;
-    const vh = window.innerHeight, m = 84;
+    const sc = document.getElementById('content');
+    const r = sc ? sc.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const m = 84;
     let dv = 0;
-    if (st.py > vh - m) dv = Math.min(18, (st.py - (vh - m)) / m * 24);
-    else if (st.py < m) dv = -Math.min(18, (m - st.py) / m * 24);
-    if (dv) {
-      window.scrollBy(0, dv);
+    if (st.py > r.bottom - m) dv = Math.min(18, (st.py - (r.bottom - m)) / m * 24);
+    else if (st.py < r.top + m) dv = -Math.min(18, (r.top + m - st.py) / m * 24);
+    if (dv && sc) {
+      sc.scrollBy(0, dv / getUiScale());
       place(st.px, st.py, true);   // 内容滚动了，落点要重新判定
     }
     st.raf = requestAnimationFrame(edgeScroll);
@@ -522,11 +534,13 @@ function enableResize(card, page, items, item) {
       card.classList.add('resizing');
       handle.classList.add('on');
       const onMove = (e) => {
+        // 指针坐标是视觉像素，网格单位是 zoom 后的 CSS 像素，先除缩放系数
+        const z = getUiScale();
         if (dir.includes('e')) {
-          item.w = Math.max(1, Math.min(BASE, w0 + (e.clientX - startX) / cw * BASE));
+          item.w = Math.max(1, Math.min(BASE, w0 + (e.clientX - startX) / z / cw * BASE));
         }
         if (dir.includes('s')) {
-          item.h = Math.max(0.3, Math.min(6, h0 + (e.clientY - startY) / BASE_ROW));
+          item.h = Math.max(0.3, Math.min(6, h0 + (e.clientY - startY) / z / BASE_ROW));
         }
         applySpan(card, item, gridFor(cw));
       };
@@ -574,6 +588,13 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
       <input type="checkbox" data-ui="${r.key}" ${prefs[r.key] ? '' : 'checked'}>
       <span>${esc(r.name)}</span>${r.tip ? `<small>${esc(r.tip)}</small>` : ''}</label>`;
   }
+  html += `<div class="wb-msep"></div><div class="wb-mg">界面缩放</div>
+    <div class="wb-mi wb-scale">
+      <button class="mini" data-scale="-1" title="缩小界面（Ctrl+Alt+-）">−</button>
+      <b data-k="scaleval">${Math.round(getUiScale() * 100)}%</b>
+      <button class="mini" data-scale="1" title="放大界面（Ctrl+Alt+=）">＋</button>
+      <button class="mini" data-scale="0" title="恢复 100%（Ctrl+Alt+0）">重置</button>
+    </div>`;
   html += `<div class="wb-msep"></div>
     <button class="wb-mact" data-act="reset">恢复本页默认布局</button>
     <div class="wb-mtip">拖标题栏移动 · 拖右边缘 / 下边缘 / 右下角缩放 · ✕ 隐藏</div>`;
@@ -603,6 +624,14 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
   });
 
   menu.addEventListener('click', (ev) => {
+    const sc = ev.target.closest('button[data-scale]');
+    if (sc) {
+      const d = Number(sc.dataset.scale);
+      const s = setUiScale(d === 0 ? 1 : getUiScale() + d * 0.1);
+      const val = menu.querySelector('[data-k=scaleval]');
+      if (val) val.textContent = Math.round(s * 100) + '%';
+      return;
+    }
     if (!ev.target.closest('button[data-act=reset]')) return;
     resetLayout(page);
     closeMenu();

@@ -1,10 +1,12 @@
 // 独立窗口入口：只渲染一个面板（由 URL 参数 w 指定），自带 WS 与主题。
 // 用途：把某个面板弹到第二块屏幕或单独摆放，主窗口不受影响。
 
-import { $, api, toast, state, onTick, applyTheme, loadModules, currentTheme, startWS } from './core.js';
+import { $, api, toast, state, onTick, applyTheme, loadModules, currentTheme, startWS,
+  applyUiScale } from './core.js';
 import { widgetDef, loadWidget } from './registry.js';
 
 async function boot() {
+  applyUiScale();   // 独立窗口与主界面共用同一份全局缩放设置
   const params = new URLSearchParams(location.search);
   const id = params.get('w') || '';
   const def = widgetDef(id);

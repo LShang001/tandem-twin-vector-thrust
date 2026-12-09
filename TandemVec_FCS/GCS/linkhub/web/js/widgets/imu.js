@@ -1,5 +1,5 @@
 // 面板：IMU 六轴（三轴陀螺 + 三轴加速度，实时小图 + 数值）
-import { num } from '../core.js';
+import { num, put } from '../core.js';
 import { drawLines } from '../charts.js';
 
 const AXES = [
@@ -41,7 +41,7 @@ export default {
         const v = imu[a.key];
         const b = el.querySelector(`[data-k="${a.key}"]`);
         if (v === undefined) { if (b) b.textContent = '—'; return; }
-        if (b) b.innerHTML = `${num(v, 2)}<i>${a.unit}</i>`;
+        if (b) put(b, `${num(v, 2)}<i>${a.unit}</i>`);
         buf[a.key].push({ t: now, v });
         while (buf[a.key].length && buf[a.key][0].t < now - 12) buf[a.key].shift();
       });

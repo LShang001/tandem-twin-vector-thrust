@@ -81,13 +81,17 @@ export function drawLines(canvas, series, opts = {}) {
   for (const s of all) {
     for (const p of s.data) { if (p.t < dataStart) { dataStart = p.t; break; } }
   }
-  const tMin = Math.max(winMin, Number.isFinite(dataStart) ? dataStart : winMin);
+  // 显式 tMin 优先（曲线缩放/平移时由调用方给定视口），否则收缩到数据起点
+  const tMin = Number.isFinite(opts.tMin) ? opts.tMin
+    : Math.max(winMin, Number.isFinite(dataStart) ? dataStart : winMin);
   const span = Math.max(1e-6, tMax - tMin);
 
-  // 时间刻度：左中右三点，按窗口长度选单位
+  // 时间刻度：左中右三点，按窗口长度选单位（缩到 1s 以内用毫秒）
   const xOf = (t) => x0 + (t - tMin) / span * pw;
-  const shown = Math.max(1, Math.round(tMax - tMin));
-  const tickOf = (sec) => (sec >= 60 ? `${(sec / 60).toFixed(sec % 60 ? 1 : 0)}min` : `${Math.round(sec)}s`);
+  const shown = Math.max(0.001, tMax - tMin);
+  const tickOf = (sec) => (sec >= 60 ? `${(sec / 60).toFixed(sec % 60 ? 1 : 0)}min`
+    : sec >= 10 ? `${Math.round(sec)}s`
+    : sec >= 1 ? `${sec.toFixed(1)}s` : `${Math.round(sec * 1000)}ms`);
   c.fillStyle = pal.dim;
   c.font = '10px "Cascadia Mono",Consolas,monospace';
   c.textAlign = 'left';
@@ -95,7 +99,9 @@ export function drawLines(canvas, series, opts = {}) {
   c.textAlign = 'center';
   c.fillText('-' + tickOf(shown / 2), x0 + pw / 2, h - 4);
   c.textAlign = 'right';
-  c.fillText('现在', x0 + pw, h - 4);
+  // 平移离开实时后右端不再是"现在"，标视口右端的绝对时刻
+  const live = !Number.isFinite(opts.tMax) || opts.tMax > Date.now() / 1000 - 1;
+  c.fillText(live ? '现在' : new Date(tMax * 1000).toLocaleTimeString(), x0 + pw, h - 4);
 
   // 量程：每通道各自铺满高度。
   // 共用一套量程时，航向 106° 这种大范围和横滚 0.06° 会被压成一条直线，

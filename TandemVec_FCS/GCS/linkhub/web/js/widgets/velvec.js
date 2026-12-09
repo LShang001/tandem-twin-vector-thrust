@@ -1,5 +1,6 @@
 // 面板：速度矢量（俯视罗盘 + 实际/目标速度矢量对比）
 import { fitCanvas } from '../charts.js';
+import { put } from '../core.js';
 
 export default {
   id: 'velvec', name: '速度矢量', group: '监控', need: 'monitor', w: 4, h: 3,
@@ -75,10 +76,10 @@ export default {
       if (tgs > 0.05) vec(tn, te, col('--warn', '#f59e0b'), true);
       if (gs > 0.05) vec(vn, ve, col('--cyan', '#22d3ee'), false);
 
-      q('gs').innerHTML = gs.toFixed(2) + '<i>m/s</i>';
-      q('trk').innerHTML = trk === null ? '—' : trk.toFixed(0) + '<i>°</i>';
-      q('vz').innerHTML = (vel.vel_up_ms || 0).toFixed(2) + '<i>m/s</i>';
-      q('tgs').innerHTML = tgs.toFixed(2) + '<i>m/s</i>';
+      put(q('gs'), gs.toFixed(2) + '<i>m/s</i>');
+      put(q('trk'), trk === null ? '—' : trk.toFixed(0) + '<i>°</i>');
+      put(q('vz'), (vel.vel_up_ms || 0).toFixed(2) + '<i>m/s</i>');
+      put(q('tgs'), tgs.toFixed(2) + '<i>m/s</i>');
     }
 
     const off = ctx.onTick(draw);

@@ -8,6 +8,22 @@ export const num = (v, d = 2) =>
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ---------- 增量写 DOM ----------
+// 10Hz 的 tick 里无脑 innerHTML= 会整块重建节点：画面闪、框选被打断、
+// 面板内滚动位置被重置。内容没变就一个字节都不写；变了也只写差异节点。
+export function put(el, html) {
+  if (!el) return;
+  const s = String(html);
+  if (el.__lastHtml === s) return;
+  el.__lastHtml = s;
+  el.innerHTML = s;
+}
+export function setText(el, s) {
+  if (!el) return;
+  const t = String(s);
+  if (el.textContent !== t) el.textContent = t;
+}
+
 export const state = {
   status: null, tele: {}, funcs: {}, alarms: null, dbg: null,
   modules: [], allModules: null, profiles: [],
@@ -49,6 +65,7 @@ export function loadUiPrefs() {
   for (const [k, cls] of Object.entries(UI_FLAGS)) {
     document.body.classList.toggle(cls, !!p[k]);
   }
+  applyUiScale();
 }
 export function toggleUiPref(key) {
   const cls = UI_FLAGS[key];
@@ -60,6 +77,26 @@ export function toggleUiPref(key) {
   p[key] = on;
   try { localStorage.setItem(UI_KEY, JSON.stringify(p)); } catch (e) { /* 隐私模式 */ }
   return on;
+}
+
+// ---------- 全局界面缩放 ----------
+// CSS zoom 挂根节点：字号/间距/面板整体等比缩放，容器查询与媒体断点跟着重排，
+// 不同分辨率的显示器调这一个值即可。按设备持久化，独立窗口共用同一份设置。
+const SCALE_KEY = 'linkhub.ui.scale';
+export function getUiScale() {
+  let v = 1;
+  try { v = Number(localStorage.getItem(SCALE_KEY)) || 1; } catch (e) { v = 1; }
+  return Math.max(0.7, Math.min(1.8, v));
+}
+export function applyUiScale() {
+  document.documentElement.style.zoom = String(getUiScale());
+}
+export function setUiScale(v) {
+  const s = Math.max(0.7, Math.min(1.8, Math.round(v * 100) / 100));
+  try { localStorage.setItem(SCALE_KEY, String(s)); } catch (e) { /* 隐私模式 */ }
+  applyUiScale();
+  window.dispatchEvent(new Event('resize'));
+  return s;
 }
 
 // ---------- API ----------
@@ -411,6 +448,14 @@ async function boot() {
   $('scrim').addEventListener('click', closeDrawer);
   $('btnProbe').addEventListener('click', () => loadPorts(true));
   $('btnConnect').addEventListener('click', doConnect);
+
+  // 全局缩放快捷键 Ctrl+Alt+= / - / 0：不占用浏览器自身的 Ctrl+± 缩放
+  window.addEventListener('keydown', (ev) => {
+    if (!ev.ctrlKey || !ev.altKey) return;
+    if (ev.key === '=' || ev.key === '+') { ev.preventDefault(); setUiScale(getUiScale() + 0.1); }
+    else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); setUiScale(getUiScale() - 0.1); }
+    else if (ev.key === '0') { ev.preventDefault(); setUiScale(1); }
+  });
 
   // 数值单击即复制：框选之外再给一条最短复制路径。
   // 正在框选（已有选区）时不触发，避免把"想选中"误判成"想复制"。
