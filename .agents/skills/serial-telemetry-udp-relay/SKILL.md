@@ -41,6 +41,8 @@ description: "设备只有一个串口，却要让本机助手、局域网多台
 - **下行正常 ≠ 链路正常**：判据组合是「PC 写串口成功 + 遥测持续 542 fps + 命令回复 0 个 + GCS CLI 直连同样超时」→ 同时排除固件 DBG 模式与软件层，指向物理/模块层：模块工作模式必须是「双工」（广播-接收只收不发）、CH340 TX→模块 RX 接线与共地、两端模块地址一致（默认 1000）、频点模式 FHSS-AIR / GROUND、模块 LED 常亮=已对频。
 - 别把从二进制帧里凑出来的乱码当命令回显，验证回执要按功能码计数，不按「收到文本」。
 - pwsh 不支持 bash heredoc：`git commit -F - <<'MSG'` 会报「重定向运算符后缺少文件规范」，改为先写消息文件再 `git commit -F <file>`。
+- **受限广播只从一张网卡出口**：255.255.255.255 在每张网卡都有 /32 路由（路由度量同 256），tie-break 比接口度量；默认路由（更短前缀）不参与。本机曾因此出口落在蒲公英虚拟网卡（度量 5 < WLAN 30），WLAN 设备收不到广播。2026-12-10 经 UAC 提权把 WLAN IPv4 接口度量手动设 1（AutomaticMetric 关），广播源变为 192.168.0.208，WLAN 设备可收；默认路由与蒲公英/wg0 专属子网路由不受影响（实测 github 443 通）。回滚：`Set-NetIPInterface -InterfaceAlias 'WLAN' -AddressFamily IPv4 -AutomaticMetric Enabled`（提权脚本与回执在 tmp/set_wlan_metric.ps1、tmp/wlan_metric_result.txt）。改接口度量需管理员，非提权会话 Set-NetIPInterface 报拒绝访问。
+- 广播包源 IP＝出口网卡地址、源端口＝发送 socket 临时口（服务重启会变）；接收端按远端过滤的上位机（匿名助手不勾「自动」）改绑广播口后必然失配 RX 0，广播接收一律勾「自动」。
 
 ## Verification
 
