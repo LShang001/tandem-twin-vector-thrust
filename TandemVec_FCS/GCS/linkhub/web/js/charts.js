@@ -22,15 +22,28 @@ function cssVar(name, fallback) {
 
 export function palette() {
   const light = currentTheme() === 'light';
+  // dim/fg 是轴刻度与读数文字：alpha 太低会在底上发灰消失，
+  // 浅色 dim .65 / 深色 dim .50 混合后对各自底约 4.7:1 / 5:1。
   return light ? {
-    grid: 'rgba(20,40,70,.10)', axis: 'rgba(14,116,144,.45)',
-    fg: 'rgba(22,35,58,.55)', dim: 'rgba(22,35,58,.35)',
-    fillAlpha: '30',
+    grid: 'rgba(20,40,70,.12)', axis: 'rgba(14,116,144,.45)',
+    fg: 'rgba(22,35,58,.72)', dim: 'rgba(22,35,58,.65)',
+    fillAlpha: '30', persistFloor: 0.30, trig: '#b45309',
   } : {
     grid: 'rgba(255,255,255,.05)', axis: 'rgba(34,211,238,.30)',
-    fg: 'rgba(233,238,251,.55)', dim: 'rgba(233,238,251,.30)',
-    fillAlpha: '42',
+    fg: 'rgba(233,238,251,.55)', dim: 'rgba(233,238,251,.50)',
+    fillAlpha: '42', persistFloor: 0.18, trig: '#f59e0b',
   };
+}
+
+// 个别调用方（imu.js）把 'var(--cyan)' 传给 getPropertyValue 恒得空串，
+// 回退到深色主题亮色常量；浅色下把这些回退亮色映射为同色相深色，
+// 保证浅底曲线可辨。仅调色补偿，不改数据与调用方契约。
+const LIGHT_FALLBACK = {
+  '#22d3ee': '#0e7490', '#22c55e': '#15803d', '#f59e0b': '#b45309',
+  '#ef4444': '#dc2626', '#3b82f6': '#2563eb', '#a78bfa': '#7c3aed',
+};
+function seriesColor(color) {
+  return currentTheme() === 'light' ? (LIGHT_FALLBACK[color] || color) : color;
 }
 
 /**
@@ -68,7 +81,8 @@ export function drawLines(canvas, series, opts = {}) {
   }
   c.restore();
 
-  const all = series.filter((s) => s.data && s.data.length >= 2);
+  const all = series.filter((s) => s.data && s.data.length >= 2)
+    .map((s) => ({ ...s, color: seriesColor(s.color) }));
   if (!all.length) {
     c.fillStyle = pal.dim;
     c.font = '12px "Segoe UI",sans-serif';

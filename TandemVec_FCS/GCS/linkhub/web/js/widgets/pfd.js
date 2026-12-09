@@ -42,8 +42,9 @@ export default {
       c.fillStyle = sky;
       c.fillRect(-R * 4, -R * 4 + off, R * 8, R * 4);
       const gnd = c.createLinearGradient(0, off, 0, R * 3);
-      gnd.addColorStop(0, light ? '#a98b63' : '#4a3a28');
-      gnd.addColorStop(1, light ? '#7c6443' : '#2a2016');
+      // 浅色地面带提亮为沙色：原深棕底上深棕刻度只有 ~2.3:1，看不清
+      gnd.addColorStop(0, light ? '#c4ad8c' : '#4a3a28');
+      gnd.addColorStop(1, light ? '#b39c7d' : '#2a2016');
       c.fillStyle = gnd;
       c.fillRect(-R * 4, off, R * 8, R * 4);
       c.strokeStyle = light ? '#3b2f1f' : '#e8eefc';
@@ -164,7 +165,7 @@ export default {
         c.beginPath(); c.rect(x, y0, w2, hh); c.clip();
         const ppx = hh / (step * 12);
         const mid = y0 + hh / 2;
-        c.strokeStyle = light ? 'rgba(20,40,70,.6)' : 'rgba(233,238,251,.6)';
+        c.strokeStyle = light ? 'rgba(20,40,70,.68)' : 'rgba(233,238,251,.6)';
         c.fillStyle = c.strokeStyle;
         c.lineWidth = 1;
         c.font = `${Math.min(13, Math.max(9, w2 * 0.24))}px "Cascadia Mono",Consolas,monospace`;
@@ -195,7 +196,7 @@ export default {
         c.font = `600 ${Math.min(18, Math.max(10, w2 * 0.28))}px "Cascadia Mono",Consolas,monospace`;
         c.textAlign = 'center';
         c.fillText(val.toFixed(1), x + w2 / 2, mid + 4);
-        c.fillStyle = light ? 'rgba(20,40,70,.55)' : 'rgba(233,238,251,.55)';
+        c.fillStyle = light ? 'rgba(20,40,70,.7)' : 'rgba(233,238,251,.62)';
         c.font = `${Math.min(12, Math.max(9, w2 * 0.22))}px "Segoe UI",sans-serif`;
         c.textAlign = 'center';
         c.fillText(label, x + w2 / 2, y0 + 13);
@@ -205,7 +206,7 @@ export default {
 
       // 升降速度指示（高度带旁的小箭头条）
       const vx = w - tapeW - 10, vy0 = hdgH + 10, vh = h - hdgH - 20;
-      c.strokeStyle = light ? 'rgba(20,40,70,.35)' : 'rgba(233,238,251,.35)';
+      c.strokeStyle = light ? 'rgba(20,40,70,.45)' : 'rgba(233,238,251,.42)';
       c.lineWidth = 1;
       c.beginPath(); c.moveTo(vx, vy0); c.lineTo(vx, vy0 + vh); c.stroke();
       const vm = Math.max(-5, Math.min(5, vspd));

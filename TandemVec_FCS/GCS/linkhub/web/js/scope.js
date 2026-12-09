@@ -12,7 +12,7 @@
 // 导出：PNG 快照（toBlob）与可见窗口 CSV（通道×时间宽表）。
 // 数学：A−B 与 d/dt 派生通道，参与显示与测量。状态持久化 localStorage 键 linkhub.scope。
 // 坐标：全局 CSS zoom 存在，指针屏幕坐标一律除 getUiScale() 换算回画布 CSS 像素。
-import { esc, num, api, setText, getUiScale } from './core.js';
+import { esc, num, api, setText, getUiScale, currentTheme } from './core.js';
 import { fitCanvas, palette, installCrosshair, xhOverlay } from './charts.js';
 
 // ---------- 通道表 ----------
@@ -50,6 +50,9 @@ const CHANNELS = [
 // 12 色通道palette：叠加/分轨、desk 色标、轴标签、测量行共用同一颜色
 const COLORS = ['#22d3ee', '#22c55e', '#f59e0b', '#ef4444', '#3b82f6', '#a78bfa',
   '#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#fb7185', '#4ade80'];
+// 浅色一套：与 COLORS 同序同色相的深色，白底上曲线/色标/读数才可辨
+const COLORS_LIGHT = ['#0e7490', '#15803d', '#b45309', '#dc2626', '#2563eb', '#7c3aed',
+  '#be185d', '#0f766e', '#a16207', '#0369a1', '#be123c', '#4d7c0f'];
 const TIMEBASES = [0.5, 1, 2, 5, 10, 30, 60, 120];   // 全窗时基档位（秒）
 const SPAN_MIN = 0.2, SPAN_MAX = 600;               // 滚轮连续缩放边界
 const MAX_KEEP = 20000;                             // 每通道本地缓冲上限（与后端一致）
@@ -231,7 +234,7 @@ export function mountScope(el, ctx) {
   const meas = el.querySelector('[data-k=meas]');
   const pop = el.querySelector('[data-k=pop]');
   const meta = (k) => known.get(k) || { key: k, label: k, unit: '', group: '其他' };
-  const colorOf = (i) => COLORS[i % COLORS.length];
+  const colorOf = (i) => (currentTheme() === 'light' ? COLORS_LIGHT : COLORS)[i % COLORS.length];
   const visChans = () => S.chans.filter((c) => c.on);
 
   // ---------- 订阅键集合 ----------
@@ -565,7 +568,8 @@ export function mountScope(el, ctx) {
         for (let s = 0; s < K; s++) {
           const a = s * per, b = Math.min(pts.length, a + per + 1);
           if (b - a < 2) continue;
-          strokePts(c, pts.slice(a, b), it.color, 0.18 + 0.82 * (s + 1) / K, 1.5);
+          strokePts(c, pts.slice(a, b), it.color,
+            pal.persistFloor + (1 - pal.persistFloor) * (s + 1) / K, 1.5);
         }
       } else {
         strokePts(c, pts, it.color, 1, 1.5);
@@ -581,11 +585,11 @@ export function mountScope(el, ctx) {
     // 触发点竖标记
     if (S.lastTrig !== null && S.lastTrig >= tMin && S.lastTrig <= tMax) {
       const tx = xOf(S.lastTrig);
-      c.strokeStyle = '#f59e0b'; c.lineWidth = 1.2;
+      c.strokeStyle = pal.trig; c.lineWidth = 1.2;
       c.setLineDash([5, 4]);
       c.beginPath(); c.moveTo(tx, y0); c.lineTo(tx, y0 + ph); c.stroke();
       c.setLineDash([]);
-      c.fillStyle = '#f59e0b';
+      c.fillStyle = pal.trig;
       c.font = '600 10px "Cascadia Mono",Consolas,monospace';
       c.fillText('T', clamp(tx + 3, x0, x0 + pw - 10), y0 + 10);
     }
@@ -1201,6 +1205,20 @@ export function mountScope(el, ctx) {
     },
   };
 
+  // ---------- 主题切换：desk 色标与测量行通道色跟随调色板 ----------
+  // 只更新 --sc 自定义属性，不重建 DOM（曲线/网格每帧自取 palette，无需在此处理）
+  const onTheme = () => {
+    desk.querySelectorAll('.sc-chip').forEach((chip) => {
+      const i = S.chans.findIndex((c) => c.key === chip.dataset.key);
+      if (i >= 0) chip.style.setProperty('--sc', colorOf(i));
+    });
+    for (const [key, row] of measRows) {
+      const i = S.chans.findIndex((c) => c.key === key);
+      if (i >= 0) row.el.style.setProperty('--sc', colorOf(i));
+    }
+  };
+  window.addEventListener('theme', onTheme);
+
   // ---------- 启动 ----------
   xh = installCrosshair(cv);
   rebuildDesk();
@@ -1213,6 +1231,7 @@ export function mountScope(el, ctx) {
   return () => {
     alive = false;
     offTick();
+    window.removeEventListener('theme', onTheme);
     clearTimeout(hdTimer); clearTimeout(backfillTimer); clearTimeout(saveTimer);
     cancelAnimationFrame(raf);
     closePop();

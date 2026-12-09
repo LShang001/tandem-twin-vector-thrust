@@ -3,12 +3,12 @@ import { num, put } from '../core.js';
 import { drawLines } from '../charts.js';
 
 const AXES = [
-  { key: 'gyro_x_dps', label: '陀螺 X', unit: '°/s', color: 'var(--cyan)' },
-  { key: 'gyro_y_dps', label: '陀螺 Y', unit: '°/s', color: 'var(--ok)' },
-  { key: 'gyro_z_dps', label: '陀螺 Z', unit: '°/s', color: 'var(--warn)' },
-  { key: 'acc_x_ms2', label: '加速度 X', unit: 'm/s²', color: 'var(--cyan)' },
-  { key: 'acc_y_ms2', label: '加速度 Y', unit: 'm/s²', color: 'var(--ok)' },
-  { key: 'acc_z_ms2', label: '加速度 Z', unit: 'm/s²', color: 'var(--warn)' },
+  { key: 'gyro_x_dps', label: '陀螺 X', unit: '°/s', color: '--cyan' },
+  { key: 'gyro_y_dps', label: '陀螺 Y', unit: '°/s', color: '--ok' },
+  { key: 'gyro_z_dps', label: '陀螺 Z', unit: '°/s', color: '--warn' },
+  { key: 'acc_x_ms2', label: '加速度 X', unit: 'm/s²', color: '--blue' },
+  { key: 'acc_y_ms2', label: '加速度 Y', unit: 'm/s²', color: '--ok' },
+  { key: 'acc_z_ms2', label: '加速度 Z', unit: 'm/s²', color: '--bad' },
 ];
 
 export default {

@@ -33,7 +33,7 @@ export default {
       const cx = w / 2, cy = h / 2;
       const R = Math.min(w, h) * 0.44;
       // 罗盘
-      c.strokeStyle = light ? 'rgba(20,40,70,.25)' : 'rgba(255,255,255,.12)';
+      c.strokeStyle = light ? 'rgba(20,40,70,.38)' : 'rgba(255,255,255,.12)';
       c.lineWidth = 1;
       [0.33, 0.66, 1].forEach((f) => {
         c.beginPath(); c.arc(cx, cy, R * f, 0, Math.PI * 2); c.stroke();

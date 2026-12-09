@@ -3,7 +3,7 @@
 :root, html[data-theme="dark"]{
   --bg:#060911; --card:#0d1422; --card-2:#0a101c; --card-border:rgba(255,255,255,.065);
   --line:rgba(255,255,255,.065); --line-2:rgba(255,255,255,.10);
-  --text:#e9eefb; --muted:#7f8dab; --dim:#586684;
+  --text:#e9eefb; --muted:#7f8dab; --dim:#71809f;
   --cyan:#22d3ee; --blue:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444;
   --chip:rgba(255,255,255,.03); --input:#0b1220; --metric:rgba(255,255,255,.025);
   --chart:rgba(255,255,255,.018); --th:#0b1220; --log:rgba(0,0,0,.25);
@@ -14,7 +14,7 @@
 html[data-theme="light"]{
   --bg:#eef2f8; --card:#ffffff; --card-2:#f7fafd; --card-border:rgba(22,50,90,.10);
   --line:rgba(22,50,90,.09); --line-2:rgba(22,50,90,.16);
-  --text:#16233a; --muted:#5a6b86; --dim:#8695ab;
+  --text:#16233a; --muted:#5a6b86; --dim:#5f6f88;
   --cyan:#0e7490; --blue:#2563eb; --ok:#15803d; --warn:#b45309; --bad:#dc2626;
   --chip:rgba(22,50,90,.04); --input:#ffffff; --metric:#f4f8fd;
   --chart:#f7fafd; --th:#f2f6fb; --log:#f2f6fb;
@@ -192,6 +192,8 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}
 th{position:sticky;top:0;background:var(--th);color:var(--dim);font-weight:500;
   font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;z-index:1}
 td.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+/* 斑马纹：长参数表隔行微底，两主题都用 chip 色保持协调；hover 仍压过它 */
+tbody tr:nth-child(even){background:var(--chip)}
 tr.prow:hover{background:color-mix(in srgb,var(--cyan) 7%,transparent);cursor:pointer}
 .prow input{width:96px;padding:4px 7px;font-family:var(--mono);font-size:12px}
 .prow button{padding:4px 10px;font-size:12px}
@@ -242,10 +244,13 @@ tr.prow:hover{background:color-mix(in srgb,var(--cyan) 7%,transparent);cursor:po
 .mod .deps{font:10.5px var(--mono);color:var(--dim)}
 .switch{position:relative;width:38px;height:22px;flex:none}
 .switch input{opacity:0;width:0;height:0}
-.switch span{position:absolute;inset:0;border-radius:999px;background:var(--line-2);
+/* 轨道用正文色混透明：浅色下灰轨白钮不再糊在一起，深色下比原 line-2 更清楚 */
+.switch span{position:absolute;inset:0;border-radius:999px;
+  background:color-mix(in srgb,var(--text) 22%,transparent);
   transition:.18s;cursor:pointer}
 .switch span::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;
-  border-radius:50%;background:#fff;transition:.18s}
+  border-radius:50%;background:#fff;transition:.18s;
+  box-shadow:0 1px 3px rgba(0,0,0,.30)}
 .switch input:checked+span{background:var(--cyan)}
 .switch input:checked+span::after{transform:translateX(16px)}
 .switch input:disabled+span{opacity:.5;cursor:not-allowed}
@@ -681,10 +686,11 @@ kbd{font:11.5px var(--mono);background:var(--metric);border:1px solid var(--line
 /* 键盘焦点可见：鼠标点击不画圈，Tab 走位才画 */
 :focus-visible{outline:2px solid color-mix(in srgb,var(--cyan) 70%,transparent);outline-offset:2px}
 input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0}
-*{scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
+/* 滚动条thumb用正文色混透明：浅色下原 line-2 太淡几乎看不见 */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--text) 28%,transparent) transparent}
 *::-webkit-scrollbar{width:9px;height:9px}
-*::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:5px;border:2px solid transparent;
-  background-clip:content-box}
+*::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--text) 28%,transparent);
+  border-radius:5px;border:2px solid transparent;background-clip:content-box}
 *::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--cyan) 45%,var(--line-2));
   background-clip:content-box}
 *::-webkit-scrollbar-track{background:transparent}

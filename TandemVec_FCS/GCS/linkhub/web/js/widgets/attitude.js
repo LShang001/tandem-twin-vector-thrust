@@ -8,13 +8,13 @@ export default {
   mount(el, ctx) {
     el.innerHTML = `
       <div class="att-wrap">
-        <canvas class="att3d" style="width:100%;flex:1;min-height:120px;display:block"></canvas>
         <div class="att-views">
           <button class="mini" data-view="iso">等轴</button>
           <button class="mini" data-view="front">前</button>
           <button class="mini" data-view="side">侧</button>
           <button class="mini" data-view="top">顶</button>
         </div>
+        <canvas class="att3d" style="width:100%;flex:1;min-height:120px;display:block"></canvas>
       </div>
       <div class="att-angles">
         <div class="ang"><small>ROLL 横滚</small><b data-k="roll">—</b></div>

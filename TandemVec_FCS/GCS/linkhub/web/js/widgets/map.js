@@ -66,12 +66,13 @@ function fixInfo(fix) {
   return { txt: '无定位', cls: 'no' };
 }
 
-// graticule 间距按视野跨度自适应（度）
+// graticule 间距按视野跨度自适应（度）：从小到大找第一个使线数 ≤8 的间距；
+// 世界视野（跨度>240°）用最大档 30°，避免降序写法在大地跨度下返回极小间距炸线
 function gratStep(spanDeg) {
-  for (const s of [30, 10, 5, 1, 0.5, 0.1, 0.05, 0.01, 0.005, 0.001, 0.0005, 0.0001]) {
+  for (const s of [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30]) {
     if (spanDeg / s <= 8) return s;
   }
-  return 0.00005;
+  return 30;
 }
 
 export default {
@@ -451,8 +452,8 @@ export default {
       const dec = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4;
       const lonL = x2lon((0 - ox) / 256, z), lonR = x2lon((w - ox) / 256, z);
       const latT = y2lat((0 - oy) / 256, z), latB = y2lat((h - oy) / 256, z);
-      c.strokeStyle = light ? 'rgba(22,50,90,.22)' : 'rgba(120,150,190,.22)';
-      c.fillStyle = light ? 'rgba(22,35,58,.6)' : 'rgba(233,238,251,.55)';
+      c.strokeStyle = light ? 'rgba(22,50,90,.26)' : 'rgba(120,150,190,.26)';
+      c.fillStyle = light ? 'rgba(22,35,58,.7)' : 'rgba(233,238,251,.65)';
       c.lineWidth = 1;
       c.font = '9.5px "Cascadia Mono",Consolas,monospace';
       for (let lon = Math.ceil(lonL / step) * step; lon <= lonR; lon += step) {

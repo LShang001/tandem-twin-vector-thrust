@@ -141,15 +141,16 @@
   .t3d-empty-ico svg { width: 32px; height: 32px; }
 }
 
-/* ---------- 姿态 3D：视角预设按钮浮在画布右上 ---------- */
+/* ---------- 姿态 3D：视角预设独立成行，不压航向带 ---------- */
 .att-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .widget[data-id="attitude"] .bd { display: flex; flex-direction: column; }
 .widget[data-id="attitude"] .att-angles { flex: none; }
+.widget[data-id="attitude"] .att-angles .ang { min-height: 46px; }
+.widget[data-id="attitude"] .att-angles .ang small { display: block; line-height: 1.35; }
 .att-views {
-  position: absolute; top: 6px; right: 6px; display: flex; gap: 4px;
+  display: flex; gap: 4px; justify-content: flex-end; padding: 0 2px 4px; flex: none;
 }
-.att-views .mini { min-height: 26px; padding: 2px 8px; font-size: 11px;
-  background: color-mix(in srgb, var(--card) 72%, transparent); }
+.att-views .mini { min-height: 26px; padding: 2px 8px; font-size: 11px; }
 @media (pointer: coarse) {
   .att-views .mini { min-height: 38px; min-width: 38px; }
 }

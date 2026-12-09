@@ -119,9 +119,11 @@ function pal() {
     seam: 'rgba(20,40,70,.22)', legStroke: 'rgba(52,66,90,.9)',
     readoutBg: 'rgba(255,255,255,.78)',
     edge: 'rgba(40,60,90,.38)', shade: [0.72, 0.55],
-    shadow: 'rgba(20,40,70,.20)', compass: 'rgba(20,40,70,.18)',
-    fg: 'rgba(22,35,58,.62)', accent: '#b45309', rim: 'rgba(14,116,144,.35)',
-    ladder: 'rgba(22,35,58,.34)', tape: 'rgba(255,255,255,.66)',
+    shadow: 'rgba(20,40,70,.20)', compass: 'rgba(20,40,70,.30)',
+    fg: 'rgba(22,35,58,.68)', accent: '#b45309', rim: 'rgba(14,116,144,.35)',
+    ladder: 'rgba(22,35,58,.52)', tape: 'rgba(255,255,255,.66)',
+    // 浅色暗角用蓝灰低 alpha：黑色 .28 会在白底上抹出一块脏灰弧
+    vignette: 'rgba(30,50,80,.10)',
     hi: 1.28, lo: 0.62,
   } : {
     bg0: '#05080f', bg1: '#0a1220', bg2: '#0c1728',
@@ -131,9 +133,10 @@ function pal() {
     seam: 'rgba(255,255,255,.16)', legStroke: 'rgba(186,202,224,.92)',
     readoutBg: 'rgba(8,14,24,.78)',
     edge: 'rgba(10,16,28,.6)', shade: [0.34, 0.66],
-    shadow: 'rgba(0,0,0,.55)', compass: 'rgba(255,255,255,.12)',
+    shadow: 'rgba(0,0,0,.55)', compass: 'rgba(255,255,255,.20)',
     fg: 'rgba(233,238,251,.62)', accent: '#f59e0b', rim: 'rgba(34,211,238,.28)',
-    ladder: 'rgba(233,238,251,.30)', tape: 'rgba(8,14,24,.66)',
+    ladder: 'rgba(233,238,251,.42)', tape: 'rgba(8,14,24,.66)',
+    vignette: 'rgba(0,0,0,.28)',
     hi: 1.42, lo: 0.42,
   };
 }
@@ -226,7 +229,7 @@ export function createAttitude(canvas) {
     c.fillStyle = fog; c.fillRect(0, h * 0.52, w, h * 0.26);
     const vig = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35,
       w / 2, h / 2, Math.max(w, h) * 0.75);
-    vig.addColorStop(0, 'rgba(0,0,0,0)'); vig.addColorStop(1, 'rgba(0,0,0,.28)');
+    vig.addColorStop(0, 'rgba(0,0,0,0)'); vig.addColorStop(1, p.vignette);
     c.fillStyle = vig; c.fillRect(0, 0, w, h);
 
     const Rm = rotBody(last.roll, last.pitch, last.yaw);
@@ -289,12 +292,14 @@ export function createAttitude(canvas) {
     const sh = project([0, 0, 0]);
     const altK = Math.max(0, Math.min(1, last.alt / 12));
     const shR = R0 * scale * (1 + altK * 0.5);
-    const sg = c.createRadialGradient(sh[0], sh[1], 1, sh[0], sh[1], shR * 1.25);
     const shA = (1 - altK * 0.7);
-    sg.addColorStop(0, p.shadow); sg.addColorStop(1, 'rgba(0,0,0,0)');
     c.save();
     c.globalAlpha = shA;
     c.translate(sh[0], sh[1]); c.scale(1, 0.4);
+    // 渐变须在变换后的用户空间建：变换前用世界坐标建渐变，fill 时中心被
+    // 再平移一次，软阴影会偏到画布右缘抹出一块脏灰弧（浅色底尤其明显）
+    const sg = c.createRadialGradient(0, 0, 1, 0, 0, shR * 1.25);
+    sg.addColorStop(0, p.shadow); sg.addColorStop(1, 'rgba(0,0,0,0)');
     c.fillStyle = sg;
     c.beginPath(); c.arc(0, 0, shR * 1.25, 0, Math.PI * 2); c.fill();
     c.restore();
