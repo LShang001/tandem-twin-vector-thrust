@@ -24,7 +24,9 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import struct
+import subprocess
 import time
 from pathlib import Path
 import sys
@@ -831,6 +833,101 @@ def api_alarms_clear():
     return {'ok': True}
 
 
+# ---------- 写保护 / 配对码 ----------
+# 非回环来源的写操作（POST/PUT/DELETE /api/*）要带配对码；回环（本机界面/CLI）豁免。
+# 读操作全开放：监控数据本来就要给局域网看。配对码在设置页本机可见、可复制。
+def _pairing_code() -> str:
+    cfg = load_config()
+    code = cfg.get('pairing_code')
+    if not code:
+        code = str(secrets.randbelow(900000) + 100000)
+        save_config({**cfg, 'pairing_code': code})
+    return code
+
+
+def _write_guard(request: Request):
+    cfg = load_config()
+    if cfg.get('write_protect', True) is False:
+        return None
+    host = request.client.host if request.client else ''
+    if host in ('127.0.0.1', '::1', 'localhost'):
+        return None
+    if request.headers.get('x-linkhub-code', '') == cfg.get('pairing_code'):
+        return None
+    return JSONResponse({'ok': False, 'error': '非回环写操作需要配对码（本机设置页可见）'},
+                        status_code=403)
+
+
+@app.middleware('http')
+async def _write_protect(request: Request, call_next):
+    if (request.method in ('POST', 'PUT', 'DELETE')
+            and request.url.path.startswith('/api/')):
+        g = _write_guard(request)
+        if g is not None:
+            return g
+    return await call_next(request)
+
+
+@app.get('/api/pairing')
+def api_pairing(request: Request):
+    """@brief 配对码与写保护开关：仅回环可看，避免局域网读走写权限"""
+    host = request.client.host if request.client else ''
+    if host not in ('127.0.0.1', '::1', 'localhost'):
+        return _err('配对码仅本机可看', 403)
+    return {'ok': True, 'code': _pairing_code(),
+            'enabled': load_config().get('write_protect', True)}
+
+
+# ---------- 布局跨设备同步 ----------
+@app.get('/api/layout')
+def api_layout_get():
+    """@brief 服务端布局存档：换设备/换浏览器打开同一套面板摆法"""
+    return {'ok': True, 'layouts': load_config().get('layouts', {})}
+
+
+@app.post('/api/layout')
+def api_layout_set(req: dict):
+    page = str(req.get('page', ''))
+    items = req.get('items')
+    if not page or not isinstance(items, list):
+        return _err('需要 page 与 items')
+    cfg = load_config()
+    ls = cfg.get('layouts', {})
+    ls[page] = {'v': req.get('v', 1), 'items': items, 'ts': round(time.time(), 3)}
+    save_config({**cfg, 'layouts': ls})
+    return {'ok': True, 'page': page}
+
+
+# ---------- 接入自检 ----------
+@app.get('/api/link/doc')
+def api_link_doc():
+    """@brief 接入自检：各 UDP 目标发送计数 + 端口占用者 + 助手应填配置"""
+    st = core.status() if core else {}
+    udp = st.get('udp', {})
+    ports = [udp.get(k) for k in ('cmd', 'local', 'broadcast', 'assistant') if udp.get(k)]
+    owners: dict = {}
+    if ports:
+        try:
+            cmd = ('Get-NetUDPEndpoint | Where-Object {$_.LocalPort -in @('
+                   + ','.join(str(p) for p in ports)
+                   + ')} | ForEach-Object { "$($_.LocalPort)|$($_.OwningProcess)|'
+                   + '$((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" }')
+            ps = subprocess.run(['powershell', '-NoProfile', '-Command', cmd],
+                                capture_output=True, timeout=8)
+            for line in ps.stdout.decode('gbk', 'ignore').splitlines():
+                parts = line.strip().split('|')
+                if len(parts) == 3 and parts[0]:
+                    owners.setdefault(parts[0], []).append(
+                        {'pid': parts[1], 'name': parts[2]})
+        except Exception:
+            pass
+    return {'ok': True, 'udp': udp, 'udp_tx': st.get('udp_tx', {}),
+            'directed': st.get('directed', []), 'owners': owners,
+            'link_state': st.get('link_state'), 'reconnects': st.get('reconnects'),
+            'assistant_cfg': {'bind': udp.get('assistant'),
+                              'remote': f"127.0.0.1:{udp.get('cmd')}", 'auto': True}}
+
+
 # ---------- 能力清单 ----------
 @app.get('/api/caps')
 def api_caps():
@@ -1148,7 +1245,18 @@ def main() -> int:
         import webbrowser
         url = f'http://127.0.0.1:{ports["http_port"]}/'
         threading.Timer(1.2, webbrowser.open, args=(url,)).start()
-    uvicorn.run(app, host=args.host, port=ports['http_port'], log_level='warning')
+    # 服务日志轮转：5MB×3 份，跟配置同目录；控制台仍可见（壳/控制台是生命周期负责人）
+    import logging
+    from logging.handlers import RotatingFileHandler
+    logp = _config_path().parent / 'service.log'
+    logging.basicConfig(
+        level=logging.INFO,
+        handlers=[RotatingFileHandler(logp, maxBytes=5 * 1024 * 1024,
+                                      backupCount=3, encoding='utf-8'),
+                  logging.StreamHandler()],
+        format='%(asctime)s %(levelname)s %(name)s %(message)s')
+    uvicorn.run(app, host=args.host, port=ports['http_port'], log_level='warning',
+                log_config=None)
     return 0
 
 

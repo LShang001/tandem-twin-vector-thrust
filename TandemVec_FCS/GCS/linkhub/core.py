@@ -145,6 +145,15 @@ class LinkCore:
         self._tx_sock = None
         self._threads: list[threading.Thread] = []
 
+        # 断链自愈：读线程驱动异常不再退出，退避重开串口；状态供顶栏灯与报警
+        self._link_state = 'down'      # down | reconnecting | ok（stalled 由 status 派生）
+        self._reconnects = 0
+        # 各 UDP 目标发送计数（接入自检用）：local/assistant/broadcast/directed:<ip>
+        self._tx_counts: dict[str, dict] = {}
+        # 逐子网定向广播地址（不受接口 metric 选路影响），30s 刷新一次
+        self._directed: list[str] = []
+        self._directed_ts = 0.0
+
     # ---------- 生命周期 ----------
     def start(self) -> None:
         """@brief 打开串口与 UDP 端口，启动读线程与回程线程"""
@@ -217,10 +226,18 @@ class LinkCore:
                 if not chunk and self.poll_ms > 0:
                     time.sleep(self.poll_ms / 1000.0)
                     chunk = b''
-            except Exception as exc:  # 驱动层异常：记录并退出，避免空转
+            except Exception as exc:  # 驱动层异常：退避重开串口，不再退出读线程
                 with self._lock:
                     self._last_error = f'读串口异常: {exc}'
-                break
+                    self._link_state = 'reconnecting'
+                    self._alarm_events.append({
+                        'kind': 'link', 'level': 'warn', 'ts': round(time.time(), 3),
+                        'msg': f'串口读异常，开始自动重连: {exc}'})
+                self._reconnect_serial()
+                buf = b''
+                pending.clear()
+                pending_bytes = 0
+                continue
 
             if not chunk:
                 continue
@@ -248,18 +265,9 @@ class LinkCore:
                     self._last_rx_ms = time.time() * 1000.0
                 now = time.perf_counter()
                 if (agg <= 0 or now - last_flush >= agg or pending_bytes >= 900):
-                    payload = b''.join(pending)
-                    for target in self._targets():
-                        try:
-                            self._tx_sock.sendto(payload, target)
-                        except OSError as exc:
-                            with self._lock:
-                                self._last_error = f'UDP 发送失败: {exc}'
-                    with self._lock:
-                        self._pkt_total += 1
+                    last_flush = self._flush(pending)
                     pending.clear()
                     pending_bytes = 0
-                    last_flush = now
                 continue
 
             buf += chunk
@@ -283,18 +291,108 @@ class LinkCore:
                 agg <= 0 or now - last_flush >= agg or pending_bytes >= 900
             )
             if fire:
-                payload = b''.join(pending)
-                for target in self._targets():
-                    try:
-                        self._tx_sock.sendto(payload, target)
-                    except OSError as exc:
-                        with self._lock:
-                            self._last_error = f'UDP 发送失败: {exc}'
-                with self._lock:
-                    self._pkt_total += 1
+                last_flush = self._flush(pending)
                 pending.clear()
                 pending_bytes = 0
-                last_flush = now
+
+    def _reconnect_serial(self) -> bool:
+        """@brief 退避重开串口（0.5s 起翻倍封顶 8s），成功记次数与报警事件"""
+        try:
+            if self._ser:
+                self._ser.close()
+        except Exception:
+            pass
+        self._ser = None
+        delay = 0.5
+        while not self._stop.is_set():
+            try:
+                ser = serial.Serial(self.port, self.baud, timeout=0.05)
+                try:
+                    ser.rts = True
+                    ser.dtr = True
+                except Exception:
+                    pass
+                self._ser = ser
+                with self._lock:
+                    self._reconnects += 1
+                    self._link_state = 'ok'
+                    self._last_error = ''
+                    self._alarm_events.append({
+                        'kind': 'link', 'level': 'info', 'ts': round(time.time(), 3),
+                        'msg': f'串口重连成功（第 {self._reconnects} 次）'})
+                return True
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = f'重连失败: {exc}'
+                # 小步 sleep，stop 时能立刻退出
+                deadline = time.time() + delay
+                while time.time() < deadline and not self._stop.is_set():
+                    time.sleep(0.1)
+                delay = min(8.0, delay * 2)
+        return False
+
+    def _refresh_directed(self) -> None:
+        """@brief 解析本机各 IPv4 子网的定向广播地址（ipconfig，30s 缓存）
+
+        受限广播 255.255.255.255 只走接口 metric 选中的一张网卡；逐子网定向
+        广播（如 192.168.0.255）按路由表逐网段发，虚拟网卡 metric 再低也漏不掉
+        真实局域网。解析失败保持旧列表，不影响主分发。
+        """
+        now = time.time()
+        if now - self._directed_ts < 30:
+            return
+        self._directed_ts = now
+        try:
+            import re
+            import subprocess
+            out = subprocess.run(['ipconfig'], capture_output=True, timeout=5)
+            text = out.stdout.decode('gbk', 'ignore')
+            ips = re.findall(r'IPv4[^\n:]*:\s*([\d.]+)', text)
+            masks = re.findall(r'(?:子网掩码|Subnet Mask)[^\n:]*:\s*([\d.]+)', text)
+            found = []
+            for ip, mask in zip(ips, masks):
+                try:
+                    a = [int(x) for x in ip.split('.')]
+                    m = [int(x) for x in mask.split('.')]
+                    if len(a) != 4 or len(m) != 4:
+                        continue
+                    b = [(a[i] | (~m[i] & 255)) for i in range(4)]
+                    s = '.'.join(str(x) for x in b)
+                    if s != '255.255.255.255' and not s.startswith('127.'):
+                        found.append(s)
+                except Exception:
+                    continue
+            self._directed = sorted(set(found))
+        except Exception:
+            pass
+
+    def _send_to(self, payload: bytes, target: tuple, kind: str) -> None:
+        """@brief 发一个 UDP 数据报并记各目标计数（接入自检看得到每路发没发）"""
+        try:
+            self._tx_sock.sendto(payload, target)
+            with self._lock:
+                c = self._tx_counts.setdefault(kind, {'pkts': 0, 'bytes': 0, 'err': 0})
+                c['pkts'] += 1
+                c['bytes'] += len(payload)
+        except OSError as exc:
+            with self._lock:
+                self._last_error = f'UDP 发送失败: {exc}'
+                c = self._tx_counts.setdefault(kind, {'pkts': 0, 'bytes': 0, 'err': 0})
+                c['err'] += 1
+
+    def _flush(self, pending: list) -> float:
+        """@brief 聚合 flush：本机/助手/受限广播/逐子网定向广播四路"""
+        payload = b''.join(pending)
+        self._send_to(payload, ('127.0.0.1', self.udp_local), 'local')
+        self._send_to(payload, ('127.0.0.1', self.udp_assistant), 'assistant')
+        if self.enable_broadcast:
+            self._send_to(payload, ('255.255.255.255', self.udp_broadcast), 'broadcast')
+            self._refresh_directed()
+            for ip in self._directed:
+                self._send_to(payload, (ip, self.udp_broadcast), f'directed:{ip}')
+        with self._lock:
+            self._pkt_total += 1
+        return time.perf_counter()
 
     def _targets(self):
         targets = [('127.0.0.1', self.udp_local), ('127.0.0.1', self.udp_assistant)]
@@ -815,6 +913,14 @@ class LinkCore:
                 'cmd_written': self._cmd_written,
                 'last_rx_age_ms': round(now * 1000.0 - self._last_rx_ms, 1) if self._last_rx_ms else None,
                 'last_error': self._last_error,
+                'link_state': ('reconnecting' if self._link_state == 'reconnecting'
+                               else ('down' if not self.running
+                                     else ('stalled' if (self._last_rx_ms
+                                           and now * 1000.0 - self._last_rx_ms > 3000)
+                                           else 'ok'))),
+                'reconnects': self._reconnects,
+                'udp_tx': {k: dict(v) for k, v in self._tx_counts.items()},
+                'directed': list(self._directed),
                 'udp': {
                     'local': self.udp_local,
                     'assistant': self.udp_assistant,

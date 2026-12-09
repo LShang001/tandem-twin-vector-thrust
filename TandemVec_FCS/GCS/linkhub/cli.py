@@ -34,16 +34,27 @@ from . import discovery  # noqa: E402
 
 DEFAULT_URL = 'http://127.0.0.1:8092'
 
+# 远端写保护配对码（--code）；回环不需要
+_CODE = ''
+
+
+def _headers() -> dict:
+    h = {'Content-Type': 'application/json'}
+    if _CODE:
+        h['X-LinkHub-Code'] = _CODE
+    return h
+
 
 def _get(url: str, path: str, timeout: float = 5.0):
-    with request.urlopen(url.rstrip('/') + path, timeout=timeout) as r:
+    req = request.Request(url.rstrip('/') + path, headers=_headers())
+    with request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode('utf-8'))
 
 
 def _post(url: str, path: str, body: dict | None = None, timeout: float = 10.0):
     data = json.dumps(body or {}).encode('utf-8')
     req = request.Request(url.rstrip('/') + path, data=data,
-                          headers={'Content-Type': 'application/json'})
+                          headers=_headers())
     try:
         with request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode('utf-8'))
@@ -451,6 +462,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog='linkhub', description='UniGNC LinkHub CLI')
     ap.add_argument('--url', default=DEFAULT_URL, help='LinkHub 服务地址')
     ap.add_argument('--json', action='store_true', help='JSON 输出')
+    ap.add_argument('--code', default='', help='远端写保护配对码（本机可省略）')
     sub = ap.add_subparsers(dest='cmd', required=True)
 
     p = sub.add_parser('discover', help='发现串口/地址/端口')
@@ -552,6 +564,8 @@ def main() -> int:
     p.set_defaults(fn=cmd_ext)
 
     a = ap.parse_args()
+    global _CODE
+    _CODE = a.code or ''
     return a.fn(a) or 0
 
 
