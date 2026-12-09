@@ -2,7 +2,7 @@
 
 > **来源**: [mavlink.io/en/services/parameter.html](https://mavlink.io/en/services/parameter.html)，2026-08-10 拉取。
 > **触发条件**: 实现/修改 QGC 参数读写桥接（固件 `src/communication.cpp` MAVLink 分支 + `ano_params` 桥）、排查 QGC 参数面板异常时读本文件。
-> **本项目实现**: 固件 MAVLink RX 分支（PARAM_REQUEST_LIST/READ/SET → PARAM_VALUE 回传），参数表 = ano_params 121 参数注册表。
+> **本项目实现**: 固件 MAVLink RX 分支（PARAM_REQUEST_LIST/READ/SET → PARAM_VALUE 回传），参数表 = ano_params 193 参数注册表（与 AnoCom 共用同一份，写入同样走 `applyFlightCtrlParams()`）。
 
 ## 消息 ID
 
@@ -38,7 +38,7 @@
 - `param_id` 为 `char[16]`，**小于 16 字符时末尾 `\0` 结尾**
 - **恰好 16 字符时无 NUL 终结符**
 - 超过 16 字符**无法在标准协议中表达**（只能截断或自定义扩展）
-- 本项目 121 参数中 27 个 >16B（`rate_pitch.int_limit` 等）+ 8 个恰 16B——MAVLink 桥统一**截断到 15B**（探索已核实无功能冲突：`..._int_lim` vs `..._thresho` 第 2 字符即不同；`out_mi` vs `out_ma` 仅末字符不同，QGC 界面易混淆但功能正确）
+- 本项目 193 参数中 48 个 >16B（`rate_pitch.int_limit` 等）+ 15 个恰 16B——MAVLink 桥统一**截断到 15B**（探索已核实无功能冲突：`..._int_lim` vs `..._thresho` 第 2 字符即不同；`out_mi` vs `out_ma` 仅末字符不同，QGC 界面易混淆但功能正确；短名唯一性由 `tools/test_mavlink_bridge.py` 与 GCS 单测校验）
 
 ## 五、参数类型与编码
 
@@ -55,7 +55,7 @@
 
 ## 七、本项目桥接设计
 
-- 参数表接口（ano_params.h 导出）：`anoParamCount()`=121 / `anoParamNameAt(id)` / `anoParamReadFloat(id)` / `anoParamWriteFloat(id, val)`（写后 applyFlightCtrlParams 无扰同步）
-- PARAM_REQUEST_LIST → 逐条 PARAM_VALUE（param_index 0..120，20ms 节流）
+- 参数表接口（ano_params.h 导出）：`anoParamCount()`=193 / `anoParamNameAt(id)` / `anoParamReadFloat(id)` / `anoParamWriteFloat(id, val)`（写后 applyFlightCtrlParams 无扰同步）
+- PARAM_REQUEST_LIST → 逐条 PARAM_VALUE（param_index 0..192，20ms 节流，约 0.97s 收全）
 - PARAM_REQUEST_READ → 按截断名匹配或 param_index 读单条
 - PARAM_SET → 写入 + 回读确认（文档要求写失败也回当前值）

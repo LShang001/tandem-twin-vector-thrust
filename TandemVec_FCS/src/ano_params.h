@@ -21,7 +21,7 @@
  *      CMD 0x01 读参数个数 → 回 0xE0 [0x01, count u16 LE]（DATA 共 3B；2.x 匿名助手按 3B 解析）
  *      CMD 0x02 读参数值 (VAL=ID u16) → 回 0xE1 [ID u16, PAR_VAL]
  *      CMD 0x03 读参数信息 (VAL=ID u16) → 回 0xE2 [ID u16, TYPE u8, NAME 20B]
- *      CMD 0x10 VAL=0xAA 恢复默认值 / 0xAB 保存（无持久化，仅确认）
+ *      CMD 0x10 VAL=0xAA 恢复默认值 / 0xAB 保存（仅回校验帧；持久化走 DBG `param save`）
  *    0xE1 DATA=[ID u16, PAR_VAL（类型定长）] → 写入 + apply
  *  校验帧（0x00 回传）由 communication.cpp onAnoRxFrame 统一回传。
  * @theory  N/A（协议实现）

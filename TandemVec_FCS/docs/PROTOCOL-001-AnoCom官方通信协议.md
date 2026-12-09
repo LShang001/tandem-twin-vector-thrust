@@ -6,7 +6,7 @@
 
 ## 本工程与官方手册差异对照（2026-08-10 核查，数据归位后）
 
-> 依据: 官方手册 vs `GCS/server/anocom.py`（PC 侧事实源）+ 固件 `lib/AnoComProtocol/`。实机已联调验证的参数链路（0xE0/0xE1/0xE2/0xE3）与官方定义**逐项一致**（CMD 表、PAR_ID u16 LE、PAR_TYPE 枚举、NAME 20B、0x10 0xAA/0xAB 恢复/保存、0x00 校验帧 ID_GET+SC_GET+AC_GET）。
+> 依据: 官方手册 vs `GCS/server/anocom.py`（PC 侧事实源）+ 固件 `lib/AnoComProtocol/`。实机已联调验证的参数链路（0xE0/0xE1/0xE2/0xE3）帧格式与官方定义**逐项一致**（CMD 表、PAR_ID u16 LE、PAR_TYPE 枚举、NAME 20B、0x10 0xAA 恢复默认/0xAB 保存、0x00 校验帧 ID_GET+SC_GET+AC_GET）。**唯一行为偏差：0xAB 只回校验帧、不写 Flash**（持久化走 DBG `param save`，见下表）。
 > **2026-08-10 数据归位**：0x0D bat 字段改真实 ADC 采样（原 12.6/16.8 占位已废）、0x20 恢复手册 PWM 语义、0x40 恢复手册遥控帧、执行器帧迁 0xF1（手册灵活格式帧）——官方上位机显示全部恢复正确。
 
 | 功能码 | 官方定义 | 本工程实际 | 说明 |
@@ -19,8 +19,8 @@
 | 0x30 | GPS 信息（FIX/S_NUM/LNG/LAT/ALT/NED/PDOP/SACC/VACC） | 字段一致；**PDOP/SACC/VACC 缩放 ÷10** | 官方文字写"缩小 100 倍"与表头 ×0.01 矛盾，且 u8 无法装 20000×100——固件 `sendGPSInfo1` 实测 ×10，与 anocom.py 自洽 |
 | 0x40 | 遥控器数据 10×int16（ROL/PIT/THR/YAW/AUX1-6，**地面站→飞控**） | **手册语义**：飞控→地面站回传 raw_rc 10 通道 us | 2026-08-10 归位（原为自定义执行器帧）；RC 显示数据源；本工程遥控上行仍走 ELRS/CRSF，0x40 上行不处理 |
 | 0x41 | 实时控制帧 7×int16（CTRL_ROL/PIT/THR/YAWDPS/SPD_X/Y/Z） | 未使用 | 如需官方上位机地面控制可复用 |
-| 0xE0-0xE3 | 参数读写链路 | **逐项一致** | 见上，已实机 121 参数全链路验证 |
-| 0xF1-0xFA | 灵活格式帧（用户自定义） | **0xF1 = 执行器帧 12B**（摆角/电机/差速/饱和） | 2026-08-10 起执行器输出迁入（原 0x40），mix 输出级全模式捕获 |
+| 0xE0-0xE3 | 参数读写链路 | **帧格式逐项一致**；0x10 0xAB 只回校验帧、不写 Flash；参数名定长 20B（1.x 上位机 16B），固件按请求帧长度自适应 | 已实机验证（2026-08-08 首次联调 117 条，当前 193 条）；持久化走 DBG `param save` |
+| 0xF1-0xFA | 灵活格式帧（用户自定义） | **0xF1 = 执行器帧 12B**（摆角/电机/差速/饱和）；**0xF4 = 运行时健康 36B**（9×float）、**0xF5 = 链路诊断 32B**（8×u32） | 执行器输出 2026-08-10 由 0x40 迁入，mix 输出级全模式捕获；0xF4/0xF5 仅 `BFS_ANOCOM_DIAG` 编译，Flight 版与官方助手都不解析 |
 
 > **2026-08-11 单位兼容说明**：固件内部速率 PID 已统一输出 `deg/s²`，但 0x21、CAN 和既有 AnoVars `alpha_ref_x/y/z` 仍在物理边界后发送 `rad/s²`，协议字节与缩放不变。GCS 解码同时提供派生字段 `ctrl_roll_dps2/ctrl_pitch_dps2/ctrl_yaw_dps2`；AnoVars 新增 `adps2_x/y/z` 直接观测控制器域值。
 
@@ -101,7 +101,7 @@
 
 <table><tr><td>字段</td><td>长度</td><td>内容</td></tr><tr><td>帧头:HEAD</td><td>1字节</td><td>固定为十六进制的0xAB</td></tr><tr><td>源地址:S_ADDR</td><td>1字节</td><td>表示发送数据的设备ID,定义附后</td></tr><tr><td>目标地址:D_ADDR</td><td>1字节</td><td>表示接收数据的设备ID,定义附后</td></tr><tr><td>功能码:ID</td><td>1字节</td><td>表示本帧的功能识别码,定义附后</td></tr><tr><td>数据长度:LEN</td><td>2字节</td><td>表示数据区(DATA区)长度</td></tr><tr><td>数据内容:DATA</td><td>N字节</td><td>本帧数据携带的数据</td></tr><tr><td>和校验:SUM CHECK</td><td>1字节</td><td>和校验字节,计算方法附后</td></tr><tr><td>附加校验:ADD CHECK</td><td>1字节</td><td>附加校验字节,计算方法附后</td></tr></table>
 
-匿名协议采用小端模式，低字节在前，高字节在后（协议内所有1字节以上的数据类型，比如数据长度LEN 以及DATA数据内容中的数据等，均是低字节在前，比如DATA 长度等于5，那么此时数据长度LEN=5，其对应的小端十六进制为0x0500）。
+匿名协议采用小端模式，低字节在前，高字节在后（协议内所有 1 字节以上的数据类型，比如数据长度 LEN 以及 DATA 数据内容中的数据等，均是低字节在前。例如 DATA 长度等于 5，LEN 两字节依次为 0x05、0x00，数值为 5）。
 
  和校验 SUM CHECK 计算方法：
 
@@ -351,8 +351,6 @@ DATA 区域内容：
 <table><tr><td>数据类型</td><td>Uint8</td><td>Uint8</td><td>Uint8</td><td>Uint8</td></tr><tr><td>数据内容</td><td>BRI_R</td><td>BRI_G</td><td>BRI_B</td><td>BRI_A</td></tr></table>
 
 BRI\_R、BRI\_G、BRI\_B、BRI\_A：分别为 RGB 指示灯的红、绿、蓝三色的亮度，BRI\_A 为单独 LED 亮度，有效范围 0-20，表示从暗到亮共 21 级亮度，0最暗，20 最亮。
-
-CTRL\_THR 为油门控制量，范围为 0\~10000；
 
 ## 2. 飞控控制量输出类
 

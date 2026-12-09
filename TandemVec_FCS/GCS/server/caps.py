@@ -113,7 +113,7 @@ MODULES: list[dict] = [
                 _a('value', 'f', '目标值', True)],
                'param_written_pending', readonly=False),
             _c('param_restore', '恢复出厂默认参数', readonly=False),
-            _c('param_save', '请求固件保存参数（仅回校验，不落 Flash）', readonly=False),
+            _c('param_save', '请求固件保存参数（0xAB 仅回校验，不落 Flash；持久化用 DBG `param save`）', readonly=False),
         ],
     },
     {

@@ -601,7 +601,7 @@ def _on_telemetry_rx(chunk: bytes):
         g.snap['t_ms'] = time.time() * 1000
         if g.recorder and g.recorder.active and not g.replay:
             g.recorder.write(g.snap)
-        # 20Hz 节流推送
+        # 50Hz 节流推送（TELEMETRY_PERIOD=0.02）
         now = time.time()
         last = getattr(g, '_last_tele_push', 0)
         if now - last >= TELEMETRY_PERIOD:

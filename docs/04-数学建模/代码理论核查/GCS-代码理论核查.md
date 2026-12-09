@@ -51,7 +51,7 @@
 | A-09 | 0x08 位置 | 3×int32 ×100(cm) | §2.8 | `decode_pos`（÷100） | `sendPosOffset`（−relative_down） | 等价变换后一致（同上取反） |
 | A-10 | 0x0A 目标姿态 | 3×int16 ×100 | §2.10 | `decode_target_attitude`（÷100） | `sendTargetAttitude`（rollTarget×100、pitchTarget×100、`omega_ref_dps`×100） | 一致（第 3 字段本工程语义为目标偏航角速率，注释已写明） |
 | A-11 | 0x0B 目标速度 | 3×int16 ×100 | §2.11 | `decode_target_speed` | `sendTargetSpeed` | 一致 |
-| A-12 | 0x0D 电压电流 | 5×u16 ×100 | §2.13 + 差异对照表 | `decode_volt_curr`（÷100；bat=真实 ADC、fc 字段=P1/P2 氧压） | `sendVoltCurr(bat_voltage_mv/1000, bat_current_ca/10, P1, P2, 0)` | 一致；旧注释"bat 占位常量 12.6/16.8"陈旧，本轮已按固件实码修正 |
+| A-12 | 0x0D 电压电流 | 5×u16 ×100 | §2.13 + 差异对照表 | `decode_volt_curr`（÷100；bat=真实 ADC、fc 字段=P1/P2 氧压） | `sendVoltCurr(bat_voltage_mv/1000, bat_current_ca/10, P1, P2, 0)` | 一致；旧注释"bat 占位常量 12.6/16.8"已按固件实码修正（2026-12-09） |
 | A-13 | 0x20 PWM | 8×u16，单位 0.01% | §2 控制量输出 | `decode_pwm` | `sendPWMOutput(ch3×100, ch4×100, 0…)` | 一致（本工程仅前两通道有物理语义） |
 | A-14 | 0x21 姿态控制量 | 4×int16 ×10；本工程 α_ref(rad/s²)×10、thr×10 | §2.2 +「2026-08-11 单位兼容说明」 | `decode_attitude_control`（÷10 → rad/s²，派生 `ctrl_*_dps2` = ×180/π） | `sendAttitudeControl(...)`，实参 `alpha_ref_radps2×10`、`throttlePercent×10` | 一致（线缆保持 rad/s²，显示域 deg/s²） |
 | A-15 | 0x30 GPS | u8/u8 + i32×2(1e7) + i32(cm) + i16×3(cm/s) + u8×3(×10) | §3.1 + 差异对照表（÷10 而非手册文字 ÷100） | `decode_gps`（÷1e7、÷100、÷10） | `sendGPSInfo1`（pdop×10、vacc×10、sacc×10） | 一致；★ 形参命名与实参对调（形参 `…,vacc,sacc`、调用实参 `…,sacc,vacc`），字节流仍为 `[pdop, SACC, VACC]`＝手册 p[20..22]，两侧变量名与内容相反（注释已写明） |
@@ -62,7 +62,7 @@
 
 | ID | 要素 | 出处 | PC 实现 | 固件实现 | 结论 | 证据 |
 |----|------|------|---------|----------|------|------|
-| B-01 | 参数 ID = 注册表顺序（当前 128 项） | GCS-001 §2；`ano_params.h` `ANO_PARAMS_COUNT 128` | `expected_names()` | `kAnoParams[ANO_PARAMS_COUNT]` | 一致 | `tests/test_params_and_link.py::test_param_count_matches_firmware`：len=128、`names[117]=='inertia_comp_mask'`、`names[121:128]` 为 rc_rate/rc_expo[0..2]/rc_super[0..2] |
+| B-01 | 参数 ID = 注册表顺序（当前 193 项） | GCS-001 §2；`ano_params.h` `ANO_PARAMS_COUNT 193` | `expected_names()` | `kAnoParams[ANO_PARAMS_COUNT]` | 一致 | `tests/test_params_and_link.py::test_param_count_matches_firmware`：len=193、`names[117]=='inertia_comp_mask'`、`names[121:128]` 为 rc_rate/rc_expo[0..2]/rc_super[0..2] |
 | B-02 | 12 环 × 9 字段顺序（kp、ki、kd、out_min、out_max、int_limit、threshold、falpha、enabled） | 同上 | `PID_GROUPS` + `FIELD_META` + `expected_names` | `PID_FLOAT`/`PID_ALPHA`/`PID_ENABLED` 宏展开 | 一致 | 同测试；`FIELD_META['filter_alpha']['wire_name']='falpha'` 对应 `PID_ALPHA` 的 `#loop ".falpha"` |
 | B-03 | 滤波数组短名 spd_alpha/ang_alpha/out_alpha/spd2_alpha | PAR_NAME 定长 20B（§4.3） | `FILTER_WIRE` | `ALPHA_ENTRY` | 一致 | 同测试的尾部顺序断言 |
 | B-04 | 参数类型 float=8 / uint8=0 | §4.4 | `ANO_FLOAT=8`、`ANO_UINT8=0`、`is_float_name` | `AnoDataType`、`anoParamSerialize` | 一致 | `test_params_and_link.py` 类型用例 |
@@ -102,7 +102,7 @@
 | E-05 | `verify_allocation_sign.py`、`verify_torque_sign.py`、`verify_slope_direct.py` | B 矩阵与力矩/斜率符号（My→δt、Mx→Δω、δf→Mz） | THY-002 §2–3、THY-003 §2–3、CTL-001 §5 | 一致 |
 | E-06 | `verify_w0_floor.py`、`verify_floor_consistency.py`、`verify_yaw_{authority,gain_schedule,vs_archive}.py` | w0 floor、调度 `s=(w0/w_hover)²`、差速权限与存档对照 | AGENTS.md 差速增益调度三层坑、CTL-001 §5 | 一致（脚本头已标注"历史回放/历史设计评估"，不代表现役链路） |
 | E-07 | `audit_math.py` | TVC 15° 限幅与增益饱和匹配、差速限幅余量 | CTL-001 §5 | 一致（历史脚本，未含 τm 观测器） |
-| E-08 | `test_mavlink_bridge.py` | MAVLink 参数桥短名（≤15B）与写后读回 | AGENTS.md MAVLink 踩坑记录 | 口径一致；**波特率写死 2000000，与 COMM-001 后 921600 不符**（P2） |
+| E-08 | `test_mavlink_bridge.py` | MAVLink 参数桥短名（≤15B）与写后读回 | AGENTS.md MAVLink 踩坑记录 | 一致；波特率 921600、条数动态取 `len(pm.expected_names())`（2026-12-09 修复） |
 | E-09 | `dps_profile_parser.js`、`dps_profile_runner.js`、`nmea-host-test/**` | DPS310 诊断汇总、GNSS 双协议宿主回归 | 固件诊断宏、`lib/ublox-main` | 一致（仅测试/分析，不参与固件） |
 
 ---
@@ -112,12 +112,12 @@
 | 严重度 | 位置（符号） | 问题 | 影响 | 建议 |
 |--------|--------------|------|------|------|
 | — | — | 未发现 P0（帧格式/校验/缩放/参数 ID 与固件无安全级不一致） | — | — |
-| P1 | `params.py::build_meta` | `build_meta` 原先对每个 PID 环展开 `rc_rate/rc_expo/rc_super`，生成 36 个永不命中的 `att_roll.rc_rate` 等条目，与 `expected_names()` 口径不一致（后者已用 `field.startswith('rc_')` 跳过） | **已修复（2026-11-07）**：`build_meta` 补同样的跳过，现在 `len(build_meta()) == len(expected_names()) == 169`，GCS 54 项测试全过 |
-| P1 | 参数计数注释（固件 `ano_params.h`/`ano_params.cpp`/`communication.cpp`，本区 `params.py`） | 注释仍写"117/121 参数"，实际注册表 128（C 路径后两次追加：spd2_alpha 3 项、FPV 摇杆曲线 7 项） | 维护者误判参数总数，排查 ID 错位时走弯路 | GCS 侧已去掉写死数字并注明当前 128；固件侧属其他 Agent 范围，登记 |
-| P2 | `anocom.py::decode_volt_curr` | 旧注释称 bat 电压/电流为"占位常量 12.6/16.8、无真实采样"；固件早已改为真实 ADC（`bat_voltage_mv/1000`、`bat_current_ca/10`） | 注释与实现相反，易误判遥测来源 | 本轮已修正注释（行为未动） |
+| P1 | `params.py::build_meta` | `build_meta` 原先对每个 PID 环展开 `rc_rate/rc_expo/rc_super`，生成 36 个永不命中的 `att_roll.rc_rate` 等条目，与 `expected_names()` 口径不一致（后者已用 `field.startswith('rc_')` 跳过） | **已修复（2026-11-07）**：`build_meta` 补同样的跳过，现在 `len(build_meta()) == len(expected_names()) == 193`，GCS 169 passed / 1 skipped |
+| P1 | 参数计数注释（固件 `ano_params.h`/`ano_params.cpp`/`communication.cpp`，本区 `params.py`） | 注释曾写"117/121 参数"；2026-11-07 时点注册表 128，此后追加三机型参数到 193 | 维护者误判参数总数，排查 ID 错位时走弯路 | 固件与 GCS 均已改为 `ANO_PARAMS_COUNT` 动态取值（当前 193），不再写死 |
+| P2 | `anocom.py::decode_volt_curr` | 旧注释称 bat 电压/电流为"占位常量 12.6/16.8、无真实采样"；固件早已改为真实 ADC（`bat_voltage_mv/1000`、`bat_current_ca/10`） | 注释与实现相反，易误判遥测来源 | 注释已按固件实码修正（2026-12-09，行为未动） |
 | P2 | `main.py::_on_vars_value` | docstring 写"随 20Hz telemetry 推送"，实际 `TELEMETRY_PERIOD=0.02`（50Hz） | 频率口径错误 | 本轮已改为 50Hz |
-| P2 | `test_mavlink_bridge.py` | `BAUD=2000000` 未随 COMM-001（921600）更新；PARAM 条数文案写死 121 | 直接运行会乱码/超时，统计文案与实际 128 不符 | 联调前改 BAUD；条数文案建议改为 `len(pm.expected_names())`（工具脚本非 CI 路径） |
-| P2 | `GCS-001` 文档 | 文中"117 参数""pytest 26 项"为 2026-08-08 口径，当前 128 参数、35 项测试 | 文档滞后 | 建议随本记录交叉更新（不属本任务范围） |
+| P2 | `test_mavlink_bridge.py` | `BAUD` 曾写死 2000000（未随 COMM-001 改 921600）；PARAM 条数写死 121 | 直接运行会乱码/超时，统计文案与注册表不符 | **已修复（2026-12-09）**：`BAUD=921600`；条数改为 `len(pm.expected_names())`（当前 193） |
+| P2 | `GCS-001` 文档 | 文中"117 参数""pytest 26 项"为 2026-08-08 口径，且"4 组轮发"已被双环分频取代 | 文档滞后 | **已更新（2026-12-09）**：193 参数、双环频率表、169 passed / 1 skipped、0xAB 不落盘说明 |
 | P2 | `TandemVec_FCS/tools` 历史脚本 | `verify_yaw_*`、`audit_math`、`verify_w0_floor` 保留迁移前数值口径（未含 τm 观测器/FPV 曲线） | 误当现役检查器会得出过时结论 | 已在脚本 L0 标注"历史回放/历史设计评估" |
 
 ---
@@ -127,7 +127,7 @@
 1. **0x30 GPS 形参命名与内容互换**：`sendGPSInfo1` 形参 `(…, pdop, vacc, sacc)`，`communication.cpp` 调用实参 `(…, pdop, sacc, vacc)`，函数体内 `data[21]=vacc×10`、`data[22]=sacc×10`。字节流与手册一致（data[21]=SACC、data[22]=VACC），但两处命名与内容相反。任何一侧"修正命名"都会翻转字节语义——改动前必须同时改调用与 GCS 解码；本记录保留现状，建议在固件通信层统一命名后一并验证。
 2. **0x40 RC 有符号/无符号**：固件 `sendRCData(const uint16_t*)`，手册定义 int16。当前 1000–2000 与 0 范围内等价；若未来出现负值或 >32767 将不一致（现有 RC 语义不会出现）。
 3. **`build_meta` 与 `expected_names` 口径不一致**（P1）：需确认前端/工具是否依赖 `META` 条目数量或键集合做校验（当前未见），再决定是否清理 36 个垃圾条目；清理时须同步 `tests/test_params_and_link.py`。
-4. **文档滞后**：`GCS-001`（117 参数、26 项测试）与 `COMM-001`（README 中部分旧口径）需随本轮记录更新，避免下一轮核查再次踩"117/121"。
+4. **文档滞后（已解决）**：`GCS-001` 与 `COMM-001` 的旧参数数（117/128）、旧测试数（26/35）、旧节奏（4 组轮发）已按当前代码更新（193 参数、169 passed / 1 skipped、双环分频、0xAB 不落盘）。
 
 ---
 
@@ -149,3 +149,4 @@
 | 日期 | 变更 |
 |------|------|
 | 2026-10-23 | 首版：42 文件 L0/L1 补齐；AnoCom 帧格式/缩放、参数链路、黑匣子、WS/前端、工具口径五组核对矩阵；P1×2、P2×5、未决 4 项 |
+| 2026-12-09 | 参数总数 128→193、pytest 169 passed / 1 skipped；`test_mavlink_bridge.py` BAUD/条数已修；`decode_volt_curr` 占位注释已按真实 ADC 改正；GCS-001/README 双环与 0xAB 语义同步 |

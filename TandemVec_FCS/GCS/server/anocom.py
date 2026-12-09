@@ -272,7 +272,8 @@ def decode_target_speed(p: bytes) -> dict:
 def decode_volt_curr(p: bytes) -> dict:
     """0x0D: 4×u16 (÷100) + power_state u16
     ★ 本工程占用约定（communication.cpp）：fc_voltage=P1氧压, fc_current=P2氧压；
-      bat_voltage/bat_current 为占位常量 12.6/16.8（无真实采样）"""
+      bat_voltage/bat_current 是电池 ADC 真实采样（bat_voltage_mv/1000、
+      bat_current_ca/10；未接电流采样时 current 为 0）"""
     if len(p) < 10:
         return {}
     bv, bc, fv, fc, ps = struct.unpack('<5H', p[0:10])
@@ -457,7 +458,8 @@ def cmd_param_restore_defaults() -> bytes:
 
 
 def cmd_param_save() -> bytes:
-    """0xE0 CMD 0x10 VAL=0xAB 保存（固件无持久化，仅确认）"""
+    """0xE0 CMD 0x10 VAL=0xAB 保存：固件只回校验帧、不写 Flash；
+    持久化需在 DBG 控制台发 `param save`（param_store，上电自动加载）"""
     return encode_frame(FUNC_PARAM_CMD, bytes([0x10, 0xAB, 0x00]))
 
 

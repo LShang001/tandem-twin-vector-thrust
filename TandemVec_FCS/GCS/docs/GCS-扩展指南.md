@@ -174,8 +174,10 @@ py -3.12 tools/gcs_ctl.py selftest                    # 端到端自检（会自
   地面站侧上传接口已就绪但飞控不落地，属固件侧待实现。
 - **远程解锁/切模式**：固件安全拒绝（解锁与模式由 RC CH5 硬判定），
   `MAV_CMD_COMPONENT_ARM_DISARM`/`DO_SET_MODE` 会回 ACK 但不执行。这是设计红线。
-- **参数持久化**：固件 `param save` 把全部参数写入内部 Flash（bank2 扇区 0），
-  上电自动加载；`param erase` 清除记录回编译默认值。
+- **参数持久化**：DBG `param save` 把全部参数写入内部 Flash（bank2 扇区 0），
+  上电自动加载；`param erase` 清除记录回编译默认值。**0xE0 CMD 0x10 VAL=0xAB
+  不落 Flash**（只回校验帧），界面「保存参数」按钮走的是这条命令，需要真正
+  持久化时用 DBG `param save`。
 - **AnoCom 专有帧**（0xF1 摆角/0xF2 变量/DETA100 状态）在 MAVLink 链路上不存在，
   界面对应面板会显示"本链路不上报"——这是正确的降级，不是 bug。
 
@@ -222,11 +224,13 @@ WebSocket `/ws` 返回 `101 Switching Protocols` 并持续收到 telemetry 流�
 |---|---|---|---|
 | A. 浏览器直连后端 | 什么都不装 | 由后端那台机器接串口 | 就是上一节，最简单，`--lan` 即可 |
 | B. PWA 装到主屏 | 装成图标（全屏、有图标） | 同上（仍连后端） | 体验像 APP，实际仍是网页；离线只有壳 |
-| C. 原生 APK（Capacitor） | 安装 APK | 平板 OTG 插数传，走 Android USB 串口 | 需要原生 USB 串口插件；后端逻辑要么随之移植、要么仍连局域网 |
+| C. USB-UDP 桥 APK | 安装 APK | 平板 OTG 插数传，APK 把 USB 串口转 UDP | 浏览器仍连本机后端，只是链路端点改成 `udp:<端口>` |
 
 **当前状态**：A 已实现并实测；B 需补 `manifest.json` + Service Worker；
-C 需要 Gradle/Capacitor 工程与真机构建（本机 JDK 17 与 Android SDK 已具备，
-但没有 USB 串口插件，平板插数传这条还没打通）。
+C 已落地——`GCS/android/build-apk.sh` 不依赖 Gradle，直接用 build-tools
+（aapt2/javac/d8/apksigner）+ `usb-serial-for-android` 打出 debug 自签
+`dist/unignc-usb-bridge.apk`（包名 `com.unignc.usbbridge`），平板装后用
+`udp:` 端点接入。
 
 **飞控侧配合**：走局域网时飞控必须能发 UDP——`server/udp_link.py` 已支持
 `udp:14550`（自动学习对端）与 `udp:14550@<飞控IP>:<端口>`（固定对端）。

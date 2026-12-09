@@ -25,7 +25,8 @@
  *          各参数物理单位见 include/FlightCtrlParams.h
  * @note    ① 浮点写入拒绝 NaN/Inf（否则会经 apply 传播进控制输出）；
  *          ② `inertia_comp_mask` 是 0-255 掩码而非 bool，故用 u8 指针（2026-08-10 修复）；
- *          ③ 0xAB 保存无持久化：参数只活到重启，量纲迁移因此无需处理旧 Flash 值。
+ *          ③ 0xAB 保存只回校验帧、不写 Flash；持久化走 DBG `param save`
+ *             （param_store，bank2 扇区 0，上电自动加载）。
  * @see     src/ano_params.h、include/FlightCtrlParams.h、src/mavlink_bridge.cpp
  */
 #include "ano_params.h"
@@ -468,9 +469,9 @@ bool anoParamsHandleRx(AnoComProtocol &ano, uint8_t funcCode,
                 kFlightCtrlParams = kFlightCtrlParamsDefaults;
                 applyFlightCtrlParams();
             }
-            // 0xAB 保存：本工程参数无持久化（RAM 运行期值，重启回默认），
-            // 因此 2026-08-11 速率环量纲迁移无需处理旧 Flash 参数；
-            // 仅回校验帧确认已接收（校验帧由 onAnoRxFrame 统一回传）
+            // 0xAB 保存：协议语义是"保存参数"，本工程未把该命令接到持久化——
+            // 只回校验帧，不写 Flash。持久化入口是 DBG `param save`
+            // （param_store，bank2 扇区 0，上电自动加载），见 main.cpp 启动段。
             return true;
 
         default:

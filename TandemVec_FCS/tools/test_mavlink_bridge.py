@@ -9,15 +9,14 @@
          说明：需真实串口与 pymavlink，非 CI 必跑项。
 @theory  N/A
 @frame   N/A
-@units   波特率脚本写死 2000000；COMM-001 后固件 SERIAL6_BAUDRATE=921600，
-         联调前须同步 BAUD（否则全乱码）
+@units   波特率 921600，与固件 SERIAL6_BAUDRATE 一致；改固件波特率时同步这里
 @ref     AGENTS.md 踩坑记录（MAVLink 参数桥/9 字符唯一性）、PROTOCOL-001 §4
 
 用法: py -3.12 tools/test_mavlink_bridge.py [COM口] [--set att_roll.kp 1.1]
 
 流程:
   1. 发 HEARTBEAT（QGC 存在性握手）
-  2. PARAM_REQUEST_LIST → 收全参数（当前 128 条，校验 count/index 连续 + 短名唯一性）
+  2. PARAM_REQUEST_LIST → 收全参数（条数取 pm.expected_names()，当前 193 条；校验 count/index 连续 + 短名唯一性）
   3. PARAM_REQUEST_READ 按短名读单条（att_roll.kp → att_roll.kp 短名相同）
   4. PARAM_SET 写入（--set 参数）→ 读回确认
   5. COMMAND_LONG 246 重启（--reboot 时执行）
@@ -33,7 +32,7 @@ import params as pm
 from pymavlink import mavutil
 
 PORT = sys.argv[1] if len(sys.argv) > 1 else 'COM10'
-BAUD = 2000000
+BAUD = 921600
 
 # ---- 与固件 mavlink_bridge.cpp 相同的短名算法（唯一性测试用）----
 FIELD_SHORT = {'out_min': 'omin', 'out_max': 'omax', 'int_limit': 'ilim',
@@ -60,40 +59,41 @@ def main():
 
     fail = 0
 
-    # ---- 1. PARAM_REQUEST_LIST：收全 121 条 ----
+    # ---- 1. PARAM_REQUEST_LIST：收全参数（条数随注册表，当前 193）----
+    num_params = len(pm.expected_names())
     m.mav.param_request_list_send(m.target_system, m.target_component)
     got = {}
     deadline = time.time() + 5
-    while time.time() < deadline and len(got) < 121:
+    while time.time() < deadline and len(got) < num_params:
         msg = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=1)
         if msg:
             got[msg.param_index] = (msg.param_id, msg.param_value)
-    print(f'✓ PARAM_REQUEST_LIST: 收到 {len(got)}/121 条')
-    if len(got) != 121:
+    print(f'✓ PARAM_REQUEST_LIST: 收到 {len(got)}/{num_params} 条')
+    if len(got) != num_params:
         fail += 1
     else:
         # 连续性 + 短名唯一性
         idxs = sorted(got.keys())
-        if idxs != list(range(121)):
+        if idxs != list(range(num_params)):
             print(f'✗ param_index 不连续: {idxs[:5]}...{idxs[-3:]}')
             fail += 1
         short_names = [got[i][0] for i in idxs]
-        if len(set(short_names)) != 121:
+        if len(set(short_names)) != num_params:
             print('✗ 短名有重复!')
             fail += 1
         else:
-            print('✓ 121 条连续 + 短名全唯一')
+            print(f'✓ {num_params} 条连续 + 短名全唯一')
 
     # ---- 2. 短名算法一致性（固件短名 vs Python 算法）----
     names = list(pm.expected_names())
-    exp_short = {i: mav_name(names[i]) for i in range(121)}
-    mismatch = [i for i in range(121) if got.get(i, ('',))[0] != exp_short[i]]
+    exp_short = {i: mav_name(names[i]) for i in range(num_params)}
+    mismatch = [i for i in range(num_params) if got.get(i, ('',))[0] != exp_short[i]]
     if mismatch:
         print(f'✗ 短名不一致 {len(mismatch)} 个: '
               f'{[(i, exp_short[i], got.get(i, ("?",))[0]) for i in mismatch[:3]]}')
         fail += 1
     else:
-        print('✓ 固件短名与 Python 算法 121/121 一致')
+        print(f'✓ 固件短名与 Python 算法 {num_params}/{num_params} 一致')
 
     # ---- 3. PARAM_REQUEST_READ 按短名读 ----
     m.mav.param_request_read_send(m.target_system, m.target_component,
