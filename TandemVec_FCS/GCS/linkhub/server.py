@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 import sys
 
-from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -41,11 +41,12 @@ import params as pm  # noqa: E402
 from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
 from . import modules as M  # noqa: E402
+from . import plugins as PL  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent / 'web'
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(exist_ok=True)
-APP_VERSION = '0.3.0'
+APP_VERSION = '0.4.0'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
@@ -287,6 +288,7 @@ def api_modules_set(req: ModulesReq):
     result = core.set_modules(wanted)
     save_config({**load_config(), 'modules': result['modules'],
                  'profile': req.profile or ''})
+    PL.HOST.sync_modules(set(result['modules']))
     return {'ok': True, **result, 'state': core.modules_state()}
 
 
@@ -897,11 +899,97 @@ async def ws_endpoint(ws: WebSocket):
                 'dbg': (core.dbg_lines(60) if (core and core.mode == 'dbg') else None),
             }
             await ws.send_text(json.dumps(payload, ensure_ascii=False))
+            PL.HOST.tick(payload)
             await asyncio.sleep(0.1)
     except WebSocketDisconnect:
         return
     except Exception:
         return
+
+
+# ---------- 插件层 ----------
+# builtin 适配器：把现有端点组登记成统一 manifest，路由仍走上面的原实现。
+for _mid, _name, _desc in (
+    ('relay', '链路中转', '串口独占 + 三路 UDP 分发 + 回程命令'),
+    ('monitor', '飞行监控', '遥测解码 / 面板 / 历史缓冲'),
+    ('params', '参数读写', '固件参数在线读写与持久化'),
+    ('record', '记录回放', 'CSV 记录与回放灌数据'),
+    ('analysis', '频谱分析', '频谱 / 阶跃 / 选区统计'),
+    ('alarm', '报警引擎', '规则阈值与事件历史'),
+    ('diag', '诊断维护', 'DBG 控制台 / 黑匣子 / 原始字节'),
+    ('calib', '磁标定', '磁标定向导与评估'),
+):
+    PL.HOST.register_builtin(_mid, _name, _desc)
+PL.HOST.load_dirs(load_config().get('plugins_enabled', {}))
+
+
+@app.get('/api/plugins')
+def api_plugins():
+    """@brief 插件清单：manifest + 启停 + 来源路径（信任边界可见）"""
+    return {'ok': True, 'plugins': PL.HOST.describe(),
+            'dirs': {'repo': str(PL.REPO_PLUGINS),
+                     'user': str(PL.user_plugins_dir())}}
+
+
+@app.post('/api/plugins/{mid}/enable')
+def api_plugin_enable(mid: str):
+    ok, msg = PL.HOST.set_enabled(mid, True, set(core.modules) if core else set())
+    if not ok:
+        return _err(msg, 403)
+    cfg = load_config()
+    en = cfg.get('plugins_enabled', {})
+    en[mid] = True
+    save_config({**cfg, 'plugins_enabled': en})
+    return {'ok': True, 'id': mid, 'enabled': True}
+
+
+@app.post('/api/plugins/{mid}/disable')
+def api_plugin_disable(mid: str):
+    ok, msg = PL.HOST.set_enabled(mid, False, set())
+    if not ok:
+        return _err(msg, 404)
+    cfg = load_config()
+    en = cfg.get('plugins_enabled', {})
+    en[mid] = False
+    save_config({**cfg, 'plugins_enabled': en})
+    return {'ok': True, 'id': mid, 'enabled': False}
+
+
+@app.get('/api/widgets')
+def api_widgets():
+    """@brief 面板清单：内置扫目录 + 插件声明，前端据此动态 import（丢文件即扩展）"""
+    builtin = []
+    wdir = WEB_DIR / 'js' / 'widgets'
+    if wdir.is_dir():
+        for f in sorted(wdir.glob('*.js')):
+            builtin.append({'id': f.stem, 'url': f'/js/widgets/{f.name}',
+                            'source': 'builtin'})
+    return {'ok': True, 'widgets': PL.HOST.widgets(builtin)}
+
+
+@app.api_route('/api/ext/{mid}/{sub:path}', methods=['GET', 'POST', 'PUT', 'DELETE'])
+async def api_ext(mid: str, sub: str, request: Request):
+    """@brief 插件接口分发：query + JSON body 合并成 req，handler(req, core) -> dict"""
+    body = {}
+    if request.method in ('POST', 'PUT'):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+    req = {**dict(request.query_params), **(body if isinstance(body, dict) else {})}
+    out, msg = PL.HOST.dispatch(mid, sub, request.method, req, core)
+    if out is None:
+        return _err(msg, 404)
+    return {'ok': True, **(out if isinstance(out, dict) else {'result': out})}
+
+
+# 插件静态资源必须先于 '/'  catch-all 挂载
+for _p in PL.HOST.describe():
+    _web = Path(_p['path']) / 'web' if _p['path'] else None
+    if _web and _web.is_dir():
+        app.mount(f'/plugins/{_p["id"]}',
+                  StaticFiles(directory=str(_web), html=True),
+                  name=f'plugin_{_p["id"]}')
 
 
 app.mount('/', StaticFiles(directory=str(WEB_DIR), html=True), name='web')

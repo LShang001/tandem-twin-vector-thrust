@@ -1,4 +1,4 @@
-// 面板：功能模块开关 + 运行模式预设（软件可插拔能力的总入口）
+// 面板：功能模块开关 + 运行模式预设 + 插件管理（软件可插拔能力的总入口）
 import { esc } from '../core.js';
 import { loadModules } from '../core.js';
 
@@ -7,6 +7,11 @@ export default {
   mount(el, ctx) {
     el.innerHTML = '<div data-k="root"></div>';
     const root = el.querySelector('[data-k=root]');
+    let plugs = [];
+    const loadPlugs = async () => {
+      try { plugs = (await ctx.api('/api/plugins')).plugins || []; }
+      catch (e) { plugs = []; }
+    };
 
     const render = () => {
       const mods = ctx.state.allModules || [];
@@ -37,6 +42,31 @@ export default {
               <p>${esc(m.desc)}</p>
               <div class="deps">${m.required ? '必需模块' : (m.deps.length ? `依赖：${m.deps.join('、')}` : '无依赖')}</div>
             </div>`).join('')}
+        </div>
+        <div class="hint" style="margin:12px 0 8px">
+          插件：往 plugins/ 丢一个目录即扩展（仓库层 + 用户层，无需改核心代码）。
+          插件在进程内执行，来源与路径公开如下。
+        </div>
+        <div class="mod-grid">
+          ${plugs.map((p) => `
+            <div class="mod ${p.enabled ? 'on' : ''}">
+              <div class="mh">
+                <label class="switch">
+                  <input type="checkbox" data-plug="${esc(p.id)}"
+                    ${p.enabled ? 'checked' : ''} ${p.source === 'builtin' ? 'disabled' : ''}>
+                  <span></span>
+                </label>
+                <b>${esc(p.name)}</b>
+                <span class="cost">${esc(p.source)} · v${esc(p.version)}</span>
+              </div>
+              <p>${esc(p.description)}</p>
+              <div class="deps">${p.needs.length ? `依赖模块：${p.needs.join('、')}` : '无依赖'}
+                ${p.path ? ` · <span title="${esc(p.path)}">${esc(p.path.split(/[\\/]/).slice(-2).join('/'))}</span>` : ''}</div>
+              ${Object.entries(p.settings || {}).map(([k, s]) => `
+                <label class="kv"><span>${esc(s.label || k)}</span>
+                  <input data-pset="${esc(p.id)}:${esc(k)}" type="${s.type === 'boolean' ? 'checkbox' : s.type === 'number' ? 'number' : 'text'}"
+                    value="${esc(s.default ?? '')}" style="max-width:140px"></label>`).join('')}
+            </div>`).join('')}
         </div>`;
     };
 
@@ -46,16 +76,41 @@ export default {
         if (d.rejected && d.rejected.length) ctx.toast('部分模块未启用：' + d.rejected.join('；'), 'err');
         else ctx.toast(msg);
         await loadModules();
+        await loadPlugs();
         render();
       } catch (e) { ctx.toast(e.message, 'err'); }
     };
 
     root.addEventListener('change', (ev) => {
       const cb = ev.target.closest('input[data-mod]');
-      if (!cb) return;
-      const want = new Set(ctx.state.modules);
-      if (cb.checked) want.add(cb.dataset.mod); else want.delete(cb.dataset.mod);
-      apply({ modules: [...want] }, `已${cb.checked ? '启用' : '关闭'}「${cb.dataset.mod}」`);
+      if (cb) {
+        const want = new Set(ctx.state.modules);
+        if (cb.checked) want.add(cb.dataset.mod); else want.delete(cb.dataset.mod);
+        apply({ modules: [...want] }, `已${cb.checked ? '启用' : '关闭'}「${cb.dataset.mod}」`);
+        return;
+      }
+      const pb = ev.target.closest('input[data-plug]');
+      if (pb) {
+        const id = pb.dataset.plug;
+        const on = pb.checked;
+        ctx.api(`/api/plugins/${id}/${on ? 'enable' : 'disable'}`, { method: 'POST' })
+          .then(async () => {
+            ctx.toast(`已${on ? '启用' : '禁用'}插件「${id}」`);
+            await loadPlugs(); render();
+          })
+          .catch((e) => { ctx.toast(e.message, 'err'); render(); });
+        return;
+      }
+      const ps = ev.target.closest('input[data-pset]');
+      if (ps) {
+        const [pid, key] = ps.dataset.pset.split(':');
+        const val = ps.type === 'checkbox' ? ps.checked
+          : ps.type === 'number' ? Number(ps.value) : ps.value;
+        ctx.api('/api/config', { method: 'POST', body: {
+          plugins_settings: { [pid]: { [key]: val } } } })
+          .then(() => ctx.toast('插件设置已保存'))
+          .catch((e) => ctx.toast(e.message, 'err'));
+      }
     });
     root.addEventListener('click', (ev) => {
       const p = ev.target.closest('button[data-prof]');
@@ -63,6 +118,7 @@ export default {
     });
 
     render();
+    loadPlugs().then(render);
     return () => {};
   },
 };

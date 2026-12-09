@@ -416,6 +416,37 @@ def _alive(url: str) -> bool:
 
 
 # ---------- 入口 ----------
+def cmd_plugins(a) -> int:
+    """@brief 插件清单 / 启停：linkhub plugins [--enable ID | --disable ID]"""
+    if a.enable:
+        _print(_post(a.url, f'/api/plugins/{a.enable}/enable'), a.json)
+        return 0
+    if a.disable:
+        _print(_post(a.url, f'/api/plugins/{a.disable}/disable'), a.json)
+        return 0
+    d = _get(a.url, '/api/plugins')
+    if a.json:
+        _print(d, True)
+        return 0
+    for p in d.get('plugins', []):
+        flag = '开' if p['enabled'] else '关'
+        print(f"[{flag}] {p['id']:<12} {p['source']:<8} v{p['version']:<8} {p['name']}")
+        if p['path']:
+            print(f"     {p['path']}")
+    return 0
+
+
+def cmd_ext(a) -> int:
+    """@brief 透传调用插件接口：linkhub ext <id> <subpath> [--data JSON] [--method M]"""
+    body = json.loads(a.data) if a.data else None
+    if (a.method or 'GET').upper() in ('POST', 'PUT') or body is not None:
+        d = _post(a.url, f'/api/ext/{a.id}/{a.sub}', body or {})
+    else:
+        d = _get(a.url, f'/api/ext/{a.id}/{a.sub}')
+    _print(d, a.json)
+    return 0 if d.get('ok') else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog='linkhub', description='UniGNC LinkHub CLI')
     ap.add_argument('--url', default=DEFAULT_URL, help='LinkHub 服务地址')
@@ -507,6 +538,18 @@ def main() -> int:
     p = sub.add_parser('alarms', help='报警与事件')
     p.add_argument('--clear', action='store_true')
     p.set_defaults(fn=cmd_alarms)
+
+    p = sub.add_parser('plugins', help='插件清单与启停')
+    p.add_argument('--enable', metavar='ID')
+    p.add_argument('--disable', metavar='ID')
+    p.set_defaults(fn=cmd_plugins)
+
+    p = sub.add_parser('ext', help='透传调用插件接口')
+    p.add_argument('id')
+    p.add_argument('sub')
+    p.add_argument('--data', help='JSON body')
+    p.add_argument('--method', default='GET')
+    p.set_defaults(fn=cmd_ext)
 
     a = ap.parse_args()
     return a.fn(a) or 0

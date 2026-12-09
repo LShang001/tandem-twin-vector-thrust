@@ -59,7 +59,6 @@ py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停
 | alarm 报警 | 电池/卫星/姿态/链路/定位精度阈值判定，事件历史在服务端 | monitor |
 | diag 固件诊断 | DBG 文本台、黑匣子导出、原始字节监听、设备信息 | relay |
 | calib 传感器校准 | 磁标定向导与判读 | diag |
-| mavlink MAVLink 输出 | 把 AnoCom 翻译成 MAVLink 只读镜像给 QGC | relay |
 
 关闭 monitor 后读线程不再切帧解码，串口字节直接聚合转发——这就是纯中转模式省 CPU 和延迟的来源。
 
@@ -69,14 +68,15 @@ py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停
 
 面板可以：
 
-- **添加 / 移除**：「＋ 添加面板」选一个，或在编辑模式下点 ✕
-- **拖动排序**：编辑模式下拖标题栏
-- **拖动缩放**：编辑模式下拖右下角，12 列网格 × 6 档行高
+- **添加 / 移除**：「＋ 添加面板」选一个，或点 ✕（隐藏后可撤销）
+- **自由拖拽 / 缩放**：拖标题栏移动，拖右 / 下 / 右下角缩放；桌面 72 列 × 15px 细粒度网格，全局缩放 5% 步进（Ctrl+Alt+= / - / 0）
 - **弹出独立窗口**：点面板右上角 ⧉，面板变成单独一个窗口，可以拖到另一块屏幕
+- **命令面板**：Ctrl+K 搜索切页 / 主题 / 缩放 / 连接 / 录制 / 诊断；Ctrl+1…8 切页；? 看快捷键
+- **链路灯**：顶栏灯合成 WebSocket 与串口出数两级状态（绿 / 黄停滞 / 红未连），点灯开链路诊断弹层（重连 / 探测 / 分发端口一览）
 
-布局按页面存在浏览器里，改过就一直记住；「恢复默认」回到预设。深色、浅色、跟随系统三档主题；桌面、平板、手机竖屏、手机横屏都做过适配。
+布局按页面存在浏览器里，改过就一直记住；「恢复默认」回到预设；挂载后按实测溢出自动收一屏。深色、浅色、跟随系统三档主题；桌面、平板横竖屏（含 iQOO Pad Pro 8.8" 2304×1440）、手机都有专门默认布局。
 
-核心遥测面板：主飞行显示器（地平仪 + 航向带 + 速度带 + 高度带）、姿态 3D、飞行状态、执行器输出（上下摆角表、前后电机、差速、饱和告警）、遥控输入、IMU 六轴、目标与实际、速度矢量、GNSS、电源与压力。
+核心遥测面板：主飞行显示器（地平仪 + 航向带 + 速度带 + 高度带）、姿态 3D（轨道相机 / 金属光照 / 俯仰梯 / 航向带 / 导航灯 / 油门羽流）、三维轨迹、GNSS 地图（OSM / 影像底图 + 离线降级）、飞行状态、执行器输出、遥控输入、IMU 六轴、目标与实际、速度矢量、电源与压力。实时波形是示波器级工具：叠加 / 分轨、每通道垂直档位与 AC 耦合、时基档位、RUN/HOLD/SINGLE、边沿触发、数字余晖、十字光标与选区 Δt/Δv、测量行、数学通道、PNG/CSV 导出。
 
 ## CLI
 
@@ -94,6 +94,9 @@ py -3.12 -m linkhub.cli step target_roll_deg roll_deg   # 阶跃响应
 py -3.12 -m linkhub.cli record start               # 录制
 py -3.12 -m linkhub.cli dbg cmd health             # 发 DBG 命令并读输出
 py -3.12 -m linkhub.cli alarms                     # 报警与事件
+py -3.12 -m linkhub.cli plugins                    # 插件清单
+py -3.12 -m linkhub.cli plugins --disable hello    # 禁用插件
+py -3.12 -m linkhub.cli ext hello echo             # 透传调插件接口
 py -3.12 -m linkhub.cli doctor                     # 自检
 ```
 
@@ -118,6 +121,9 @@ py -3.12 -m linkhub.cli doctor                     # 自检
 | `/api/calib/wizard` `/step` `/state` `/reset` | 磁标定 |
 | `/api/alarms` `/api/alarms/clear` | 报警 |
 | `/api/raw` `/api/send` `/api/device_info` | 原始帧与设备信息 |
+| `/api/plugins` `/api/plugins/{id}/enable|disable` | 插件清单与启停 |
+| `/api/widgets` | 面板清单（内置扫目录 + 插件声明） |
+| `/api/ext/{id}/{sub}` | 插件接口分发 |
 | `/ws` | 10 Hz 推送：状态、遥测、帧计数、报警、DBG 输出 |
 
 模块没开时对应端点返回 403 并提示去哪开。
@@ -126,14 +132,14 @@ py -3.12 -m linkhub.cli doctor                     # 自检
 
 LinkHub 运行期间串口被它独占，其他软件走 UDP：
 
-| 接入方 | 配置 |
+| 接入方 | 配置（括号内为当前实测端口，被占会顺延） |
 |---|---|
-| 本机自研 GCS | `udp:19001@127.0.0.1:19000` |
-| 本机匿名助手 | 本地端口 19003 → 目标 `127.0.0.1:19000` |
-| 局域网匿名助手 | 本地端口 19002 → 目标 `<本机IP>:19000` |
-| 原始帧广播 | `255.255.255.255:19002` |
+| 本机自研 GCS | 绑定 `127.0.0.1:19002`（local）；回程命令发往 `127.0.0.1:19001`（cmd） |
+| 本机匿名助手 | 绑定端口 `19004`（assistant）；远端 `127.0.0.1:19001`；勾「自动」 |
+| 局域网匿名助手 | 绑定端口 `19003`（broadcast）；远端 `<本机IP>:19001` |
+| 原始帧广播 | `255.255.255.255:19003`，同网段所有绑定该口的接收者都能收 |
 
-端口从 19000 起连续四个，被占用时整体顺延；实际值看界面「外部接入方式」或 `/api/status`。
+方向别记反：**assistant/broadcast 是 LinkHub 发过去的目的端口（对方要绑定的口），cmd 是对方发命令回来的目的端口（对方的远端）**。端口从 19000 起连续四个，被占用时整体顺延；实际值以 `/api/status` 的 `udp` 字段或界面「链路状态」面板为准，面板里有一键复制助手配置。
 
 ## 目录
 
@@ -141,22 +147,58 @@ LinkHub 运行期间串口被它独占，其他软件走 UDP：
 linkhub/
   core.py       串口独占、帧切分解码、三路 UDP 分发、回程、时序缓冲、DBG 会话、记录回放
   modules.py    功能模块注册表与依赖校验
+  plugins.py    插件宿主：三层发现 / 启停 / 分发 / 钩子 / 清单
+  plugins/      随仓库分发的插件（hello 示例）
   server.py     REST + WebSocket + 静态前端，按模块挂载端点
   app.py        桌面窗口版（pywebview），关窗即停服务
   cli.py        命令行
   discovery.py  串口探测、本机地址、端口避让
+  tests/        契约测试（unittest）
   web/
     index.html      主界面（侧边导航 + 工作台）
     widget.html     独立窗口（只渲染一个面板）
     css/app.css     主题变量与响应式
-    js/core.js      状态、WebSocket、主题、路由
-    js/registry.js  面板注册表
-    js/layout.js    工作台布局（增删、拖拽排序、缩放、弹窗）
-    js/widgets/     20 个功能面板，每个一个文件
+    css/widgets.css 新增面板样式
+    js/core.js      状态、WebSocket、主题、路由、命令面板、链路诊断
+    js/registry.js  面板注册表 + 运行时发现
+    js/layout.js    工作台布局（增删、拖拽、细粒度缩放、弹窗、一屏自检）
+    js/scope.js     示波器引擎
+    js/att3d.js     姿态 3D 渲染器
+    js/widgets/     功能面板，每个一个文件（含三维轨迹 / 地图）
     js/views/       8 个页面的预设布局
 ```
 
-新面板只要在 `js/widgets/` 加一个文件、在 `js/registry.js` 登记一行，界面里就能添加、能拖、能弹出窗口。
+新面板只要在 `js/widgets/` 加一个文件：服务端 `/api/widgets` 扫目录自动发现，界面「面板」菜单里就能添加、能拖、能弹出窗口，不用改注册表。插件带的面板走同一通道（见下节）。
+
+## 架构与扩展：插件化
+
+模块开关管「内置能力开不开」，插件层管「新能力怎么加进来」。加一个功能 = 丢一个目录，不改核心文件。
+
+三层发现，按顺序加载：
+
+1. **builtin**：内置模块的能力声明适配器（路由仍是原实现），统一出现在插件清单里；
+2. **repo**：`linkhub/plugins/<id>/plugin.py`，随仓库分发；
+3. **user**：`%APPDATA%\UniGNC\linkhub\plugins\<id>\plugin.py`，本机私有扩展。
+
+插件目录结构：
+
+```
+plugins/<id>/
+  plugin.py     暴露 MANIFEST dict，可选 register(host)
+  web/*.js      面板 ES module，静态挂载到 /plugins/<id>/
+```
+
+MANIFEST 字段：`id / name / version / description / needs（依赖的模块 id）/ api（[(method, subpath, handler)]，handler(req, core) -> dict）/ widgets（面板声明）/ hooks（on_tick(msg)、on_frame(func, payload)）/ settings（string|number|boolean 表单 schema）`。
+
+接口与入口：
+
+- `GET /api/plugins` 清单（含 source 与磁盘路径）；`POST /api/plugins/<id>/enable|disable` 启停，持久化到 config.json；
+- `GET /api/widgets` 内置扫目录 + 插件面板合并清单，前端据此动态 import；
+- `ANY /api/ext/<id>/<subpath>` 分发到插件 handler（query + JSON body 合并成 req）；
+- CLI：`py -3.12 -m linkhub.cli plugins [--enable ID|--disable ID]`、`... ext <id> <sub> [--data JSON]`；
+- 界面「设置 → 功能模块」下半区是插件管理：开关、依赖、来源路径、设置表单。
+
+约束与信任边界：插件在进程内执行，用户目录插件等同信任本机代码，所以清单必须公开 source 与路径；`needs` 缺依赖时启用被 403 拒绝并说明缺谁；模块关闭时依赖它的插件联动禁用、模块恢复时自动回启；坏插件加载失败只登记错误态，不炸宿主。示例见 `plugins/hello/`（echo/sum 接口 + 一个面板），契约测试在 `tests/test_plugins.py`。
 
 ## 已知边界
 
