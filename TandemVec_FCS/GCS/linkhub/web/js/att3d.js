@@ -1,7 +1,9 @@
 // 姿态 3D：垂直起降火箭（纯 Canvas 2D，无外部依赖）。
 // 机体坐标 NED：x 前 / y 右 / z 下；箭体轴沿 -z 向上。
+// 高级化：轨道相机（惯性/easing/预设视角）、金属渐变面片、俯仰梯、
+// 航向刻度带、导航灯、推力羽流随油门、接触软阴影随高度。
 
-import { currentTheme } from './core.js';
+import { currentTheme, getUiScale } from './core.js';
 import { fitCanvas } from './charts.js';
 
 function rotBody(roll, pitch, yaw) {
@@ -78,7 +80,7 @@ const ROCKET = (() => {
     fins.push({
       pts: [[sx * 0.30, sy * 0.30, 1.32], [sx * 0.74, sy * 0.74, 1.62],
         [sx * 0.74, sy * 0.74, 1.86], [sx * 0.30, sy * 0.30, 1.60]],
-      kind: 'fin',
+      kind: 'fin', sx, sy,
     });
   }
   const gridFins = [];
@@ -99,28 +101,40 @@ const ROCKET = (() => {
   return { faces, fins, gridFins, legs, tipZ: -2.05, nozZ: 1.92 };
 })();
 
+// 预设视角：等轴 / 前 / 侧 / 顶（az 方位角、el 仰角，度）
+const VIEWS = {
+  iso: { az: -38, el: 22 },
+  front: { az: 0, el: 6 },
+  side: { az: -90, el: 6 },
+  top: { az: -38, el: 78 },
+};
+
 function pal() {
   const light = currentTheme() === 'light';
   return light ? {
-    bg0: '#eef3fb', bg1: '#e7eef9', bg2: '#dfe9f7',
+    bg0: '#f2f6fc', bg1: '#e9f0fa', bg2: '#dce7f5',
     star: 0, grid: 'rgba(30,60,100,.16)', gridAxis: 'rgba(14,116,144,.45)',
     bodyBase: [126, 142, 168], darkBase: [58, 68, 88],
     glowRGB: [14, 116, 144], glowRGBCss: 'rgba(14,116,144,.85)',
     seam: 'rgba(20,40,70,.22)', legStroke: 'rgba(52,66,90,.9)',
-    readoutBg: 'rgba(255,255,255,.72)',
+    readoutBg: 'rgba(255,255,255,.78)',
     edge: 'rgba(40,60,90,.38)', shade: [0.72, 0.55],
     shadow: 'rgba(20,40,70,.20)', compass: 'rgba(20,40,70,.18)',
-    fg: 'rgba(22,35,58,.55)', accent: '#b45309', rim: 'rgba(14,116,144,.35)',
+    fg: 'rgba(22,35,58,.62)', accent: '#b45309', rim: 'rgba(14,116,144,.35)',
+    ladder: 'rgba(22,35,58,.34)', tape: 'rgba(255,255,255,.66)',
+    hi: 1.28, lo: 0.62,
   } : {
-    bg0: '#070b14', bg1: '#0a1220', bg2: '#0b1526',
+    bg0: '#05080f', bg1: '#0a1220', bg2: '#0c1728',
     star: 0.45, grid: 'rgba(120,150,190,.10)', gridAxis: 'rgba(34,211,238,.30)',
     bodyBase: [196, 208, 226], darkBase: [38, 46, 62],
     glowRGB: [34, 211, 238], glowRGBCss: 'rgba(34,211,238,.9)',
     seam: 'rgba(255,255,255,.16)', legStroke: 'rgba(186,202,224,.92)',
-    readoutBg: 'rgba(8,14,24,.72)',
+    readoutBg: 'rgba(8,14,24,.78)',
     edge: 'rgba(10,16,28,.6)', shade: [0.34, 0.66],
     shadow: 'rgba(0,0,0,.55)', compass: 'rgba(255,255,255,.12)',
-    fg: 'rgba(233,238,251,.55)', accent: '#f59e0b', rim: 'rgba(34,211,238,.28)',
+    fg: 'rgba(233,238,251,.62)', accent: '#f59e0b', rim: 'rgba(34,211,238,.28)',
+    ladder: 'rgba(233,238,251,.30)', tape: 'rgba(8,14,24,.66)',
+    hi: 1.42, lo: 0.42,
   };
 }
 
@@ -138,14 +152,65 @@ function drawStars(c, w, h, alpha) {
 
 /**
  * 创建姿态视图。
- * @returns {{draw(att, armed):void, resize():void}}
+ * @param {HTMLCanvasElement} canvas 目标画布
+ * @returns {{draw(att, armed, extra):void, resize():void, setView(name):void}}
+ *   extra: {thr:0..1 油门, diff:0..1 差速, alt:m 高度}（缺省按 armed 估）
  */
 export function createAttitude(canvas) {
-  let last = { roll: 0, pitch: 0, yaw: 0, armed: false };
+  let last = { roll: 0, pitch: 0, yaw: 0, armed: false, thr: 0, diff: 0, alt: 0 };
+  // 相机：目标值 + 当前值分离 → easing；拖拽给角速度 → 惯性衰减
+  const cam = { az: VIEWS.iso.az, el: VIEWS.iso.el, tAz: VIEWS.iso.az, tEl: VIEWS.iso.el,
+    zoom: 1, tZoom: 1, vaz: 0, vel: 0 };
+  let drag = null;
 
-  function draw(att = {}, armed = false) {
-    last = { roll: att.roll_deg || 0, pitch: att.pitch_deg || 0,
-      yaw: att.heading_deg || 0, armed };
+  const onDown = (ev) => {
+    drag = { x: ev.clientX, y: ev.clientY, t: performance.now() };
+    cam.vaz = 0; cam.vel = 0;
+    canvas.setPointerCapture?.(ev.pointerId);
+  };
+  const onMove = (ev) => {
+    if (!drag) return;
+    const k = 0.35 / getUiScale();
+    const dx = (ev.clientX - drag.x) * k, dy = (ev.clientY - drag.y) * k;
+    cam.tAz += dx; cam.tEl = Math.max(-8, Math.min(85, cam.tEl + dy));
+    const dt = Math.max(8, performance.now() - drag.t);
+    cam.vaz = dx / dt * 16; cam.vel = dy / dt * 16;
+    drag = { x: ev.clientX, y: ev.clientY, t: performance.now() };
+  };
+  const onUp = () => { drag = null; };
+  const onWheel = (ev) => {
+    ev.preventDefault();
+    cam.tZoom = Math.max(0.45, Math.min(2.6, cam.tZoom * (ev.deltaY > 0 ? 0.9 : 1.1)));
+  };
+  const onDbl = () => { cam.tAz = VIEWS.iso.az; cam.tEl = VIEWS.iso.el; cam.tZoom = 1; };
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('dblclick', onDbl);
+  canvas.style.touchAction = 'none';
+  canvas.style.cursor = 'grab';
+
+  function draw(att = {}, armed = false, extra = {}) {
+    last = {
+      roll: att.roll_deg || 0, pitch: att.pitch_deg || 0,
+      yaw: att.heading_deg || 0, armed,
+      thr: Number.isFinite(extra.thr) ? extra.thr : (armed ? 0.6 : 0),
+      diff: Number.isFinite(extra.diff) ? extra.diff : 0,
+      alt: Number.isFinite(extra.alt) ? extra.alt : 0,
+    };
+    // 相机 easing + 惯性
+    if (!drag) {
+      cam.tAz += cam.vaz; cam.tEl = Math.max(-8, Math.min(85, cam.tEl + cam.vel));
+      cam.vaz *= 0.92; cam.vel *= 0.92;
+      if (Math.abs(cam.vaz) < 0.01) cam.vaz = 0;
+      if (Math.abs(cam.vel) < 0.01) cam.vel = 0;
+    }
+    cam.az += (cam.tAz - cam.az) * 0.18;
+    cam.el += (cam.tEl - cam.el) * 0.18;
+    cam.zoom += (cam.tZoom - cam.zoom) * 0.18;
+
     const { c, w, h } = fitCanvas(canvas);
     const p = pal();
     c.clearRect(0, 0, w, h);
@@ -153,11 +218,21 @@ export function createAttitude(canvas) {
     bg.addColorStop(0, p.bg0); bg.addColorStop(0.55, p.bg1); bg.addColorStop(1, p.bg2);
     c.fillStyle = bg; c.fillRect(0, 0, w, h);
     drawStars(c, w, h, p.star);
+    // 地平雾带 + 暗角：空间层次
+    const fog = c.createLinearGradient(0, h * 0.52, 0, h * 0.78);
+    fog.addColorStop(0, 'rgba(0,0,0,0)');
+    fog.addColorStop(0.5, p.star ? 'rgba(70,110,170,.10)' : 'rgba(120,150,190,.14)');
+    fog.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = fog; c.fillRect(0, h * 0.52, w, h * 0.26);
+    const vig = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35,
+      w / 2, h / 2, Math.max(w, h) * 0.75);
+    vig.addColorStop(0, 'rgba(0,0,0,0)'); vig.addColorStop(1, 'rgba(0,0,0,.28)');
+    c.fillStyle = vig; c.fillRect(0, 0, w, h);
 
     const Rm = rotBody(last.roll, last.pitch, last.yaw);
     const cx = w / 2, cy = h * 0.48;
-    const scale = Math.min(w * 0.30, h * 0.20);
-    const az = -38 * Math.PI / 180, el = 22 * Math.PI / 180;
+    const scale = Math.min(w * 0.30, h * 0.20) * cam.zoom;
+    const az = cam.az * Math.PI / 180, el = cam.el * Math.PI / 180;
     const ca = Math.cos(az), sa = Math.sin(az), ce = Math.cos(el), se = Math.sin(el);
 
     function project(world) {
@@ -186,13 +261,39 @@ export function createAttitude(canvas) {
       if (dash) c.setLineDash([]);
     }
 
-    // 全息底座
+    // 俯仰梯 + 地平线（屏幕空间，随 roll 旋转 / pitch 平移）
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(-last.roll * Math.PI / 180);
+    const pitchPx = last.pitch * scale * 0.012;
+    c.strokeStyle = p.ladder; c.lineWidth = 1;
+    c.font = '9px "Cascadia Mono",Consolas,monospace';
+    c.fillStyle = p.ladder;
+    for (const deg of [-30, -20, -10, 0, 10, 20, 30]) {
+      const y = pitchPx - deg * scale * 0.012;
+      if (Math.abs(y) > h * 0.42) continue;
+      const half = deg === 0 ? w * 0.34 : w * 0.10;
+      c.beginPath();
+      c.moveTo(-half, y); c.lineTo(-half * 0.35, y);
+      c.moveTo(half * 0.35, y); c.lineTo(half, y);
+      c.stroke();
+      if (deg !== 0) {
+        c.fillText(String(Math.abs(deg)), -half - 16, y + 3);
+        c.fillText(String(Math.abs(deg)), half + 5, y + 3);
+      }
+    }
+    c.restore();
+
+    // 全息底座 + 接触软阴影（随高度变淡变大）
     const R0 = 2.55;
     const sh = project([0, 0, 0]);
-    const shR = R0 * scale;
+    const altK = Math.max(0, Math.min(1, last.alt / 12));
+    const shR = R0 * scale * (1 + altK * 0.5);
     const sg = c.createRadialGradient(sh[0], sh[1], 1, sh[0], sh[1], shR * 1.25);
+    const shA = (1 - altK * 0.7);
     sg.addColorStop(0, p.shadow); sg.addColorStop(1, 'rgba(0,0,0,0)');
     c.save();
+    c.globalAlpha = shA;
     c.translate(sh[0], sh[1]); c.scale(1, 0.4);
     c.fillStyle = sg;
     c.beginPath(); c.arc(0, 0, shR * 1.25, 0, Math.PI * 2); c.fill();
@@ -222,35 +323,44 @@ export function createAttitude(canvas) {
     const light = norm3([-0.40, -0.50, -0.77]);
     const viewDir = norm3([-Math.sin(az) * Math.cos(el), -Math.cos(az) * Math.cos(el), Math.sin(el)]);
 
-    // 羽流
+    // 羽流：长度/亮度随油门，双喷管亮度差随差速
     const now = performance.now() / 1000;
     const flick = 0.92 + 0.08 * Math.sin(now * 31) * Math.sin(now * 17);
-    const power = (last.armed ? 1.0 : 0.28) * flick;
+    const power = Math.max(0, Math.min(1, last.thr)) * flick;
     const noz = project([0, 0, ROCKET.nozZ]);
-    const plumeEnd = project([0, 0, ROCKET.nozZ + 1.5 + power * 0.9]);
+    const plumeEnd = project([0, 0, ROCKET.nozZ + 0.5 + power * 2.0]);
     if (plumeEnd[1] > h - 8) plumeEnd[1] = h - 8;
     const pw = 0.27 * scale;
-    const pg = c.createLinearGradient(noz[0], noz[1], plumeEnd[0], plumeEnd[1]);
-    pg.addColorStop(0, `rgba(255,246,214,${(0.95 * power).toFixed(3)})`);
-    pg.addColorStop(0.18, `rgba(255,178,84,${(0.80 * power).toFixed(3)})`);
-    pg.addColorStop(0.55, `rgba(120,190,255,${(0.38 * power).toFixed(3)})`);
-    pg.addColorStop(1, 'rgba(60,120,255,0)');
-    c.beginPath();
-    c.moveTo(noz[0] - pw, noz[1]);
-    c.lineTo(noz[0] + pw, noz[1]);
-    c.lineTo(plumeEnd[0] + pw * 0.15, plumeEnd[1]);
-    c.lineTo(plumeEnd[0] - pw * 0.15, plumeEnd[1]);
-    c.closePath();
-    c.fillStyle = pg; c.fill();
-    const hg = c.createRadialGradient(noz[0], noz[1], 1, noz[0], noz[1], pw * 2.6);
-    hg.addColorStop(0, `rgba(255,214,150,${(0.55 * power).toFixed(3)})`);
-    hg.addColorStop(1, 'rgba(255,150,60,0)');
-    c.fillStyle = hg;
-    c.beginPath(); c.arc(noz[0], noz[1], pw * 2.6, 0, Math.PI * 2); c.fill();
+    if (power > 0.02) {
+      const pg = c.createLinearGradient(noz[0], noz[1], plumeEnd[0], plumeEnd[1]);
+      pg.addColorStop(0, `rgba(255,246,214,${(0.95 * power).toFixed(3)})`);
+      pg.addColorStop(0.18, `rgba(255,178,84,${(0.80 * power).toFixed(3)})`);
+      pg.addColorStop(0.55, `rgba(120,190,255,${(0.38 * power).toFixed(3)})`);
+      pg.addColorStop(1, 'rgba(60,120,255,0)');
+      c.beginPath();
+      c.moveTo(noz[0] - pw, noz[1]);
+      c.lineTo(noz[0] + pw, noz[1]);
+      c.lineTo(plumeEnd[0] + pw * 0.15, plumeEnd[1]);
+      c.lineTo(plumeEnd[0] - pw * 0.15, plumeEnd[1]);
+      c.closePath();
+      c.fillStyle = pg; c.fill();
+      // 内芯亮核
+      c.beginPath();
+      c.moveTo(noz[0] - pw * 0.35, noz[1]);
+      c.lineTo(noz[0] + pw * 0.35, noz[1]);
+      c.lineTo(plumeEnd[0], plumeEnd[1] - (plumeEnd[1] - noz[1]) * 0.45);
+      c.closePath();
+      c.fillStyle = `rgba(255,252,240,${(0.75 * power).toFixed(3)})`; c.fill();
+      const hg = c.createRadialGradient(noz[0], noz[1], 1, noz[0], noz[1], pw * 2.6);
+      hg.addColorStop(0, `rgba(255,214,150,${(0.55 * power).toFixed(3)})`);
+      hg.addColorStop(1, 'rgba(255,150,60,0)');
+      c.fillStyle = hg;
+      c.beginPath(); c.arc(noz[0], noz[1], pw * 2.6, 0, Math.PI * 2); c.fill();
+    }
 
     // 面片按深度排序
     const items = [];
-    function pushFace(pts, n, kind, extra) {
+    function pushFace(pts, n, kind, extra2) {
       const wp = pts.map((pt) => mul(Rm, pt));
       const wn = norm3(mul(Rm, n));
       let sx = 0, sy = 0, sz = 0;
@@ -259,14 +369,15 @@ export function createAttitude(canvas) {
       const center = project([sx * inv, sy * inv, sz * inv]);
       const facing = wn[0] * viewDir[0] + wn[1] * viewDir[1] + wn[2] * viewDir[2];
       const lam = Math.max(0, -(wn[0] * light[0] + wn[1] * light[1] + wn[2] * light[2]));
-      items.push({ depth: center[2], facing, pts: wp.map(project), kind, lam, ...(extra || {}) });
+      items.push({ depth: center[2], facing, pts: wp.map(project), kind, lam, ...(extra2 || {}) });
     }
     for (const f of ROCKET.faces) pushFace(f.pts, f.n, f.kind, { seg: f.seg });
-    for (const f of ROCKET.fins) pushFace(f.pts, [0.001, 0, 1], 'fin');
+    for (const f of ROCKET.fins) pushFace(f.pts, [0.001, 0, 1], 'fin', { sx: f.sx, sy: f.sy });
     for (const f of ROCKET.gridFins) pushFace(f.pts, [0.001, 0, 1], 'gridfin');
     items.sort((a, b) => a.depth - b.depth);
 
     const B = p.bodyBase, D = p.darkBase;
+    const METAL = new Set(['nose', 'body', 'body2', 'stage2', 'inter', 'tail']);
     for (const it of items) {
       let base = B, emissive = 0;
       switch (it.kind) {
@@ -286,10 +397,23 @@ export function createAttitude(canvas) {
       }
       const shade = emissive ? 1 : (p.shade[0] + (p.shade[1] * it.lam) / 0.66);
       const col = base.map((v) => Math.round(Math.min(255, v * shade)));
+      let fill = `rgb(${col[0]},${col[1]},${col[2]})`;
+      // 金属渐变：沿面片对角按光照方向三段（高光/中调/暗部），回转体才有
+      if (METAL.has(it.kind) && it.pts.length === 4) {
+        const [a0, , b0] = [it.pts[0], it.pts[1], it.pts[2]];
+        const g = c.createLinearGradient(a0[0], a0[1], b0[0], b0[1]);
+        const hi = col.map((v) => Math.round(Math.min(255, v * p.hi)));
+        const lo = col.map((v) => Math.round(v * p.lo));
+        const t = Math.max(0, Math.min(1, it.lam / 0.66));
+        g.addColorStop(0, `rgb(${hi[0]},${hi[1]},${hi[2]})`);
+        g.addColorStop(Math.max(0.15, Math.min(0.85, 1 - t)), fill);
+        g.addColorStop(1, `rgb(${lo[0]},${lo[1]},${lo[2]})`);
+        fill = g;
+      }
       let edge = it.facing > 0 ? p.edge : 'rgba(0,0,0,0)';
       if (it.kind === 'glow') edge = p.glowRGBCss;
       if (it.kind === 'fin' || it.kind === 'gridfin') edge = p.rim;
-      paintPoly(it.pts, `rgb(${col[0]},${col[1]},${col[2]})`, edge, it.kind === 'glow' ? 1 : 0.6);
+      paintPoly(it.pts, fill, edge, it.kind === 'glow' ? 1 : 0.6);
       if ((it.kind === 'body' || it.kind === 'body2' || it.kind === 'stage2')
         && it.seg % 4 === 0 && it.pts.length === 4) {
         c.strokeStyle = p.seam; c.lineWidth = 0.8;
@@ -327,6 +451,23 @@ export function createAttitude(canvas) {
       c.lineCap = 'butt';
     }
 
+    // 导航灯：左红右绿 1Hz + 机顶白 strobe（双闪），克制辉光
+    const blink = (now % 1) < 0.12;
+    const strobe = (now % 1.4) < 0.06 || ((now + 0.18) % 1.4) < 0.06;
+    function lamp(world, rgb, on, r = 2.2) {
+      if (!on) return;
+      const pt = project(mul(Rm, world));
+      const g = c.createRadialGradient(pt[0], pt[1], 0.3, pt[0], pt[1], r * 4);
+      g.addColorStop(0, `rgba(${rgb},.85)`); g.addColorStop(1, `rgba(${rgb},0)`);
+      c.fillStyle = g;
+      c.beginPath(); c.arc(pt[0], pt[1], r * 4, 0, Math.PI * 2); c.fill();
+      c.fillStyle = `rgba(${rgb},1)`;
+      c.beginPath(); c.arc(pt[0], pt[1], r, 0, Math.PI * 2); c.fill();
+    }
+    lamp([-0.74, 0, 1.74], '255,70,70', blink);
+    lamp([0.74, 0, 1.74], '70,255,120', blink);
+    lamp([0, 0, ROCKET.tipZ], '240,248,255', strobe, 1.8);
+
     // 舷窗
     const win = project(mul(Rm, [0.215, 0, -1.48]));
     const wg = c.createRadialGradient(win[0], win[1], 0.5, win[0], win[1], 9);
@@ -345,7 +486,35 @@ export function createAttitude(canvas) {
     c.fillStyle = p.accent;
     c.beginPath(); c.arc(fwd[0], fwd[1], 2.4, 0, Math.PI * 2); c.fill();
 
-    // 航向环
+    // 航向刻度带（顶部居中，随 yaw 滚动）
+    const tapeW = Math.min(w * 0.62, 340), tapeH = 22;
+    const tx = cx - tapeW / 2, ty = 8;
+    c.fillStyle = p.tape;
+    c.beginPath();
+    if (c.roundRect) c.roundRect(tx, ty, tapeW, tapeH, 7); else c.rect(tx, ty, tapeW, tapeH);
+    c.fill();
+    c.save();
+    c.beginPath(); c.rect(tx, ty, tapeW, tapeH); c.clip();
+    c.font = '9px "Cascadia Mono",Consolas,monospace';
+    const pxPerDeg = tapeW / 90;
+    for (let d = -60; d <= 60; d += 5) {
+      const deg = ((Math.round(last.yaw / 5) * 5 + d) % 360 + 360) % 360;
+      const xx = cx + (((deg - last.yaw + 540) % 360) - 180) * pxPerDeg;
+      if (xx < tx - 10 || xx > tx + tapeW + 10) continue;
+      const major = deg % 30 === 0;
+      c.strokeStyle = p.fg; c.lineWidth = major ? 1.2 : 0.7;
+      c.beginPath(); c.moveTo(xx, ty + tapeH - (major ? 8 : 4)); c.lineTo(xx, ty + tapeH); c.stroke();
+      if (major) {
+        const lbl = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[deg] || String(deg / 10).padStart(2, '0');
+        c.fillStyle = p.fg;
+        c.fillText(lbl, xx - 5, ty + 10);
+      }
+    }
+    c.restore();
+    c.strokeStyle = p.accent; c.lineWidth = 1.6;
+    c.beginPath(); c.moveTo(cx, ty + tapeH); c.lineTo(cx, ty + tapeH + 5); c.stroke();
+
+    // 航向环（右下保留）
     const rx = w - 44, ry = h - 42, rr = 22;
     c.strokeStyle = p.compass; c.lineWidth = 1;
     c.beginPath(); c.arc(rx, ry, rr, 0, Math.PI * 2); c.stroke();
@@ -358,18 +527,27 @@ export function createAttitude(canvas) {
     c.font = '10px "Cascadia Mono",Consolas,monospace';
     c.fillText('N', rx - 3, ry - rr - 3);
 
-    // 读数（带底衬，避免被羽流压住）
+    // 读数（带底衬）：姿态 + 油门 + 差速
     c.font = '11px "Cascadia Mono",Consolas,monospace';
-    const rd = [`R ${last.roll.toFixed(1)}°`, `P ${last.pitch.toFixed(1)}°`, `Y ${last.yaw.toFixed(1)}°`];
-    const bw = 3 * 78 + 16, bh = 20, bx = 10, by = h - bh - 8;
+    const rd = [`R ${last.roll.toFixed(1)}°`, `P ${last.pitch.toFixed(1)}°`,
+      `Y ${last.yaw.toFixed(1)}°`, `T ${(last.thr * 100).toFixed(0)}%`];
+    const bw = rd.length * 66 + 16, bh = 20, bx = 10, by = h - bh - 8;
     c.fillStyle = p.readoutBg;
     c.beginPath();
     if (c.roundRect) c.roundRect(bx, by, bw, bh, 8); else c.rect(bx, by, bw, bh);
     c.fill();
     c.fillStyle = p.fg;
-    rd.forEach((s, i) => c.fillText(s, bx + 10 + i * 78, by + 14));
+    rd.forEach((s, i) => c.fillText(s, bx + 10 + i * 66, by + 14));
   }
 
-  return { draw, resize: () => draw({ roll_deg: last.roll, pitch_deg: last.pitch,
-    heading_deg: last.yaw }, last.armed) };
+  return {
+    draw,
+    resize: () => draw({ roll_deg: last.roll, pitch_deg: last.pitch,
+      heading_deg: last.yaw }, last.armed,
+    { thr: last.thr, diff: last.diff, alt: last.alt }),
+    setView(name) {
+      const v = VIEWS[name] || VIEWS.iso;
+      cam.tAz = v.az; cam.tEl = v.el; cam.vaz = 0; cam.vel = 0;
+    },
+  };
 }
