@@ -333,6 +333,11 @@ export async function renderWorkbench(container, page, opts = {}) {
   // 挂载完成后量真实溢出，超 8px 就按实测比例再压一次行高（守 MIN_H）。
   // 只压默认布局的本次渲染，不写回存储——用户手动拖过的布局不被偷偷改。
   const autoFit = () => {
+    // 只收默认布局：用户拖过/存过的布局尊重手动尺寸，不能被自检改回去
+    // （拖拽结束会先 save 再 dispatch resize，这里现查存储才判得准）
+    let savedNow = false;
+    try { savedNow = !!localStorage.getItem(KEY(page)); } catch (e) { savedNow = false; }
+    if (savedNow) return;
     const over = container.scrollHeight - container.clientHeight;
     if (over <= 8) return;
     const cs = getComputedStyle(container);
