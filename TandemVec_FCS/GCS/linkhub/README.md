@@ -10,8 +10,12 @@
 cd TandemVec_FCS/GCS
 py -3.12 -m linkhub.server                      # 自动选串口、自动分配端口、打开全功能
 py -3.12 -m linkhub.server --profile relay-only # 只做数据中转，不解码
-py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停服务）
+py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停服务，带控制台）
 ```
+
+双击 `linkhub/启动LinkHub.vbs` 是无控制台启动：只有监控窗口，没有黑色 Python 控制台。窗口里「视图 → 刷新页面 / 切换全屏」。
+
+桌面窗和浏览器是**同一套前端、同一个服务**：窗口只是用系统 WebView2 打开本机地址，布局随窗口宽度自动切换（宽窗 9 面板、窄窗 5 面板），所以两边看起来不同是宽度差异，不是两套界面。静态资源带 `no-cache` 校验头，改完前端两边刷新即同步，不会一边新一边旧。
 
 浏览器打开终端里打印的地址。串口、IP、端口都不用写死：串口按实测帧率自动选，端口被占会自动顺延，上次的配置存在 `%APPDATA%\UniGNC\linkhub\config.json`。
 

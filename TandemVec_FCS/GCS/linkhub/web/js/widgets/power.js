@@ -6,9 +6,10 @@ export default {
   id: 'power', name: '电源与压力', group: '监控', need: 'monitor', w: 4, h: 2,
   mount(el, ctx) {
     el.innerHTML = `
-      <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+      <div class="metrics" style="grid-template-columns:repeat(5,minmax(0,1fr))">
         <div class="metric"><small>电池电压</small><b data-k="v">—</b></div>
         <div class="metric"><small>电池电流</small><b data-k="i">—</b></div>
+        <div class="metric"><small>功率</small><b data-k="pw">—</b></div>
         <div class="metric acc"><small>P1 氧压</small><b data-k="p1">—</b></div>
         <div class="metric acc"><small>P2 氧压</small><b data-k="p2">—</b></div>
       </div>
@@ -21,6 +22,9 @@ export default {
       const noSample = v === undefined || v < 0.5;
       q('v').innerHTML = noSample ? '未接' : num(v, 2) + '<i>V</i>';
       q('i').innerHTML = num(d.bat_current_a, 2) + '<i>A</i>';
+      // 功率只在电压/电流都有采样时才有意义
+      const pw = noSample ? undefined : v * (d.bat_current_a || 0);
+      q('pw').innerHTML = pw === undefined ? '—' : num(pw, 1) + '<i>W</i>';
       q('p1').innerHTML = num(d.p1_mpa, 2) + '<i>MPa</i>';
       q('p2').innerHTML = num(d.p2_mpa, 2) + '<i>MPa</i>';
       q('ps').textContent = d.power_state === undefined ? ''

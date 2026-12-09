@@ -1,67 +1,234 @@
-// 工作台布局：12 列网格，支持增删、拖拽排序、拖拽缩放、弹出独立窗口。
-// 布局按页面 id 存 localStorage，用户改过就一直记住。
+// 工作台布局：细网格上的自由面板。
+// - 拖标题栏移动（鼠标拖标题任意处，触屏拖左侧抓手）
+// - 拖右边缘 / 下边缘 / 右下角缩放，宽高各自独立，比例随意
+// - ✕ 隐藏面板；「面板」菜单里按需重新启用，也能关掉顶栏控件
+// - 布局按页面存在 localStorage，换屏幕后按比例换算
+//
+// 尺寸用「基准单位」存：w ∈ (0,12]，12 = 整行宽；h 以 132px 为 1。
+// 显示时按当前屏幕的列数 / 行高换算成网格跨度，所以同一个布局在
+// 桌面、平板、手机上比例一致。桌面 36 列 × 30px 行，缩放步进很细。
 
-import { $, esc, toast, api, state, onTick, currentTheme } from './core.js';
-import { WIDGETS, widgetDef, loadWidget, groupedWidgets } from './registry.js';
+import { esc, toast, api, state, onTick, currentTheme, toggleUiPref } from './core.js';
+import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 
-const COLS = 12;
-const ROW_H = 132;          // 一行的像素高度
+const BASE = 12;          // 宽度基准：12 = 整行
+const BASE_ROW = 132;     // 高度基准：1 = 132px
 const KEY = (page) => `linkhub.layout.${page}`;
-const cleanups = [];
-let editMode = false;
-let currentPage = '';
+const UI_KEY = 'linkhub.ui';
+const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适应铺满
 
-export const DEFAULT_LAYOUTS = {
-  overview: [
-    ['pfd', 6, 3], ['attitude', 3, 3], ['flightstate', 3, 3],
-    ['position', 5, 2], ['gnss', 3, 2], ['power', 4, 2],
-    ['actuator', 5, 3], ['trend', 4, 3], ['link', 3, 3],
-  ],
-  telemetry: [
-    ['trend', 8, 3], ['funcs', 4, 2], ['imu', 4, 3],
-    ['velvec', 4, 3], ['target', 8, 3], ['rc', 4, 3],
-  ],
-  params: [['params', 12, 4], ['link', 12, 2]],
-  calib: [['calib', 8, 3], ['device', 4, 2]],
-  analysis: [['spectrum', 6, 3], ['step', 6, 3], ['stats', 12, 2]],
-  record: [['record', 12, 3]],
-  diag: [['dbg', 6, 3], ['flash', 6, 3], ['hex', 6, 2], ['device', 6, 2]],
-  settings: [['modules', 12, 3], ['wiring', 6, 2], ['raw', 6, 2], ['link', 12, 2]],
+// 面板的最小高度（132px 为 1）：压缩时不能低于这个值，否则内容被裁。
+// 数值来自实测——各面板内容塞满时实际需要的高度。
+const MIN_H = {
+  pfd: 1.85, attitude: 1.85, flightstate: 2.6, position: 1.7, gnss: 1.55,
+  power: 1.3, trend: 1.75, actuator: 1.6, link: 1.45, funcs: 1.7, imu: 1.7,
+  rc: 1.5, target: 1.7, velvec: 1.5, params: 2.6, calib: 2.2, spectrum: 2,
+  stats: 1.5, record: 2, dbg: 2.2, flash: 1.8, hex: 1.5, device: 1.5,
+  modules: 2, wiring: 1.5, raw: 1.5, alarm: 1.5,
 };
 
-function load(page) {
+export function gridFor(width) {
+  if (width >= 1200) return { cols: 36, rowH: 30 };
+  if (width >= 820) return { cols: 24, rowH: 28 };
+  if (width >= 600) return { cols: 12, rowH: 26 };
+  return { cols: 6, rowH: 24 };
+}
+
+// 最小 / 最大跨度：保证面板缩到最小也能看清标题和一行内容
+function spanCols(w, cols) {
+  // 手机（6 列）：半宽及以上的面板默认占满整行，否则 3D 火箭、指标格挤成一团
+  if (cols <= 6 && w >= 5) return cols;
+  const min = cols <= 12 ? Math.max(1, Math.round(cols / 3)) : 4;
+  return Math.max(min, Math.min(cols, Math.round(w / BASE * cols)));
+}
+function spanRows(h, rowH) {
+  return Math.max(4, Math.min(28, Math.round(h * BASE_ROW / rowH)));
+}
+function applySpan(card, item, g) {
+  if (!item) return;
+  card.style.gridColumn = `span ${spanCols(item.w, g.cols)}`;
+  card.style.gridRow = `span ${spanRows(item.h, g.rowH)}`;
+}
+
+// 面板主次：一级 = 飞行时最常看的，描边提亮、标题加色点；
+// 三级 = 诊断 / 辅助信息，整体压暗；没列出的按二级。
+const TIER = {
+  pfd: 1, attitude: 1, flightstate: 1,
+  gnss: 3, link: 3, funcs: 3, alarm: 3, hex: 3, device: 3, wiring: 3, raw: 3,
+};
+
+// 桌面（宽 ≥ 1200，36 列 × 30px）。h 以 132px 为 1，可用小数微调高度。
+// 三行：主飞行显示器一排 → 关键数字一排（矮）→ 执行器 / 曲线 / 链路一排，
+// 1050 高的屏幕一屏看完。
+export const DEFAULT_LAYOUTS = {
+  overview: [
+    ['pfd', 6, 2.65], ['attitude', 3, 2.65], ['flightstate', 3, 2.65],
+    ['position', 5, 1.6], ['gnss', 3, 1.6], ['power', 4, 1.55],
+    ['actuator', 5, 2.5], ['trend', 4, 2.5], ['link', 3, 2.5],
+  ],
+  telemetry: [
+    ['trend', 8, 2.7], ['funcs', 4, 2.7], ['imu', 4, 2.5],
+    ['velvec', 4, 2.5], ['target', 8, 2.5], ['rc', 4, 2.5], ['link', 8, 2.5],
+  ],
+  params: [['params', 12, 4], ['link', 12, 1.5]],
+  calib: [['calib', 8, 3], ['device', 4, 2]],
+  analysis: [['spectrum', 6, 3], ['step', 6, 3], ['stats', 12, 1.6]],
+  record: [['record', 12, 3]],
+  diag: [['dbg', 6, 3], ['flash', 6, 3], ['hex', 6, 2], ['device', 6, 2]],
+  settings: [['modules', 12, 3], ['wiring', 6, 2], ['raw', 6, 2], ['link', 12, 1.5]],
+};
+
+// 平板竖屏（600 ≤ 宽 < 1200，24 列 × 28px）：12 = 全宽、6 = 半宽。
+// 三行铺满一屏：主飞行显示器 → 姿态 + 飞行状态 → 位置 + GNSS。
+// 执行器和曲线不占首屏，需要时在「面板」菜单里开。
+const COMPACT_LAYOUTS = {
+  overview: [
+    ['pfd', 12, 2.7], ['attitude', 6, 2.7], ['flightstate', 6, 2.7],
+    ['position', 6, 1.6], ['gnss', 6, 1.6],
+  ],
+  telemetry: [['trend', 12, 2.6], ['funcs', 6, 2], ['imu', 6, 2.4]],
+  params: [['params', 12, 3.6]],
+  calib: [['calib', 12, 2.6]],
+  analysis: [['spectrum', 12, 2.6], ['stats', 12, 1.8]],
+  record: [['record', 12, 2.6]],
+  diag: [['dbg', 12, 2.6], ['hex', 12, 1.8]],
+  settings: [['modules', 12, 2.6], ['wiring', 12, 1.8]],
+};
+
+// 平板横屏（宽 > 高）：高度最紧张，两行解决——
+// 主飞行显示器 + 姿态一行，飞行状态 + 曲线一行。
+const LANDSCAPE_LAYOUTS = {
+  overview: [
+    ['pfd', 7, 2.4], ['attitude', 5, 2.4],
+    ['flightstate', 5, 2.6], ['trend', 7, 2.6],
+  ],
+  telemetry: [['trend', 8, 2.6], ['imu', 4, 2.6]],
+  params: [['params', 12, 2.8]],
+  analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
+  diag: [['dbg', 7, 2.6], ['hex', 5, 2.6]],
+};
+
+// 手机（宽 < 600，6 列 × 24px）：单列，首屏只放最要紧的两个。
+const PHONE_LAYOUTS = {
+  overview: [['pfd', 12, 2.2], ['flightstate', 12, 2.6]],
+  telemetry: [['trend', 12, 2.6]],
+  params: [['params', 12, 3.2]],
+  diag: [['dbg', 12, 3]],
+};
+
+// 顶栏 + 页头 + 工具条占掉的高度（实测：桌面约 190，平板约 195，手机顶栏两行约 240）
+function headroom(width) {
+  if (width >= 1200) return 190;
+  if (width >= 600) return 195;
+  return 240;
+}
+
+// 按屏幕宽度把面板排成行（跟网格排布规则一致，用于估算总高）
+function packRows(items, cols) {
+  const rows = [];
+  let cur = [], used = 0;
+  for (const it of items) {
+    const c = spanCols(it.w, cols);
+    if (used + c > cols && cur.length) { rows.push(cur); cur = []; used = 0; }
+    cur.push(it); used += c;
+  }
+  if (cur.length) rows.push(cur);
+  return rows;
+}
+
+/**
+ * @brief 把默认布局等比缩放到刚好铺满一屏
+ *
+ * 固定高度的默认布局在不同尺寸的屏幕上不是留一条空白就是要滚一屏。
+ * 按实测行数算出总高，与可用高度比一次，整体缩放高度即可两边都贴合。
+ * 缩放限制在 0.7~1.3：压太狠会裁内容，放太大面板会显得空。
+ */
+function fitToScreen(items, width, height) {
+  if (!items.length) return items;
+  const g = gridFor(width);
+  const rows = packRows(items, g.cols);
+  const totalRows = rows.reduce((s, r) => s + Math.max(...r.map((i) => i.h)), 0);
+  if (totalRows <= 0) return items;
+  const avail = Math.max(240, height - headroom(width));
+  let k = avail / (totalRows * BASE_ROW);
+  k = Math.max(0.82, Math.min(1.3, k));
+  if (Math.abs(k - 1) < 0.05) return items;   // 差得不多就不动，免得布局无谓变形
+  // 压缩时守住每块面板的最小高度：宁可多滚一点，也不裁内容
+  return items.map((it) => ({
+    ...it,
+    h: Math.max(it.h * k, k < 1 ? (MIN_H[it.id] || 1.2) : 0),
+  }));
+}
+
+function defaultsFor(page, width, height) {
+  let table;
+  if (width >= 1200) table = DEFAULT_LAYOUTS[page];
+  else if (width < 600) table = PHONE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
+  else if (width / Math.max(1, height) > 1.05) table = LANDSCAPE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
+  else table = COMPACT_LAYOUTS[page];
+  const items = (table || DEFAULT_LAYOUTS[page] || []).map(([id, w, h]) => ({ id, w, h }));
+  return fitToScreen(items, width, height);
+}
+
+function load(page, width, height) {
   try {
     const raw = localStorage.getItem(KEY(page));
     if (raw) {
-      const items = JSON.parse(raw);
-      if (Array.isArray(items) && items.length) return items;
+      const d = JSON.parse(raw);
+      // 版本不符（网格体系改过）就丢弃旧布局，用新的默认
+      if (d && d.v === LAYOUT_VERSION && Array.isArray(d.items) && d.items.length) {
+        return d.items.filter((it) => it && widgetDef(it.id)
+          && Number.isFinite(it.w) && Number.isFinite(it.h));
+      }
     }
   } catch (e) { /* 存储不可用或已损坏，用默认 */ }
-  return (DEFAULT_LAYOUTS[page] || []).map(([id, w, h]) => ({ id, w, h }));
+  return defaultsFor(page, width, height);
 }
 
 function save(page, items) {
-  try { localStorage.setItem(KEY(page), JSON.stringify(items)); }
-  catch (e) { /* 隐私模式下不持久化，不影响使用 */ }
+  try {
+    localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, items }));
+  } catch (e) { /* 隐私模式下不持久化，不影响使用 */ }
 }
 
 export function resetLayout(page) {
   try { localStorage.removeItem(KEY(page)); } catch (e) { /* 忽略 */ }
 }
 
-function clampW(w) { return Math.max(2, Math.min(COLS, Math.round(w))); }
-function clampH(h) { return Math.max(1, Math.min(6, Math.round(h))); }
+function readUiPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {};
+  } catch (e) { return {}; }
+}
+
+// 每个容器当前这版的卸载函数：重复渲染或切页时先把上一版清干净
+const active = new WeakMap();
+function teardown(container) {
+  const fn = active.get(container);
+  if (fn) fn();
+}
 
 // ---------- 渲染 ----------
 export async function renderWorkbench(container, page, opts = {}) {
-  currentPage = page;
-  const items = load(page);
+  teardown(container);
+  const widthOf = () => container.clientWidth || window.innerWidth;
+  // 屏形看视口高度：容器首次渲染时内容还是空的，clientHeight 会是 0，
+  // 用它算宽高比会把竖屏误判成横屏
+  const heightOf = () => window.innerHeight || 1;
+  const items = load(page, widthOf(), heightOf());
   container.classList.add('workbench');
-  container.style.gridTemplateColumns = `repeat(${COLS}, minmax(0, 1fr))`;
-  container.style.gridAutoRows = `${ROW_H}px`;
-  container.innerHTML = '';
 
-  // 工具条：编辑布局 / 添加面板 / 恢复默认
+  const applyGrid = () => {
+    const w = widthOf();
+    const g = gridFor(w);
+    container.style.gridTemplateColumns = `repeat(${g.cols}, minmax(0, 1fr))`;
+    container.style.gridAutoRows = `${g.rowH}px`;
+    container.querySelectorAll('.widget').forEach((card) => {
+      applySpan(card, items.find((x) => x.id === card.dataset.id), g);
+    });
+  };
+
+  // 工具条：标题 + 面板菜单 + 恢复默认
   const bar = document.createElement('div');
   bar.className = 'wb-bar';
   bar.innerHTML = `
@@ -70,57 +237,125 @@ export async function renderWorkbench(container, page, opts = {}) {
       <span>${esc(opts.subtitle || '')}</span>
     </div>
     <div class="spacer"></div>
-    <button class="ghost" data-act="add">＋ 添加面板</button>
-    <button class="ghost" data-act="edit">${editMode ? '完成编辑' : '调整布局'}</button>
-    <button class="ghost" data-act="reset">恢复默认</button>`;
+    <button class="ghost wb-menu-btn" data-act="menu" title="显示 / 隐藏面板与界面控件">▦ 面板 ▾</button>
+    <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>`;
+  container.innerHTML = '';
   container.appendChild(bar);
-  bar.addEventListener('click', async (ev) => {
+
+  const closeMenu = () => {
+    bar.querySelector('.wb-menu')?.remove();
+    bar.querySelector('[data-act=menu]')?.classList.remove('on');
+    document.removeEventListener('pointerdown', onMenuDown, true);
+    document.removeEventListener('keydown', onMenuKey);
+  };
+  const onMenuDown = (e) => {
+    const menu = bar.querySelector('.wb-menu');
+    if (!menu) return;
+    if (menu.contains(e.target) || e.target.closest('[data-act=menu]')) return;
+    closeMenu();
+  };
+  const onMenuKey = (e) => { if (e.key === 'Escape') closeMenu(); };
+
+  bar.addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-act]');
     if (!b) return;
-    const act = b.dataset.act;
-    if (act === 'edit') {
-      editMode = !editMode;
-      container.classList.toggle('editing', editMode);
-      b.textContent = editMode ? '完成编辑' : '调整布局';
-    } else if (act === 'add') {
-      openPicker(container, page, items);
-    } else if (act === 'reset') {
+    if (b.dataset.act === 'menu') {
+      if (bar.querySelector('.wb-menu')) { closeMenu(); return; }
+      openMenu(bar, container, page, items, opts, closeMenu,
+        onMenuDown, onMenuKey);
+    } else if (b.dataset.act === 'reset') {
       resetLayout(page);
       toast('已恢复默认布局');
-      await renderWorkbench(container, page, opts);
+      renderWorkbench(container, page, opts);
     }
   });
-  container.classList.toggle('editing', editMode);
+
+  applyGrid();
+  const onWinResize = () => { applyGrid(); closeMenu(); };
+  window.addEventListener('resize', onWinResize);
 
   for (const it of items) {
     await mountItem(container, page, items, it);
   }
-  return () => {
-    while (cleanups.length) {
-      const fn = cleanups.pop();
-      try { fn(); } catch (e) { console.error(e); }
-    }
+  applyGrid();
+
+  let done = false;
+  const cleanup = () => {
+    if (done) return;
+    done = true;
+    active.delete(container);
+    closeMenu();
+    window.removeEventListener('resize', onWinResize);
+    // 每个面板自己的定时器 / 监听
+    container.querySelectorAll('.widget').forEach((c) => {
+      if (typeof c._cleanup === 'function') {
+        try { c._cleanup(); } catch (e) { console.error(e); }
+      }
+    });
   };
+  active.set(container, cleanup);
+  return () => teardown(container);
+}
+
+// 从布局里移除一个面板（✕ 或菜单取消勾选都走这里）
+function removeItem(container, page, items, id, silent = false) {
+  const i = items.findIndex((x) => x.id === id);
+  if (i < 0) return;
+  const [it] = items.splice(i, 1);
+  save(page, items);
+  const card = container.querySelector(`.widget[data-id="${id}"]`);
+  if (card) {
+    if (typeof card._cleanup === 'function') {
+      try { card._cleanup(); } catch (e) { console.error(e); }
+    }
+    card.remove();
+  }
+  if (!silent) {
+    const def = widgetDef(id);
+    toast(`已隐藏「${def ? def.name : id}」`, '', {
+      label: '撤销',
+      fn: () => { addItem(container, page, items, it); },
+    });
+  }
+}
+
+async function addItem(container, page, items, it) {
+  if (items.some((x) => x.id === it.id)) return;
+  items.push(it);
+  save(page, items);
+  await mountItem(container, page, items, it);
+  container.querySelector(`.widget[data-id="${it.id}"]`)
+    ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function mountItem(container, page, items, item) {
   const def = widgetDef(item.id);
   if (!def) return;
   if (def.need && !state.modules.includes(def.need)) return;
+  const g = gridFor(container.clientWidth || window.innerWidth);
+  // 网格项只当容器，不带 card 类——card 的 overflow:hidden 会把伸到间隙里的
+  // 缩放手柄裁掉；圆角、边框、裁切都由内层 .wcard 负责
   const card = document.createElement('section');
-  card.className = 'card widget';
+  card.className = 'widget';
+  if (TIER[item.id]) card.classList.add('tier-' + TIER[item.id]);
   card.dataset.id = item.id;
-  card.style.gridColumn = `span ${clampW(item.w)}`;
-  card.style.gridRow = `span ${clampH(item.h)}`;
+  applySpan(card, item, g);
+  // 结构：网格项（带外边距、放手柄）> 内层卡片（圆角、裁切）> 标题栏 + 内容。
+  // 手柄放在卡片之间的间隙里，不挡内容区的滚动条和按钮。
   card.innerHTML = `
-    <div class="hd">
-      <h3>${esc(def.name)}</h3>
-      <div class="spacer"></div>
-      <button class="mini" data-act="pop" title="弹出独立窗口">⧉</button>
-      <button class="mini edit-only" data-act="del" title="移除">✕</button>
+    <div class="card wcard">
+      <div class="hd">
+        <span class="grip" title="拖动移动">⠿</span>
+        <h3>${esc(def.name)}</h3>
+        <div class="spacer"></div>
+        <button class="mini" data-act="pop" title="弹出独立窗口">⧉</button>
+        <button class="mini" data-act="del" title="隐藏（可在「面板」菜单里重新开启）">✕</button>
+      </div>
+      <div class="bd"></div>
     </div>
-    <div class="bd"></div>
-    <div class="resize edit-only" title="拖动调整大小"></div>`;
+    <i class="rz rz-e" data-dir="e" title="拖动调宽"></i>
+    <i class="rz rz-s" data-dir="s" title="拖动调高"></i>
+    <i class="rz rz-se" data-dir="se" title="拖动缩放"></i>`;
   container.appendChild(card);
 
   const body = card.querySelector('.bd');
@@ -131,7 +366,8 @@ async function mountItem(container, page, items, item) {
   try {
     const w = await loadWidget(item.id);
     const off = await w.mount(body, ctx);
-    if (typeof off === 'function') cleanups.push(off);
+    // 清理函数记在卡片上：单独移除这个面板时也要调用
+    if (typeof off === 'function') card._cleanup = off;
   } catch (err) {
     console.error(err);
     body.innerHTML = `<div class="alert bad">面板加载失败：${esc(err.message)}</div>`;
@@ -143,135 +379,237 @@ async function mountItem(container, page, items, item) {
     window.open(url, `lh_${item.id}`,
       'width=640,height=520,menubar=no,toolbar=no,location=no,status=no');
   });
-  // 移除
+  // 隐藏
   card.querySelector('[data-act=del]').addEventListener('click', () => {
-    const i = items.findIndex((x) => x.id === item.id);
-    if (i >= 0) items.splice(i, 1);
-    save(page, items);
-    card.remove();
+    removeItem(container, page, items, item.id);
   });
 
-  enableDrag(card, container, page, items, item);
+  enableDrag(card, container, page, items);
   enableResize(card, page, items, item);
+  // 触屏长按抓手 / 手柄时不弹系统的「复制 / 查询」菜单，否则会打断拖动
+  card.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.grip,.rz')) e.preventDefault();
+  });
 }
 
-// ---------- 拖拽排序 ----------
-function enableDrag(card, container, page, items, item) {
+// ---------- 拖动移动（指针事件 + 实时占位） ----------
+function enableDrag(card, container, page, items) {
   const hd = card.querySelector('.hd');
-  hd.draggable = true;
-  hd.addEventListener('dragstart', (ev) => {
-    if (!container.classList.contains('editing')) { ev.preventDefault(); return; }
-    ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', item.id);
-    card.classList.add('dragging');
-  });
-  hd.addEventListener('dragend', () => card.classList.remove('dragging'));
-  card.addEventListener('dragover', (ev) => {
-    if (!container.classList.contains('editing')) return;
+  let st = null;
+
+  hd.addEventListener('pointerdown', (ev) => {
+    if (ev.target.closest('button,input,select,a')) return;
+    // 触屏只从抓手起拖，标题栏其余位置留给页面滚动；触屏起拖阈值放大，防手抖误拖
+    const touch = ev.pointerType === 'touch';
+    if (touch && !ev.target.closest('.grip')) return;
+    if (ev.button !== undefined && ev.button !== 0) return;
+    st = { x0: ev.clientX, y0: ev.clientY, active: false, placeholder: null,
+      lastPos: '', lx: 0, ly: 0, px: ev.clientX, py: ev.clientY,
+      thr: touch ? 9 : 5, raf: 0 };
+    try { hd.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
     ev.preventDefault();
-    card.classList.add('drop-target');
   });
-  card.addEventListener('dragleave', () => card.classList.remove('drop-target'));
-  card.addEventListener('drop', (ev) => {
-    ev.preventDefault();
-    card.classList.remove('drop-target');
-    const srcId = ev.dataTransfer.getData('text/plain');
-    if (!srcId || srcId === item.id) return;
-    const from = items.findIndex((x) => x.id === srcId);
-    const to = items.findIndex((x) => x.id === item.id);
-    if (from < 0 || to < 0) return;
-    const [moved] = items.splice(from, 1);
-    items.splice(to, 0, moved);
+
+  // 判定落点：找指针最近的面板，按主导轴决定放在它前面还是后面
+  const place = (x, y, force) => {
+    // 指针挪动足够远才重新判定，避免占位框挪动引起目标抖动
+    if (!force && Math.hypot(x - st.lx, y - st.ly) < 16) return;
+    const target = nearestCard(container, x, y, card);
+    if (!target) return;
+    const tr = target.getBoundingClientRect();
+    const rx = x - (tr.left + tr.width / 2);
+    const ry = y - (tr.top + tr.height / 2);
+    // 竖排时看上下，横排时看左右
+    const before = Math.abs(ry) > Math.abs(rx) ? ry < 0 : rx < 0;
+    const pos = `${target.dataset.id}:${before ? 'b' : 'a'}`;
+    if (pos !== st.lastPos) {
+      st.lastPos = pos;
+      st.lx = x; st.ly = y;
+      if (before) target.before(st.placeholder); else target.after(st.placeholder);
+    }
+  };
+
+  // 拖到屏幕上下边缘自动滚屏：手指不动也会持续滚，长页面上能把面板拖到屏幕外
+  const edgeScroll = () => {
+    if (!st || !st.active) return;
+    const vh = window.innerHeight, m = 84;
+    let dv = 0;
+    if (st.py > vh - m) dv = Math.min(18, (st.py - (vh - m)) / m * 24);
+    else if (st.py < m) dv = -Math.min(18, (m - st.py) / m * 24);
+    if (dv) {
+      window.scrollBy(0, dv);
+      place(st.px, st.py, true);   // 内容滚动了，落点要重新判定
+    }
+    st.raf = requestAnimationFrame(edgeScroll);
+  };
+
+  hd.addEventListener('pointermove', (ev) => {
+    if (!st) return;
+    st.px = ev.clientX; st.py = ev.clientY;
+    const dx = ev.clientX - st.x0, dy = ev.clientY - st.y0;
+    if (!st.active) {
+      if (Math.hypot(dx, dy) < st.thr) return;
+      st.active = true;
+      // 占位框占住原位，卡片变成跟手的浮层
+      const r = card.getBoundingClientRect();
+      st.placeholder = document.createElement('div');
+      st.placeholder.className = 'wb-placeholder';
+      st.placeholder.style.gridColumn = card.style.gridColumn;
+      st.placeholder.style.gridRow = card.style.gridRow;
+      card.after(st.placeholder);
+      card.classList.add('dragging');
+      document.body.classList.add('wb-dragging');
+      card.style.width = `${r.width}px`;
+      card.style.height = `${r.height}px`;
+      card.style.position = 'fixed';
+      card.style.left = `${r.left}px`;
+      card.style.top = `${r.top}px`;
+      card.style.zIndex = '80';
+      card.style.pointerEvents = 'none';
+      st.lx = ev.clientX; st.ly = ev.clientY;
+      st.raf = requestAnimationFrame(edgeScroll);
+    }
+    card.style.transform = `translate(${dx}px, ${dy}px) scale(1.015)`;
+    place(ev.clientX, ev.clientY, false);
+  });
+
+  const finish = (ev) => {
+    if (!st) return;
+    const s = st;
+    st = null;
+    cancelAnimationFrame(s.raf);
+    try { hd.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+    if (!s.active) return;
+    card.classList.remove('dragging');
+    document.body.classList.remove('wb-dragging');
+    card.style.cssText = '';
+    if (s.placeholder) s.placeholder.replaceWith(card);
+    // 数据顺序跟 DOM 走
+    const order = [...container.querySelectorAll('.widget')].map((c) => c.dataset.id);
+    items.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     save(page, items);
-    // DOM 顺序跟着数据走，避免整页重挂载（会丢掉面板内部状态）
-    const srcEl = container.querySelector(`.widget[data-id="${srcId}"]`);
-    if (srcEl) container.insertBefore(srcEl, card);
-  });
+    applySpan(card, items.find((x) => x.id === card.dataset.id),
+      gridFor(container.clientWidth || window.innerWidth));
+    window.dispatchEvent(new Event('resize'));
+  };
+  hd.addEventListener('pointerup', finish);
+  hd.addEventListener('pointercancel', finish);
 }
 
-// ---------- 拖拽缩放 ----------
+function nearestCard(container, x, y, self) {
+  let best = null, bestD = Infinity;
+  container.querySelectorAll('.widget').forEach((c) => {
+    if (c === self) return;
+    const r = c.getBoundingClientRect();
+    if (r.width === 0) return;
+    const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+    if (d < bestD) { bestD = d; best = c; }
+  });
+  return best;
+}
+
+// ---------- 拖动缩放（右边缘 / 下边缘 / 右下角，指针事件） ----------
 function enableResize(card, page, items, item) {
-  const handle = card.querySelector('.resize');
-  if (!handle) return;
-  handle.addEventListener('mousedown', (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    const startX = ev.clientX, startY = ev.clientY;
-    const w0 = item.w, h0 = item.h;
-    const colW = card.getBoundingClientRect().width / item.w;
-    const onMove = (e) => {
-      const dw = Math.round((e.clientX - startX) / colW);
-      const dh = Math.round((e.clientY - startY) / ROW_H);
-      item.w = clampW(w0 + dw);
-      item.h = clampH(h0 + dh);
-      card.style.gridColumn = `span ${item.w}`;
-      card.style.gridRow = `span ${item.h}`;
-    };
-    const onUp = () => {
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
-      save(page, items);
-      window.dispatchEvent(new Event('resize'));
-    };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+  card.querySelectorAll('.rz').forEach((handle) => {
+    handle.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const dir = handle.dataset.dir;
+      try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      const startX = ev.clientX, startY = ev.clientY;
+      const w0 = item.w, h0 = item.h;
+      const cw = card.parentElement.clientWidth || window.innerWidth;
+      card.classList.add('resizing');
+      handle.classList.add('on');
+      const onMove = (e) => {
+        if (dir.includes('e')) {
+          item.w = Math.max(1, Math.min(BASE, w0 + (e.clientX - startX) / cw * BASE));
+        }
+        if (dir.includes('s')) {
+          item.h = Math.max(0.3, Math.min(6, h0 + (e.clientY - startY) / BASE_ROW));
+        }
+        applySpan(card, item, gridFor(cw));
+      };
+      const onUp = (e) => {
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+        try { handle.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+        card.classList.remove('resizing');
+        handle.classList.remove('on');
+        save(page, items);
+        window.dispatchEvent(new Event('resize'));
+      };
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+    });
   });
-  // 触屏：同样支持拖动
-  handle.addEventListener('touchstart', (ev) => {
-    const t = ev.touches[0];
-    const startX = t.clientX, startY = t.clientY;
-    const w0 = item.w, h0 = item.h;
-    const colW = card.getBoundingClientRect().width / item.w;
-    const onMove = (e) => {
-      const p = e.touches[0];
-      item.w = clampW(w0 + Math.round((p.clientX - startX) / colW));
-      item.h = clampH(h0 + Math.round((p.clientY - startY) / ROW_H));
-      card.style.gridColumn = `span ${item.w}`;
-      card.style.gridRow = `span ${item.h}`;
-      e.preventDefault();
-    };
-    const onUp = () => {
-      handle.removeEventListener('touchmove', onMove);
-      handle.removeEventListener('touchend', onUp);
-      save(page, items);
-      window.dispatchEvent(new Event('resize'));
-    };
-    handle.addEventListener('touchmove', onMove, { passive: false });
-    handle.addEventListener('touchend', onUp);
-  }, { passive: true });
 }
 
-// ---------- 添加面板 ----------
-function openPicker(container, page, items) {
+// ---------- 面板菜单：显示 / 隐藏面板，开关顶栏控件 ----------
+const UI_ROWS = [
+  { key: 'noLinkctrl', name: '串口 / 波特率 / 探测', tip: '连接后收起' },
+  { key: 'noTheme', name: '顶栏主题切换', tip: '侧栏底部仍有' },
+  { key: 'noStats', name: '帧率 / 延迟 / 模式', tip: '' },
+];
+
+function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMenuKey) {
   const groups = groupedWidgets(state.modules);
   const have = new Set(items.map((x) => x.id));
-  let html = '<div class="picker-list">';
+  let html = '<div class="wb-mh">面板 <small>勾选显示，取消隐藏</small></div>';
   for (const [g, list] of Object.entries(groups)) {
-    html += `<div class="picker-group">${esc(g)}</div>`;
+    html += `<div class="wb-mg">${esc(g)}</div>`;
     for (const d of list) {
       const on = have.has(d.id);
-      html += `<button class="picker-item ${on ? 'on' : ''}" data-id="${d.id}"
-        ${on ? 'disabled' : ''}>${esc(d.name)}${on ? '（已在页面）' : ''}</button>`;
+      html += `<label class="wb-mi ${on ? '' : 'off'}">
+        <input type="checkbox" data-w="${d.id}" ${on ? 'checked' : ''}>
+        <span>${esc(d.name)}</span></label>`;
     }
   }
-  html += '</div>';
-  const modal = document.createElement('div');
-  modal.className = 'modal';
-  modal.innerHTML = `<div class="modal-card">
-    <div class="hd"><h3>添加面板</h3><div class="spacer"></div>
-      <button class="mini" data-close>✕</button></div>
-    <div class="bd">${html}</div></div>`;
-  document.body.appendChild(modal);
-  modal.addEventListener('click', async (ev) => {
-    if (ev.target === modal || ev.target.closest('[data-close]')) { modal.remove(); return; }
-    const b = ev.target.closest('.picker-item');
-    if (!b || b.disabled) return;
-    const def = widgetDef(b.dataset.id);
-    const it = { id: def.id, w: def.w, h: def.h };
-    items.push(it);
-    save(page, items);
-    modal.remove();
-    await mountItem(container, page, items, it);
-    toast(`已添加「${def.name}」，拖动标题栏排序、拖右下角缩放`);
+  const prefs = readUiPrefs();
+  html += '<div class="wb-msep"></div><div class="wb-mg">界面控件</div>';
+  for (const r of UI_ROWS) {
+    html += `<label class="wb-mi">
+      <input type="checkbox" data-ui="${r.key}" ${prefs[r.key] ? '' : 'checked'}>
+      <span>${esc(r.name)}</span>${r.tip ? `<small>${esc(r.tip)}</small>` : ''}</label>`;
+  }
+  html += `<div class="wb-msep"></div>
+    <button class="wb-mact" data-act="reset">恢复本页默认布局</button>
+    <div class="wb-mtip">拖标题栏移动 · 拖右边缘 / 下边缘 / 右下角缩放 · ✕ 隐藏</div>`;
+
+  const menu = document.createElement('div');
+  menu.className = 'wb-menu' + (window.innerWidth <= 640 ? ' sheet' : '');
+  menu.innerHTML = html;
+  bar.appendChild(menu);
+  bar.querySelector('[data-act=menu]')?.classList.add('on');
+
+  // 面板勾选：增删当前页的面板；界面控件：开关顶栏控件
+  menu.addEventListener('change', async (ev) => {
+    const cb = ev.target.closest('input[data-w]');
+    if (cb) {
+      const id = cb.dataset.w;
+      cb.closest('.wb-mi').classList.toggle('off', !cb.checked);
+      if (cb.checked) {
+        const def = widgetDef(id);
+        await addItem(container, page, items, { id, w: def.w, h: def.h });
+      } else {
+        removeItem(container, page, items, id, true);
+      }
+      return;
+    }
+    const ui = ev.target.closest('input[data-ui]');
+    if (ui) toggleUiPref(ui.dataset.ui);
   });
+
+  menu.addEventListener('click', (ev) => {
+    if (!ev.target.closest('button[data-act=reset]')) return;
+    resetLayout(page);
+    closeMenu();
+    toast('已恢复默认布局');
+    renderWorkbench(container, page, opts);
+  });
+
+  document.addEventListener('pointerdown', onMenuDown, true);
+  document.addEventListener('keydown', onMenuKey);
 }

@@ -49,8 +49,7 @@ export default {
     });
     const onResize = () => draw();
     window.addEventListener('resize', onResize);
-    const timer = setInterval(draw, 300);
     draw();
-    return () => { off(); clearInterval(timer); window.removeEventListener('resize', onResize); };
+    return () => { off(); window.removeEventListener('resize', onResize); };
   },
 };

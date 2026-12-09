@@ -15,14 +15,51 @@ export const state = {
 };
 
 // ---------- 通知 ----------
-export function toast(msg, kind = '') {
+// action 可选：{ label: '撤销', fn: () => {} }，带上一个可点的按钮
+export function toast(msg, kind = '', action = null) {
   const wrap = $('toasts');
   if (!wrap) return;
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
   el.textContent = msg;
+  let life = kind === 'err' ? 6000 : 3200;
+  if (action && action.label) {
+    el.classList.add('act');
+    const b = document.createElement('button');
+    b.textContent = action.label;
+    b.addEventListener('click', () => { el.remove(); action.fn(); });
+    el.appendChild(b);
+    life = 7000;
+  }
   wrap.appendChild(el);
-  setTimeout(() => el.remove(), kind === 'err' ? 6000 : 3200);
+  setTimeout(() => el.remove(), life);
+}
+
+// ---------- 界面控件显隐（顶栏的串口 / 主题 / 状态信息） ----------
+// 用 body 上的类控制，记在 localStorage，布局层的「面板」菜单里开关
+const UI_KEY = 'linkhub.ui';
+const UI_FLAGS = {
+  noLinkctrl: 'ui-no-linkctrl',
+  noTheme: 'ui-no-theme',
+  noStats: 'ui-no-stats',
+};
+export function loadUiPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {}; } catch (e) { p = {}; }
+  for (const [k, cls] of Object.entries(UI_FLAGS)) {
+    document.body.classList.toggle(cls, !!p[k]);
+  }
+}
+export function toggleUiPref(key) {
+  const cls = UI_FLAGS[key];
+  if (!cls) return false;
+  const on = !document.body.classList.contains(cls);
+  document.body.classList.toggle(cls, on);
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {}; } catch (e) { p = {}; }
+  p[key] = on;
+  try { localStorage.setItem(UI_KEY, JSON.stringify(p)); } catch (e) { /* 隐私模式 */ }
+  return on;
 }
 
 // ---------- API ----------
@@ -184,9 +221,29 @@ export function hasModule(id) {
 let ws = null;
 let wsTimer = null;
 const listeners = new Set();
+let rafPending = false;
+
 export function onTick(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+/** 页面切到后台时停止重绘：浏览器本来就会节流，但省下的是自己的 CPU */
+export function isHidden() {
+  return document.hidden;
+}
+
+/** 把重绘合并到下一帧：10Hz 的 tick 不会在同一帧里把 DOM 写多遍 */
+function scheduleFlush(lastMsg) {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(() => {
+    rafPending = false;
+    if (document.hidden) return;
+    listeners.forEach((fn) => {
+      try { fn(lastMsg); } catch (e) { console.error(e); }
+    });
+  });
 }
 
 function setLink(on) {
@@ -207,13 +264,14 @@ function connectWS() {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (m.type !== 'tick') return;
+    // 只存数据，重绘交给下一帧
     state.status = m.status || {};
     state.tele = m.telemetry || {};
     state.funcs = m.functions || {};
     state.alarms = m.alarms || null;
     state.dbg = m.dbg || null;
     renderTop();
-    listeners.forEach((fn) => { try { fn(m); } catch (e) { console.error(e); } });
+    scheduleFlush(m);
   };
 }
 
@@ -236,6 +294,7 @@ function renderTop() {
   const md = $('pMode');
   if (md) md.textContent = s.mode === 'dbg' ? 'DBG 调试' : '遥测';
   const v = $('ver'); if (v) v.textContent = 'v' + (s.version || '—');
+  if (!connecting) renderConnectBtn();
   // 模块在运行中被切换（别的页面或 CLI 改的），同步导航
   if (Array.isArray(s.modules)) {
     const key = s.modules.join(',');
@@ -268,19 +327,63 @@ async function loadPorts(probe = false) {
   }
 }
 
+// 连接按钮：未连接显示「连接」，已连接显示「断开」，过程中显示「连接中…」
+let connecting = false;
+function renderConnectBtn() {
+  const btn = $('btnConnect');
+  if (!btn) return;
+  const running = !!(state.status && state.status.running);
+  if (connecting) {
+    btn.textContent = '连接中…';
+    btn.disabled = true;
+    btn.className = 'primary';
+  } else if (running) {
+    btn.textContent = '断开';
+    btn.disabled = false;
+    btn.className = 'danger';
+  } else {
+    btn.textContent = '连接';
+    btn.disabled = false;
+    btn.className = 'primary';
+  }
+  const sel = $('portSel'), baud = $('baudSel'), probe = $('btnProbe');
+  if (sel) sel.disabled = running;
+  if (baud) baud.disabled = running;
+  if (probe) probe.disabled = running;
+  // 没连接时串口控件必须留着（否则没法选口），连接后才允许按设置收起
+  document.body.classList.toggle('link-off', !running);
+}
+
 async function doConnect() {
+  const running = !!(state.status && state.status.running);
+  const btn = $('btnConnect');
+  if (running) {
+    btn.disabled = true;
+    btn.textContent = '断开中…';
+    try {
+      await api('/api/link/disconnect', { method: 'POST' });
+      toast('已断开，串口已释放');
+    } catch (e) {
+      toast('断开失败：' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      renderConnectBtn();
+    }
+    return;
+  }
   const port = $('portSel').value;
   const baud = Number($('baudSel').value);
   if (!port) { toast('未选择串口', 'err'); return; }
-  const btn = $('btnConnect');
-  btn.disabled = true;
+  connecting = true;
+  renderConnectBtn();
   try {
     await api('/api/link/connect', { method: 'POST', body: { port, baud } });
     toast(`已连接 ${port}@${baud}`);
   } catch (e) {
     toast('连接失败：' + e.message, 'err');
   } finally {
-    btn.disabled = false;
+    connecting = false;
+    renderConnectBtn();
   }
 }
 
@@ -291,6 +394,7 @@ async function boot() {
   if (['dark', 'light', 'auto'].includes(urlTheme)) saved = urlTheme;
   else { try { saved = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ } }
   applyTheme(saved);
+  loadUiPrefs();
 
   const onThemeClick = (ev) => {
     const b = ev.target.closest('button[data-mode]');

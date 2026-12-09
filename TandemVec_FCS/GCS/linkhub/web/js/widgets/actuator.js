@@ -1,131 +1,174 @@
-// 面板：执行器输出（纵列双发核心——上下摆角、前后电机、差速、饱和告警）
-// 数据源：0xF1 执行器帧 + 0x21 姿态控制输出
+// 面板：执行器输出（通用版）
+// 不绑定机型：从遥测里自动发现执行器通道，按数值类型分组显示。
+// 三个机型（纵列双发 / 共轴双桨 / 单涵道四燃气舵）字段名不同，
+// 这里只按命名约定分类，不写死任何具体字段。
+//
+// 数据源：0xF1 执行器帧、0x20 PWM 输出、0x21 姿态控制输出。
+// 分类规则：
+//   *_deg          角度（双向条，带限位参考线）
+//   *_pct / *pwm*  百分比（单向条）
+//   sat_*          饱和标记（告警灯）
+//   其余数值        归一化/其他（双向条）
+
 import { num, esc } from '../core.js';
 
-const VANE_LIMIT = 15;   // 摆角机械限位 ±15°（models/aircraft-model.json）
+const SRC_FUNCS = ['241', '32', '33'];   // 0xF1 / 0x20 / 0x21
+const ANGLE_REF = 15;                    // 摆角参考限位（仅用于画参考线，不做校验）
+
+function classify(key, v) {
+  if (typeof v === 'boolean') return key.startsWith('sat_') ? 'sat' : 'flag';
+  if (typeof v !== 'number') return null;
+  if (/_deg$/.test(key)) return 'angle';
+  if (/_pct$/.test(key) || /pwm/i.test(key)) return 'pct';
+  if (/^(dw|delta)/i.test(key)) return 'norm';
+  return 'other';
+}
+
+const GROUP_LABEL = {
+  angle: '角度通道', pct: '百分比通道', norm: '归一化通道',
+  other: '其他通道', sat: '饱和标记', flag: '状态位',
+};
 
 export default {
   id: 'actuator', name: '执行器输出', group: '监控', need: 'monitor', w: 5, h: 3,
   mount(el, ctx) {
-    el.innerHTML = `
-      <div class="act-wrap">
-        <canvas class="act-gauge" style="width:100%;height:150px;display:block"></canvas>
-        <div class="act-rows">
-          <div class="act-row"><small>上摆 δf</small>
-            <span class="act-bar"><i data-k="df"></i><em class="mid"></em></span>
-            <b data-k="dfv">—</b></div>
-          <div class="act-row"><small>下摆 δt</small>
-            <span class="act-bar"><i data-k="dt"></i><em class="mid"></em></span>
-            <b data-k="dtv">—</b></div>
-          <div class="act-row"><small>前电机</small>
-            <span class="act-bar pct"><i data-k="m1"></i></span>
-            <b data-k="m1v">—</b></div>
-          <div class="act-row"><small>后电机</small>
-            <span class="act-bar pct"><i data-k="m2"></i></span>
-            <b data-k="m2v">—</b></div>
-          <div class="act-row"><small>差速 Δω</small>
-            <span class="act-bar"><i data-k="dw"></i><em class="mid"></em></span>
-            <b data-k="dwv">—</b></div>
-        </div>
-        <div class="act-sat">
-          <span class="sat-chip" data-k="s1">δf 饱和</span>
-          <span class="sat-chip" data-k="s2">δt 饱和</span>
-          <span class="sat-chip" data-k="s3">Δω 饱和</span>
-        </div>
-        <div class="act-ctrl">
-          <div class="kv"><span>控制滚转</span><b data-k="cr">—</b></div>
-          <div class="kv"><span>控制俯仰</span><b data-k="cp">—</b></div>
-          <div class="kv"><span>控制偏航</span><b data-k="cy">—</b></div>
-          <div class="kv"><span>控制油门</span><b data-k="ct">—</b></div>
-        </div>
-      </div>`;
-    const q = (k) => el.querySelector(`[data-k=${k}]`);
-    const cv = el.querySelector('canvas');
+    let hidden = new Set();
+    try { hidden = new Set(JSON.parse(localStorage.getItem('linkhub.act.hidden') || '[]')); }
+    catch (e) { hidden = new Set(); }
 
-    // 摆角表：双轴摆角可视化（左右两片摆面，绕轴偏转）
-    function drawGauge(a) {
-      const dpr = window.devicePixelRatio || 1;
-      const w = cv.clientWidth || 400, h = cv.clientHeight || 150;
-      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-        cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-      }
-      const c = cv.getContext('2d');
-      c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      c.clearRect(0, 0, w, h);
-      const cs = getComputedStyle(document.documentElement);
-      const col = (n, fb) => cs.getPropertyValue(n).trim() || fb;
-      const fg = col('--muted', '#7f8dab'), dim = col('--dim', '#586684');
-      const cy = h * 0.52, cx = w / 2;
-      const R = Math.min(w * 0.42, h * 0.42);
-      // 机体（俯视：上摆在机头、下摆在机尾）
-      c.strokeStyle = dim; c.lineWidth = 1;
-      c.beginPath(); c.moveTo(cx, cy - R); c.lineTo(cx, cy + R); c.stroke();
-      c.fillStyle = dim;
-      c.font = '10px "Cascadia Mono",Consolas,monospace';
-      c.fillText('机头', cx + 6, cy - R + 10);
-      c.fillText('机尾', cx + 6, cy + R - 2);
-      // 两片摆面
-      const draw = (y, ang, label, color) => {
-        const a = ang * Math.PI / 180;
-        const len = R * 0.62;
-        const x0 = cx - len * Math.cos(a), y0 = y - len * Math.sin(a);
-        const x1 = cx + len * Math.cos(a), y1 = y + len * Math.sin(a);
-        c.strokeStyle = color; c.lineWidth = 3; c.lineCap = 'round';
-        c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
-        c.lineCap = 'butt';
-        // 限位弧
-        c.strokeStyle = dim; c.lineWidth = 1;
-        const lim = VANE_LIMIT * Math.PI / 180;
-        c.beginPath(); c.arc(cx, y, len, -lim, lim); c.stroke();
-        c.beginPath(); c.arc(cx, y, len, Math.PI - lim, Math.PI + lim); c.stroke();
-        c.fillStyle = fg;
-        c.fillText(`${label} ${ang >= 0 ? '+' : ''}${ang.toFixed(1)}°`, 8, y + 4);
-      };
-      draw(cy - R * 0.34, a.tvc_upper_deg || 0, '上摆', col('--cyan', '#22d3ee'));
-      draw(cy + R * 0.34, a.tvc_lower_deg || 0, '下摆', col('--ok', '#22c55e'));
+    el.innerHTML = `
+      <div class="toolbar" style="margin-bottom:6px">
+        <span class="hint" data-k="cnt">发现通道中…</span>
+        <div class="spacer"></div>
+        <button class="mini" data-act="pick">通道选择</button>
+      </div>
+      <div class="act-body" data-k="body"></div>`;
+    const q = (k) => el.querySelector(`[data-k=${k}]`);
+    const body = q('body');
+    let lastSig = '';
+    let rows = {};   // key -> {row, bar, val, kind}
+
+    // 首次发现通道后建 DOM，之后只改数值（避免每次重建导致按钮点不动）
+    function rebuild(channels) {
+      body.innerHTML = '';
+      rows = {};
+      const groups = {};
+      channels.forEach((c) => { (groups[c.kind] = groups[c.kind] || []).push(c); });
+      const order = ['angle', 'pct', 'norm', 'other', 'sat', 'flag'];
+      order.forEach((kind) => {
+        const list = (groups[kind] || []).filter((c) => !hidden.has(c.key));
+        if (!list.length) return;
+        const sec = document.createElement('div');
+        sec.className = 'act-group';
+        sec.innerHTML = `<div class="act-title">${GROUP_LABEL[kind]}</div>`;
+        list.forEach((c) => {
+          const row = document.createElement('div');
+          if (kind === 'sat' || kind === 'flag') {
+            row.className = 'sat-chip';
+            row.textContent = c.key;
+          } else {
+            row.className = 'act-row';
+            row.innerHTML = `<small title="${esc(c.key)}">${esc(c.label)}</small>
+              <span class="act-bar ${kind === 'pct' ? 'pct' : ''}"><i></i>
+                ${kind === 'pct' ? '' : '<em class="mid"></em>'}</span>
+              <b>—</b>`;
+          }
+          sec.appendChild(row);
+          rows[c.key] = {
+            kind, row,
+            bar: row.querySelector('i'), val: row.querySelector('b'),
+          };
+        });
+        body.appendChild(sec);
+      });
     }
 
-    const setBar = (k, frac) => {
-      const el2 = q(k);
-      el2.style.width = `${Math.max(0, Math.min(1, frac)) * 100}%`;
-    };
-    const setMid = (k, frac) => {
-      // 双向条：frac∈[-1,1]，从中点向两侧
-      const el2 = q(k);
-      const w = Math.abs(frac) * 50;
-      el2.style.width = `${w}%`;
-      el2.style.left = frac >= 0 ? '50%' : `${50 - w}%`;
-    };
-
-    const render = () => {
+    function discover() {
       const t = ctx.state.tele || {};
-      const a = t['241'] || {};   // 0xF1
-      const c = t['33'] || {};    // 0x21
-      drawGauge(a);
-      const df = a.tvc_upper_deg ?? 0, dt = a.tvc_lower_deg ?? 0;
-      setMid('df', df / VANE_LIMIT);
-      setMid('dt', dt / VANE_LIMIT);
-      q('dfv').textContent = `${df >= 0 ? '+' : ''}${num(df, 1)}°`;
-      q('dtv').textContent = `${dt >= 0 ? '+' : ''}${num(dt, 1)}°`;
-      const m1 = a.motor_front_pct ?? 0, m2 = a.motor_rear_pct ?? 0;
-      setBar('m1', m1 / 100); setBar('m2', m2 / 100);
-      q('m1v').textContent = `${num(m1, 1)}%`;
-      q('m2v').textContent = `${num(m2, 1)}%`;
-      const dw = a.dw ?? 0;
-      setMid('dw', dw);
-      q('dwv').textContent = num(dw, 3);
-      q('s1').classList.toggle('on', !!a.sat_df);
-      q('s2').classList.toggle('on', !!a.sat_dt);
-      q('s3').classList.toggle('on', !!a.sat_dw);
-      q('cr').textContent = `${num(c.ctrl_roll_dps2, 1)} °/s²`;
-      q('cp').textContent = `${num(c.ctrl_pitch_dps2, 1)} °/s²`;
-      q('cy').textContent = `${num(c.ctrl_yaw_dps2, 1)} °/s²`;
-      q('ct').textContent = `${num(c.ctrl_thr_pct, 1)} %`;
-    };
+      const out = [];
+      SRC_FUNCS.forEach((f) => {
+        const frame = t[f];
+        if (!frame || typeof frame !== 'object') return;
+        Object.entries(frame).forEach(([k, v]) => {
+          const kind = classify(k, v);
+          if (!kind) return;
+          out.push({ key: k, kind, label: k.replace(/^motor_/, '').replace(/_/g, ' ') });
+        });
+      });
+      return out;
+    }
+
+    function render() {
+      const channels = discover();
+      const sig = channels.map((c) => c.key + c.kind).join('|');
+      if (sig !== lastSig) {
+        lastSig = sig;
+        rebuild(channels);
+        q('cnt').textContent = channels.length
+          ? `${channels.length} 个执行器通道` : '未收到执行器帧（0xF1/0x20/0x21）';
+      }
+      const t = ctx.state.tele || {};
+      const flat = {};
+      SRC_FUNCS.forEach((f) => { if (t[f]) Object.assign(flat, t[f]); });
+      Object.entries(rows).forEach(([key, r]) => {
+        const v = flat[key];
+        if (r.kind === 'sat' || r.kind === 'flag') {
+          r.row.classList.toggle('on', !!v);
+          return;
+        }
+        if (v === undefined) { r.val.textContent = '—'; return; }
+        if (r.kind === 'pct') {
+          const max = key.includes('pwm') ? 10000 : 100;
+          r.bar.style.width = `${Math.max(0, Math.min(1, v / max)) * 100}%`;
+          r.val.textContent = key.includes('pwm') ? `${(v / 100).toFixed(1)}%` : `${num(v, 1)}%`;
+        } else if (r.kind === 'angle') {
+          const frac = Math.max(-1, Math.min(1, v / ANGLE_REF));
+          const w = Math.abs(frac) * 50;
+          r.bar.style.width = `${w}%`;
+          r.bar.style.left = frac >= 0 ? '50%' : `${50 - w}%`;
+          r.val.textContent = `${v >= 0 ? '+' : ''}${num(v, 1)}°`;
+        } else {
+          const frac = Math.max(-1, Math.min(1, v));
+          const w = Math.abs(frac) * 50;
+          r.bar.style.width = `${w}%`;
+          r.bar.style.left = frac >= 0 ? '50%' : `${50 - w}%`;
+          r.val.textContent = num(v, 3);
+        }
+      });
+    }
+
+    // 通道选择：勾掉不关心的通道
+    el.addEventListener('click', (ev) => {
+      if (!ev.target.closest('button[data-act=pick]')) return;
+      const channels = discover();
+      const modal = document.createElement('div');
+      modal.className = 'modal';
+      modal.innerHTML = `<div class="modal-card"><div class="hd">
+        <h3>执行器通道</h3><div class="spacer"></div>
+        <button class="mini" data-close>✕</button></div>
+        <div class="bd"><div class="picker-list">
+        ${channels.map((c) => `<label class="picker-item">
+          <input type="checkbox" data-k="${esc(c.key)}" ${hidden.has(c.key) ? '' : 'checked'}>
+          ${esc(c.key)} <span class="hint">${GROUP_LABEL[c.kind]}</span></label>`).join('')}
+        </div><div class="hint" style="margin-top:10px">
+          取消勾选的通道不会显示；选择会记住。</div></div></div>`;
+      document.body.appendChild(modal);
+      modal.addEventListener('click', (e2) => {
+        if (e2.target === modal || e2.target.closest('[data-close]')) { modal.remove(); return; }
+      });
+      modal.addEventListener('change', (e2) => {
+        const cb = e2.target.closest('input[data-k]');
+        if (!cb) return;
+        if (cb.checked) hidden.delete(cb.dataset.k); else hidden.add(cb.dataset.k);
+        try { localStorage.setItem('linkhub.act.hidden', JSON.stringify([...hidden])); }
+        catch (err) { /* 忽略 */ }
+        lastSig = '';
+        render();
+      });
+    });
+
     const off = ctx.onTick(render);
-    const onResize = () => render();
-    window.addEventListener('resize', onResize);
     render();
-    return () => { off(); window.removeEventListener('resize', onResize); };
+    return () => off();
   },
 };

@@ -907,6 +907,19 @@ async def ws_endpoint(ws: WebSocket):
 app.mount('/', StaticFiles(directory=str(WEB_DIR), html=True), name='web')
 
 
+# 前端是无构建的 ES 模块，文件名不带版本号；WebView2 桌面窗和浏览器各自缓存，
+# 不声明 no-cache 时桌面窗会一直用旧 JS/CSS，看起来和浏览器"不一样"。
+# no-cache = 每次带 ETag/Last-Modified 回源校验，没变就 304：既保证新鲜又省流量。
+@app.middleware('http')
+async def _web_no_cache(request, call_next):
+    resp = await call_next(request)
+    p = request.url.path
+    if request.method == 'GET' and (p == '/' or p.endswith('.html')
+                                    or p.startswith(('/js/', '/css/'))):
+        resp.headers['Cache-Control'] = 'no-cache'
+    return resp
+
+
 # ---------- 启动 ----------
 def resolve_ports(args, cfg: dict) -> dict:
     """@brief 端口解析：auto 时自动避让，并把结果写回配置"""

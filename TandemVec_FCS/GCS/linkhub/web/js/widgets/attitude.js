@@ -7,7 +7,7 @@ export default {
   mount(el, ctx) {
     el.innerHTML = `
       <div class="att-wrap">
-        <canvas class="att3d" style="width:100%;height:calc(100% - 86px);display:block"></canvas>
+        <canvas class="att3d" style="width:100%;flex:1;min-height:120px;display:block"></canvas>
       </div>
       <div class="att-angles">
         <div class="ang"><small>ROLL 横滚</small><b data-k="roll">—</b></div>
@@ -26,10 +26,9 @@ export default {
       set('yaw', num(att.heading_deg, 2) + '<i>°</i>');
     };
     const off = ctx.onTick(render);
-    const timer = setInterval(render, 120);   // 羽流闪烁需要持续重绘
     const onResize = () => view.resize();
     window.addEventListener('resize', onResize);
     render();
-    return () => { off(); clearInterval(timer); window.removeEventListener('resize', onResize); };
+    return () => { off(); window.removeEventListener('resize', onResize); };
   },
 };

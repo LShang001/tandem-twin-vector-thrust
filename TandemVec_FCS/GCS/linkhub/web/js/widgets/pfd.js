@@ -222,8 +222,7 @@ export default {
     const off = ctx.onTick(draw);
     const onResize = () => draw();
     window.addEventListener('resize', onResize);
-    const timer = setInterval(draw, 100);
     draw();
-    return () => { off(); clearInterval(timer); window.removeEventListener('resize', onResize); };
+    return () => { off(); window.removeEventListener('resize', onResize); };
   },
 };

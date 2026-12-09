@@ -33,11 +33,33 @@ import uvicorn  # noqa: E402
 
 from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
+from . import modules as M  # noqa: E402
 from . import server as srv  # noqa: E402
 
 
 def _port_in_use(port: int) -> bool:
     return not discovery.tcp_port_free(port)
+
+
+def _alert(msg: str) -> None:
+    """@brief 报错出口：有控制台就打印，无控制台（pyw/pythonw）弹系统对话框
+
+    双击无控制台启动器时 print 无处可去，错误会静默消失；
+    单实例冲突、串口占用这类必须让人看见的原因走弹窗。
+    """
+    _log(msg)
+    if sys.stderr is None:
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, msg, 'UniGNC LinkHub', 0x10)
+        except Exception:
+            pass
+
+
+def _log(msg: str) -> None:
+    """@brief 安全打印：pythonw/pyw 下 sys.stdout 为 None，直接 print 会抛异常"""
+    if sys.stdout is not None:
+        print(msg, flush=True)
 
 
 class DesktopApp:
@@ -70,24 +92,40 @@ class DesktopApp:
             udp_broadcast=ports['udp_broadcast'], udp_cmd=ports['udp_cmd'],
             enable_broadcast=not self.args.no_broadcast,
             agg_ms=self.args.agg_ms, poll_ms=self.args.poll_ms)
+
+        # 模块：命令行 > 配置 > 默认全功能（与 server.py 同一套规则）
+        if self.args.modules:
+            wanted = [m.strip() for m in self.args.modules.split(',') if m.strip()]
+        elif self.args.profile:
+            wanted = M.profile_modules(self.args.profile)
+        elif self.cfg.get('modules'):
+            wanted = list(self.cfg['modules'])
+        else:
+            wanted = M.profile_modules('full')
+        mod_result = self.core.set_modules(wanted)
+        if 'alarm' in self.core.modules:
+            self.core.enable_alarms()
+
         if self.port:
             try:
                 self.core.start()
             except Exception as exc:
-                print(f'链路启动失败（窗口仍可用，可在界面里换串口）: {exc}', flush=True)
+                _log(f'链路启动失败（窗口仍可用，可在界面里换串口）: {exc}')
 
         srv.core = self.core
         srv.runtime['http_port'] = self.http_port
-        srv.runtime['host'] = '127.0.0.1'
+        srv.runtime['host'] = self.args.host
         srv.runtime['config'] = self.cfg
         srv.save_config({
             **self.cfg, 'port': self.port or self.cfg.get('port', ''),
             'baud': self.args.baud, 'http_port': self.http_port,
+            'udp_base': self.core.udp_cmd,
             'udp_local': self.core.udp_local, 'udp_assistant': self.core.udp_assistant,
             'udp_broadcast': self.core.udp_broadcast, 'udp_cmd': self.core.udp_cmd,
+            'modules': mod_result['modules'], 'profile': self.args.profile or '',
         })
 
-        config = uvicorn.Config(srv.app, host='127.0.0.1', port=self.http_port,
+        config = uvicorn.Config(srv.app, host=self.args.host, port=self.http_port,
                                 log_level='warning')
         self.server = uvicorn.Server(config)
         threading.Thread(target=self.server.run, name='linkhub-http', daemon=True).start()
@@ -98,9 +136,10 @@ class DesktopApp:
                 break
             time.sleep(0.1)
 
-        print(f'LinkHub {srv.APP_VERSION} | 串口 {self.port or "未连接"}@{self.args.baud} | '
-              f'HTTP {self.http_port}', flush=True)
-        print(f'选口依据: {self.evidence}', flush=True)
+        _log(f'LinkHub {srv.APP_VERSION} | 串口 {self.port or "未连接"}@{self.args.baud} | '
+             f'HTTP {self.http_port}')
+        _log(f'选口依据: {self.evidence}')
+        _log(f"功能模块: {', '.join(mod_result['modules'])}")
 
     def stop_service(self) -> None:
         try:
@@ -117,22 +156,29 @@ class DesktopApp:
     # ---------- 窗口 ----------
     def run(self) -> int:
         import webview
+        from webview.menu import Menu, MenuAction
         try:
             self.start_service()
         except Exception as exc:
-            print(f'启动失败: {exc}', flush=True)
+            _alert(f'启动失败: {exc}')
             return 2
 
         url = f'http://127.0.0.1:{self.http_port}/'
+        # 菜单里的回调在点击时才执行，那时 window 已赋值，闭包晚绑定没问题
+        menu = [Menu('视图', [
+            MenuAction('刷新页面', lambda: window.evaluate_js('location.reload()')),
+            MenuAction('切换全屏', lambda: window.toggle_fullscreen()),
+        ])]
         window = webview.create_window(
             'UniGNC LinkHub · 飞行监控', url,
             width=1520, height=960, min_size=(1080, 700),
-            background_color='#060911', text_select=False, confirm_close=False)
+            background_color='#060911', text_select=False, confirm_close=False,
+            menu=menu)
         try:
             webview.start(debug=self.args.debug)
         finally:
             self.stop_service()
-            print('窗口已关闭，服务停止。', flush=True)
+            _log('窗口已关闭，服务停止。')
         return 0
 
 
@@ -140,12 +186,19 @@ def main() -> int:
     ap = argparse.ArgumentParser(description='UniGNC LinkHub 桌面版')
     ap.add_argument('--port', default='auto', help='串口名或 auto')
     ap.add_argument('--baud', type=int, default=921600)
+    ap.add_argument('--host', default='0.0.0.0',
+                    help='监听地址；默认 0.0.0.0 让手机/平板也能访问（只监听本机用 127.0.0.1）')
     ap.add_argument('--http-port', default='auto', help='本地窗口服务端口或 auto')
     ap.add_argument('--udp', default='auto', help='UDP 基准端口或 auto')
     ap.add_argument('--udp-local', type=int, default=None)
     ap.add_argument('--udp-assistant', type=int, default=None)
     ap.add_argument('--udp-broadcast', type=int, default=None)
     ap.add_argument('--udp-cmd', type=int, default=None)
+    ap.add_argument('--profile', default=None,
+                    choices=list(M.PROFILES.keys()),
+                    help='运行模式：relay-only=纯中转 / monitor=地面站监控 / full=全功能')
+    ap.add_argument('--modules', default=None,
+                    help='直接指定模块列表（逗号分隔），优先于 --profile')
     ap.add_argument('--no-broadcast', action='store_true')
     ap.add_argument('--agg-ms', type=float, default=10.0)
     ap.add_argument('--poll-ms', type=float, default=1.0)
