@@ -286,7 +286,8 @@ warning（R01=42、R08=47、R09=28、R04=2），平均分 70.8，0
 <td><code>decode_volt_curr</code>（÷100；bat=真实 ADC、fc 字段=P1/P2
 氧压）</td>
 <td><code>sendVoltCurr(bat_voltage_mv/1000, bat_current_ca/10, P1, P2, 0)</code></td>
-<td>一致；旧注释"bat 占位常量 12.6/16.8"陈旧，本轮已按固件实码修正</td>
+<td>一致；旧注释"bat 占位常量
+12.6/16.8"已按固件实码修正（2026-12-09）</td>
 </tr>
 <tr>
 <td>A-13</td>
@@ -360,13 +361,13 @@ u8</td>
 <tbody>
 <tr>
 <td>B-01</td>
-<td>参数 ID = 注册表顺序（当前 128 项）</td>
+<td>参数 ID = 注册表顺序（当前 193 项）</td>
 <td>GCS-001 §2；<code>ano_params.h</code>
-<code>ANO_PARAMS_COUNT 128</code></td>
+<code>ANO_PARAMS_COUNT 193</code></td>
 <td><code>expected_names()</code></td>
 <td><code>kAnoParams[ANO_PARAMS_COUNT]</code></td>
 <td>一致</td>
-<td><code>tests/test_params_and_link.py::test_param_count_matches_firmware</code>：len=128、<code>names[117]=='inertia_comp_mask'</code>、<code>names[121:128]</code>
+<td><code>tests/test_params_and_link.py::test_param_count_matches_firmware</code>：len=193、<code>names[117]=='inertia_comp_mask'</code>、<code>names[121:128]</code>
 为 rc_rate/rc_expo[0..2]/rc_super[0..2]</td>
 </tr>
 <tr>
@@ -634,8 +635,8 @@ FRD：<code>bX=-sZ</code>、<code>bY=+sX</code>、<code>bZ=-sY</code>；<code>q_
 <td><code>test_mavlink_bridge.py</code></td>
 <td>MAVLink 参数桥短名（≤15B）与写后读回</td>
 <td>AGENTS.md MAVLink 踩坑记录</td>
-<td>口径一致；<strong>波特率写死 2000000，与 COMM-001 后 921600
-不符</strong>（P2）</td>
+<td>一致；波特率 921600、条数动态取
+<code>len(pm.expected_names())</code>（2026-12-09 修复）</td>
 </tr>
 <tr>
 <td>E-09</td>
@@ -675,8 +676,8 @@ FRD：<code>bX=-sZ</code>、<code>bY=+sX</code>、<code>bZ=-sY</code>；<code>q_
 口径不一致（后者已用 <code>field.startswith('rc_')</code> 跳过）</td>
 <td><strong>已修复（2026-11-07）</strong>：<code>build_meta</code>
 补同样的跳过，现在
-<code>len(build_meta()) == len(expected_names()) == 169</code>，GCS 54
-项测试全过</td>
+<code>len(build_meta()) == len(expected_names()) == 193</code>，GCS 169
+passed / 1 skipped</td>
 <td></td>
 </tr>
 <tr>
@@ -684,11 +685,11 @@ FRD：<code>bX=-sZ</code>、<code>bY=+sX</code>、<code>bZ=-sY</code>；<code>q_
 <td>参数计数注释（固件
 <code>ano_params.h</code>/<code>ano_params.cpp</code>/<code>communication.cpp</code>，本区
 <code>params.py</code>）</td>
-<td>注释仍写"117/121 参数"，实际注册表 128（C 路径后两次追加：spd2_alpha
-3 项、FPV 摇杆曲线 7 项）</td>
+<td>注释曾写"117/121 参数"；2026-11-07 时点注册表
+128，此后追加三机型参数到 193</td>
 <td>维护者误判参数总数，排查 ID 错位时走弯路</td>
-<td>GCS 侧已去掉写死数字并注明当前 128；固件侧属其他 Agent
-范围，登记</td>
+<td>固件与 GCS 均已改为 <code>ANO_PARAMS_COUNT</code> 动态取值（当前
+193），不再写死</td>
 </tr>
 <tr>
 <td>P2</td>
@@ -697,7 +698,7 @@ FRD：<code>bX=-sZ</code>、<code>bY=+sX</code>、<code>bZ=-sY</code>；<code>q_
 12.6/16.8、无真实采样"；固件早已改为真实
 ADC（<code>bat_voltage_mv/1000</code>、<code>bat_current_ca/10</code>）</td>
 <td>注释与实现相反，易误判遥测来源</td>
-<td>本轮已修正注释（行为未动）</td>
+<td>注释已按固件实码修正（2026-12-09，行为未动）</td>
 </tr>
 <tr>
 <td>P2</td>
@@ -710,19 +711,20 @@ ADC（<code>bat_voltage_mv/1000</code>、<code>bat_current_ca/10</code>）</td>
 <tr>
 <td>P2</td>
 <td><code>test_mavlink_bridge.py</code></td>
-<td><code>BAUD=2000000</code> 未随 COMM-001（921600）更新；PARAM
-条数文案写死 121</td>
-<td>直接运行会乱码/超时，统计文案与实际 128 不符</td>
-<td>联调前改 BAUD；条数文案建议改为
-<code>len(pm.expected_names())</code>（工具脚本非 CI 路径）</td>
+<td><code>BAUD</code> 曾写死 2000000（未随 COMM-001 改 921600）；PARAM
+条数写死 121</td>
+<td>直接运行会乱码/超时，统计文案与注册表不符</td>
+<td><strong>已修复（2026-12-09）</strong>：<code>BAUD=921600</code>；条数改为
+<code>len(pm.expected_names())</code>（当前 193）</td>
 </tr>
 <tr>
 <td>P2</td>
 <td><code>GCS-001</code> 文档</td>
-<td>文中"117 参数""pytest 26 项"为 2026-08-08 口径，当前 128 参数、35
-项测试</td>
+<td>文中"117 参数""pytest 26 项"为 2026-08-08 口径，且"4
+组轮发"已被双环分频取代</td>
 <td>文档滞后</td>
-<td>建议随本记录交叉更新（不属本任务范围）</td>
+<td><strong>已更新（2026-12-09）</strong>：193 参数、双环频率表、169
+passed / 1 skipped、0xAB 不落盘说明</td>
 </tr>
 <tr>
 <td>P2</td>
@@ -752,9 +754,11 @@ GCS 解码；本记录保留现状，建议在固件通信层统一命名后一�
 条目数量或键集合做校验（当前未见），再决定是否清理 36
 个垃圾条目；清理时须同步
 <code>tests/test_params_and_link.py</code>。</li>
-<li><strong>文档滞后</strong>：<code>GCS-001</code>（117 参数、26
-项测试）与 <code>COMM-001</code>（README
-中部分旧口径）需随本轮记录更新，避免下一轮核查再次踩"117/121"。</li>
+<li><strong>文档滞后（已解决）</strong>：<code>GCS-001</code> 与
+<code>COMM-001</code>
+的旧参数数（117/128）、旧测试数（26/35）、旧节奏（4
+组轮发）已按当前代码更新（193 参数、169 passed / 1
+skipped、双环分频、0xAB 不落盘）。</li>
 </ol>
 <hr />
 <h2 id="5-门禁与测试">5 门禁与测试</h2>
@@ -796,7 +800,14 @@ warning</strong>（R01=42、R08=47、R09=28、R04=2），平均分 70.8，0
 帧格式/缩放、参数链路、黑匣子、WS/前端、工具口径五组核对矩阵；P1×2、P2×5、未决
 4 项</td>
 </tr>
+<tr>
+<td>2026-12-09</td>
+<td>参数总数 128→193、pytest 169 passed / 1
+skipped；<code>test_mavlink_bridge.py</code>
+BAUD/条数已修；<code>decode_volt_curr</code> 占位注释已按真实 ADC
+改正；GCS-001/README 双环与 0xAB 语义同步</td>
+</tr>
 </tbody>
 </table>
-<footer class="provenance">源文件 <code>docs/04-数学建模/代码理论核查/GCS-代码理论核查.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/04-数学建模/代码理论核查/GCS-代码理论核查.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-09 19:56</footer></article></body>
 </html>

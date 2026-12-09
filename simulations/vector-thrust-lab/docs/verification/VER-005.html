@@ -189,11 +189,13 @@ DETA100，控制姿态源从"固件 EKF"变为"外部模块"，SIL 未覆盖该�
 <tr>
 <td>N-6</td>
 <td><strong>P1</strong></td>
-<td><strong>参数无持久化</strong>：参数总数以
-<code>ANO_PARAMS_COUNT</code> 为准（2026-12-03 时点 193 项），可用
-<code>0xE0/0xE1</code> 在线读写，但 <code>0xAB</code> 保存只改
-RAM，重启回默认</td>
-<td><code>src/ano_params.cpp:28</code>、<code>:370</code>、<code>:159-162</code>；<code>include/FlightCtrlParams.h</code></td>
+<td><strong>0xAB 保存不落盘</strong>：参数总数以
+<code>ANO_PARAMS_COUNT</code> 为准（当前 193 项），可用
+<code>0xE0/0xE1</code> 在线读写；<code>0xAB</code> 只回校验帧、不改
+Flash（原始固件同样无持久化）。持久化另走 DBG
+<code>param save</code>（2026-12-05 起，bank2 扇区
+0，上电自动加载）</td>
+<td><code>src/ano_params.cpp:28</code>、<code>:370</code>、<code>:159-162</code>；<code>src/param_store.cpp</code>；<code>include/FlightCtrlParams.h</code></td>
 </tr>
 <tr>
 <td>N-7</td>
@@ -731,11 +733,12 @@ flash 导出</td>
 <td><strong>无</strong>（增益全是 <code>main.cpp</code>
 编译期常量，<code>VtvLParams.h</code> 不存在）</td>
 <td><code>src/ano_params.cpp</code> 参数总数以
-<code>ANO_PARAMS_COUNT</code> 为准（2026-12-03 时点 193
+<code>ANO_PARAMS_COUNT</code> 为准（当前 193
 项，含共轴扩展；<code>static_assert</code> 锁数量）；<code>0xE0</code>
 读 / <code>0xE1</code> 写（<code>:328/:380</code>）；<code>0xAB</code>
-保存<strong>只改
-RAM</strong>（<code>:28</code>、<code>:370</code>）；<code>include/FlightCtrlParams.h</code></td>
+只回校验帧、不写 Flash（<code>:28</code>、<code>:370</code>），持久化走
+DBG
+<code>param save</code>（<code>src/param_store.cpp</code>）；<code>include/FlightCtrlParams.h</code></td>
 <td>新增</td>
 <td>见 D-N5</td>
 <td>见 N-6</td>
@@ -930,16 +933,19 @@ Hz → <code>CFG-MSG</code> NAV-PVT/NAV-EOE →
 <code>ubx.SetProtocol(kAuto)</code> 支持 UBX 优先、NMEA
 兜底（<code>main.cpp:163-166</code>）。<strong>判定：增强</strong>；副作用是首次上电多花探测时间（不阻塞），且对非
 u-blox 模块走 NMEA 合成 epoch 路径（该路径本次未做 SIL 验证）。</p>
-<h3 id="d-n5-参数系统193-项可改但不持久化">D-N5 参数系统：193
-项可改，但不持久化</h3>
+<h3 id="d-n5-参数系统193-项可改0xab-不落盘">D-N5 参数系统：193
+项可改，0xAB 不落盘</h3>
 <p><code>kAnoParams[]</code>
-由宏表生成（<code>ano_params.cpp:1-162</code>），<code>static_assert(ANO_PARAMS_COUNT == 133 + BFS_COAX_PARAM_COUNT)</code>；共轴参数
-25 项 ID 133-157（<code>include/FlightCtrlParams.h</code> 的
-<code>BFS_COAX_PARAM_LIST</code>，GCS 侧同序镜像）。<code>0xE0</code>
-读、<code>0xE1</code> 写都能生效，但 <code>0x10</code> 命令的
-<code>0xAB</code> 保存<strong>只改
-RAM</strong>（<code>ano_params.cpp:28</code> 注释、<code>:363-372</code>
-代码）——重启回默认。原始固件根本没有参数系统（编译期常量），所以不是"回归"，但共轴调参后断电即丢是操作性风险。</p>
+由宏表生成（<code>ano_params.cpp:1-162</code>），<code>static_assert(ANO_PARAMS_COUNT == 133 + BFS_COAX_PARAM_COUNT + BFS_SINGLE_EDF_PARAM_COUNT + BFS_LIQUID_ROCKET_PARAM_COUNT + BFS_LIQUID_ADAPT_PARAM_COUNT)</code>；共轴参数
+15 项 ID 133-147（<code>include/FlightCtrlParams.h</code> 的
+<code>BFS_COAX_PARAM_LIST</code>，GCS 侧同序镜像），其后为单涵道 21
+项、液发 20 项、自适应 4 项。<code>0xE0</code> 读、<code>0xE1</code>
+写都能生效；<code>0x10</code> 命令的 <code>0xAB</code>
+保存只回校验帧、不写 Flash（<code>ano_params.cpp:28</code>
+注释、<code>:363-372</code> 代码）。持久化另走 DBG
+<code>param save</code>（2026-12-05 起，<code>param_store</code> bank2
+扇区 0，上电自动加载，CRC32
+校验、条数变化拒载）。原始固件根本没有参数系统（编译期常量），所以不是"回归"。</p>
 <h3 id="d-n6-看门狗与失控保护新增">D-N6 看门狗与失控保护（新增）</h3>
 <p>原始无 IWDG、<code>linkDownCallback</code> 只把 <code>isLinkUp</code>
 置 false（无动作），断链后依赖操作员。当前 IWDG 3.0
@@ -1012,8 +1018,9 @@ SIL 中 Flash 是桩，写入正确性只能台架核实。</p>
 <td><code>navigation_task.cpp:420/790/1988-2153/3166-3230</code></td>
 </tr>
 <tr>
-<td>参数表 193 项与 <code>0xAB</code> 不持久化</td>
-<td><code>ano_params.cpp:1-162</code>、<code>:363-372</code></td>
+<td>参数表 193 项与 <code>0xAB</code> 不落盘、<code>param save</code>
+持久化</td>
+<td><code>ano_params.cpp:1-162</code>、<code>:363-372</code>；<code>param_store.cpp</code></td>
 </tr>
 <tr>
 <td>固件可构建</td>
@@ -1078,7 +1085,7 @@ L0）</td>
 <tr>
 <td>原始每个编译期增益 → 当前参数项的逐字段落点映射</td>
 <td>需人工逐项对照；本次只核对参数总数
-158（<code>static_assert</code>）与共轴 25 项 ID，未逐字段映射</td>
+193（<code>static_assert</code>）与共轴 15 项 ID，未逐字段映射</td>
 <td>迁移/回归风险由 VER-004 与参数任务承担，本报告不声称"100%
 有落点"</td>
 </tr>
@@ -1167,9 +1174,9 @@ P1（属控制域，见 VER-004 C-6）</td>
 </tr>
 <tr>
 <td>✅ 已完成</td>
-<td>N-6 参数不持久化</td>
-<td>2026-12-05 已实现：<code>param save/load/erase</code> 写 bank2 扇区
-0，上电自动加载，CRC32 校验，条数变化拒载</td>
+<td>N-6 0xAB 不落盘（持久化已实现）</td>
+<td>2026-12-05 已实现 DBG <code>param save/load/erase</code> 写 bank2
+扇区 0，上电自动加载，CRC32 校验，条数变化拒载；0xAB 仍只回校验帧</td>
 </tr>
 <tr>
 <td>P2</td>
@@ -1202,5 +1209,5 @@ C-1/C-2/C-3 与本报告 N-2/N-1
 §6.2（导航对拍证据）。</li>
 <li><code>TandemVec_FCS/test_host/fw_sil/run_real_acceptance.py</code>、<code>run_coaxial_acceptance.sh</code>、<code>build_and_run_coaxial.sh</code>。</li>
 </ol>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-005-共轴机型原始固件对照-导航与系统.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-05 15:25</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-005-共轴机型原始固件对照-导航与系统.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-09 19:56</footer></article></body>
 </html>

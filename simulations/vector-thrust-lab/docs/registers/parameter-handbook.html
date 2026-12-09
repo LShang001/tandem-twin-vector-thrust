@@ -52,8 +52,9 @@ ESTIMATED 组件估算并回写固件实机构型值，待台架标定；气动�
 <li><strong>固件对照</strong>：机型参数（kT/kQ/wMax/a/b/Ix/Iy/Iz/m/dMax/dwMax/tauM）以
 <code>TandemVec_FCS/include/TandemVec_Config.h</code>
 为固件侧镜像；控制参数（姿态/角速率 PID、滤波、惯量前馈掩码、FPV
-摇杆曲线）以 <code>TandemVec_FCS/include/FlightCtrlParams.h</code>
-为固件唯一事实源（GCS 在线读写 128 参数全链路）。<strong>仿真参数 ≠
+摇杆曲线、三机型参数）以
+<code>TandemVec_FCS/include/FlightCtrlParams.h</code>
+为固件唯一事实源（GCS 在线读写 193 参数全链路）。<strong>仿真参数 ≠
 固件参数</strong>：仿真侧为概念级模型，固件侧为实机调参产物，两者共享机型参数但控制参数各自独立。</li>
 </ul>
 <p>所有角度的内部单位均为弧度（rad）；界面显示时可视需要转换为度。</p>
@@ -884,74 +885,65 @@ href="assumptions-log.html"><code>假设与局限日志</code></a>
 使用。</li>
 </ol>
 <hr />
-<h2 id="附录-a-固件共轴双桨机型参数coax固件在线参数">附录 A
-固件共轴双桨机型参数（coax.*，固件在线参数）</h2>
+<h2 id="附录-a-固件机型在线参数区间">附录 A 固件机型在线参数区间</h2>
 <blockquote>
-<p>本节只记录固件侧共轴双桨 VTVL
-机型的在线参数，<strong>不属于</strong>上文 59 项仿真参数，也不参与
-<code>models/aircraft-model.json</code> 同步。真值源 =
+<p>本节记录固件侧三机型在线参数的 ID 区间，<strong>不属于</strong>上文
+59 项仿真参数，也不参与 <code>models/aircraft-model.json</code>
+同步。真值源 =
 <code>TandemVec_FCS/include/FlightCtrlParams.h</code>（默认值）与
 <code>TandemVec_FCS/src/ano_params.cpp</code>（ID/顺序）；GCS 侧由
-<code>GCS/server/params.py::COAX_PARAMS</code> 同序镜像。前 25 项
-<code>coax.*</code>（ID 133–157）见 <code>CTL-003</code>，本附录只补
-task-10 新增的 6 项（ID 158–163）。</p>
+<code>GCS/server/params.py</code> 同序镜像。</p>
 </blockquote>
 <table>
 <thead>
 <tr>
-<th>编号</th>
-<th>字段名</th>
-<th>默认值</th>
-<th>单位</th>
-<th>说明</th>
+<th>区间</th>
+<th>ID</th>
+<th>条数</th>
+<th>内容</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>ID 158</td>
-<td><code>coax.alloc_mode</code></td>
-<td>0</td>
-<td>-</td>
-<td><strong>已废弃</strong>：固件忽略（α-native 为唯一路径），ID
-保留兼容旧 GCS</td>
+<td>基础控制参数</td>
+<td>0–132</td>
+<td>133</td>
+<td>12 PID 环 × 9 字段 + 12 滤波 alpha + 惯量掩码 + rc_* 7 + 航向 2 +
+GNSS 杆臂 3</td>
 </tr>
 <tr>
-<td>ID 159</td>
-<td><code>coax.lever_m</code></td>
-<td>0.15</td>
-<td>m</td>
-<td>TVC 力臂（α→力矩换算）</td>
+<td>共轴双桨 <code>coax.*</code></td>
+<td>133–147</td>
+<td>15</td>
+<td><code>BFS_COAX_PARAM_LIST</code></td>
 </tr>
 <tr>
-<td>ID 160</td>
-<td><code>coax.yaw_nm_per_us</code></td>
-<td>1e-6</td>
-<td>N·m/µs</td>
-<td>差速 PWM→偏航力矩系数（MODEL-DEFAULT，由 SIL 归一化 yaw
-模型换算，非台架值）</td>
+<td>单涵道四燃气舵 <code>sedf.*</code></td>
+<td>148–168</td>
+<td>21</td>
+<td><code>BFS_SINGLE_EDF_PARAM_LIST</code></td>
 </tr>
 <tr>
-<td>ID 161</td>
-<td><code>coax.inertia_roll</code></td>
-<td>0.05</td>
-<td>kg·m²</td>
-<td>滚转轴转动惯量（分配器力矩→角加速度）</td>
+<td>液体火箭 <code>lr.*</code></td>
+<td>169–188</td>
+<td>20</td>
+<td><code>BFS_LIQUID_ROCKET_PARAM_LIST</code></td>
 </tr>
 <tr>
-<td>ID 162</td>
-<td><code>coax.inertia_pitch</code></td>
-<td>0.05</td>
-<td>kg·m²</td>
-<td>俯仰轴转动惯量</td>
+<td>液体火箭自适应</td>
+<td>189–192</td>
+<td>4</td>
+<td><code>BFS_LIQUID_ADAPT_PARAM_LIST</code></td>
 </tr>
 <tr>
-<td>ID 163</td>
-<td><code>coax.inertia_yaw</code></td>
-<td>0.08</td>
-<td>kg·m²</td>
-<td>偏航轴转动惯量</td>
+<td><strong>合计</strong></td>
+<td><strong>0–192</strong></td>
+<td><strong>193</strong></td>
+<td><code>ANO_PARAMS_COUNT</code></td>
 </tr>
 </tbody>
 </table>
-<footer class="provenance">源文件 <code>docs/registers/参数数据手册.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<p>三机型参数在任何 env 下都注册（ID 表跨构型统一，GCS
+不需要分支）；非本机型写值不影响控制。</p>
+<footer class="provenance">源文件 <code>docs/registers/参数数据手册.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-09 19:56</footer></article></body>
 </html>

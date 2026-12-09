@@ -243,7 +243,7 @@ fw-control / fw-tests）， 本记录只对本区域 29
 <td>有（新）</td>
 <td>2</td>
 <td>1</td>
-<td>0xE0/0xE1/0xE2 字段表；计数统一 128</td>
+<td>0xE0/0xE1/0xE2 字段表；计数统一 193</td>
 </tr>
 <tr>
 <td><code>src/ano_vars.cpp</code></td>
@@ -394,18 +394,18 @@ P0-1），已恢复并加拒帧计数</td>
 <tr>
 <td>A-01</td>
 <td><code>handleAnoCom</code></td>
-<td>200Hz tick 分频（2026-11-12）：IMU 0x01 200Hz（每拍）；欧拉 0x03
-100Hz <code>t%2==1</code>；目标姿态/控制/执行器 0x0A/0x21/0xF1 50Hz
+<td>200Hz tick 分频（当前）：IMU 0x01 100Hz <code>t%2==0</code>；欧拉
+0x03 100Hz <code>t%2==1</code>；目标姿态/控制/执行器 0x0A/0x21/0xF1 50Hz
 <code>t%4==1</code>；速度/高度 0x07/0x05 50Hz <code>t%4==3</code>；位置
 0x08 50Hz <code>t%4==0</code>；模式 0x06 5Hz <code>t%40==0</code>；电池
-0x0D 10Hz <code>t%20==4</code>；RC 0x40 10Hz
-<code>t%20==6</code>；PWM/目标速度 0x20/0x0B 10Hz
-<code>t%20==8</code>；GPS 0x30 跟随定位率 <code>t%10==2</code>
-轮询+新PVT去重</td>
+0x0D 10Hz <code>t%20==4</code>；RC 0x40 10Hz <code>t%20==6</code>；PWM
+0x20 2Hz <code>t%100==8</code>；目标速度 0x0B 5Hz
+<code>t%40==8</code>；磁 0x02 5Hz <code>t%40==27</code>；GPS 0x30
+跟随定位率 <code>t%10==2</code> 轮询+新PVT去重</td>
 <td>COMM-001「当前遥测频率」、AGENTS.md 踩坑记录（遥测分频）</td>
 <td>一致</td>
-<td>代码取模表达式；2026-11-12 荣耀板实测 IMU 199.8/欧拉 99.9/位置
-49.9/模式 5.1/GPS 8.5Hz</td>
+<td>代码取模表达式；2026-11-19 荣耀板实测 9.67 KB/s、547.6 帧/s、校验
+100%</td>
 <td>频率表已同步</td>
 </tr>
 <tr>
@@ -675,20 +675,21 @@ DATA</td>
 </tr>
 <tr>
 <td>C-05</td>
-<td><code>kAnoParams</code>（128 项） vs
+<td><code>kAnoParams</code>（193 项） vs
 <code>GCS/server/params.py::expected_names()</code></td>
 <td>名称<strong>与顺序</strong>逐项一致（ID 即下标）</td>
 <td>AGENTS.md 关键路径（注册表 ID 顺序须同步）</td>
 <td>一致</td>
 <td>只读复核脚本：展开宏列表 vs <code>expected_names()</code> →
-<code>firmware=128 gcs=128 mismatch: NONE</code>；GCS
-<code>tests/test_params_and_link.py</code> 断言 128/唯一</td>
+<code>firmware=193 gcs=193 mismatch: NONE</code>；GCS
+<code>tests/test_params_and_link.py</code> 断言 193/唯一</td>
 <td>矩阵留证</td>
 </tr>
 <tr>
 <td>C-06</td>
 <td><code>ANO_PARAMS_COUNT</code> / 名称长度</td>
-<td>128 = 12 环×9 + 12 滤波 alpha（含 spd2 ×3）+ 掩码 + rc_* 7；线上名
+<td>193 = 133 基础（12 环×9 + 12 滤波 alpha + 掩码 + rc_* 7 + hdg 2 +
+GNSS 杆臂 3）+ 共轴 15 + 单涵道 21 + 液发 20 + 自适应 4；线上名
 ≤20B（<code>falpha</code> 短名）</td>
 <td>PROTOCOL-001 §四.3（PAR_NAME 20B）</td>
 <td>一致</td>
@@ -699,13 +700,14 @@ DATA</td>
 <tr>
 <td>C-07</td>
 <td>0x10/0xAB 保存</td>
-<td>收到即回校验帧，<strong>参数无持久化</strong>（重启回
-<code>kFlightCtrlParamsDefaults</code>）</td>
+<td>收到即回校验帧，<strong>行为不变（不写 Flash）</strong>；持久化另走
+DBG <code>param save</code>（2026-12-05 起，bank2 扇区
+0，上电自动加载）</td>
 <td>PROTOCOL-001 §四.1（0xAB 语义为“保存”）</td>
-<td>偏差（已登记）</td>
-<td><code>ano_params.cpp</code> 0xAB 分支仅返回 true；注释说明无需处理旧
-Flash 值</td>
-<td>文档已述，P2 备注</td>
+<td>偏离官方语义（有意保留）+ 持久化已实现</td>
+<td><code>ano_params.cpp</code> 0xAB
+分支只回校验帧；<code>param_store.cpp</code> 写 bank2</td>
+<td>文档与代码注释已统一</td>
 </tr>
 <tr>
 <td>C-08</td>
@@ -835,7 +837,7 @@ UNSUPPORTED；全部回 ACK</td>
 <td><code>docs/mavlink-ref/MAVLink-参数服务.md</code></td>
 <td>一致</td>
 <td>函数内缩写表；注释说明“直接截断会冲突（实测）”</td>
-<td>更新为 128 口径</td>
+<td>更新为 193 口径</td>
 </tr>
 </tbody>
 </table>
@@ -1092,11 +1094,11 @@ DETA100 联调覆盖）</td>
 <td>P1-2</td>
 <td><code>TandemVec_FCS/tools/test_mavlink_bridge.py</code>（来源：gcs
 区域交叉核对）</td>
-<td><code>BAUD = 2000000</code> 与固件 921600 不一致（脚本自己 docstring
-已注明需同步）；参数条数阈值写死 121，实际 128</td>
+<td><code>BAUD</code> 曾写死 2000000、参数条数阈值写死 121，与固件
+921600 / 当前 193 条不一致</td>
 <td>联调会全乱码；参数收全判据误报</td>
-<td><strong>本区域不改</strong>（属 gcs/tools）；建议改为从
-<code>state_data.h</code> 读取宏或 128，并把 BAUD 默认改 921600</td>
+<td><strong>已修复（2026-12-09）</strong>：<code>BAUD = 921600</code>；条数改为
+<code>len(pm.expected_names())</code> 动态取值</td>
 </tr>
 <tr>
 <td>P1-3</td>
@@ -1155,10 +1157,10 @@ DETA100 联调覆盖）</td>
 <tr>
 <td>P2-5</td>
 <td>多文件注释</td>
-<td>参数计数陈旧（117/121）与实际 128 不一致</td>
-<td>误导调参/联调（121→128 差 7 条 rc_*）</td>
+<td>参数计数陈旧（117/121/128）与实际 193 不一致</td>
+<td>误导调参/联调</td>
 <td>已统一为 <code>ANO_PARAMS_COUNT</code> /
-128（<code>ano_params.h/.cpp</code>、<code>communication.cpp</code>、<code>mavlink_bridge.cpp</code>）</td>
+193（<code>ano_params.h/.cpp</code>、<code>communication.cpp</code>、<code>mavlink_bridge.cpp</code>）</td>
 </tr>
 <tr>
 <td>P2-6</td>
@@ -1209,11 +1211,11 @@ GCS/固件同步，非本区域可决。</li>
 未执行</strong>：本次为纯注释改动，未跑固件全量编译（无硬件/不改变行为）；建议
 Lead 在集成时统一 <code>pio run</code> 与
 <code>bash test_host/run_all.sh</code>。</li>
-<li><strong>MAVLink 参数广播时长</strong>：128 条 @200Hz 每拍 1 条约
-0.64s；QGC 默认参数超时是否足够未实测。</li>
+<li><strong>MAVLink 参数广播时长</strong>：193 条 @200Hz 每拍 1 条约
+0.97s；QGC 默认参数超时是否足够未实测。</li>
 <li><strong><code>tools/test_mavlink_bridge.py</code> 的
-BAUD/条数</strong>（P1-2）：需 gcs 区域确认修复方式（读宏 vs 写死
-921600/128）。</li>
+BAUD/条数</strong>（P1-2）：已解决（2026-12-09），BAUD 改
+921600、条数改为动态取值。</li>
 </ol>
 <hr />
 <h2 id="5-门禁与测试">5 门禁与测试</h2>
@@ -1303,5 +1305,5 @@ CRLF；<code>main.cpp</code> 去 BOM（见 P2-4）。</li>
 <li><code>git diff</code>
 自查：无帧格式、字节序、缩放系数、频率、缓冲区尺寸、逻辑改动。</li>
 </ul>
-<footer class="provenance">源文件 <code>docs/04-数学建模/代码理论核查/FW-INFRA-代码理论核查.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/04-数学建模/代码理论核查/FW-INFRA-代码理论核查.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-09 19:56</footer></article></body>
 </html>
