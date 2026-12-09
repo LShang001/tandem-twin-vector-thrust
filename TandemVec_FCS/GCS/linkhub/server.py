@@ -256,6 +256,8 @@ def api_link_connect(req: ConnectReq):
     save_config({**cfg, 'port': req.port, 'baud': req.baud,
                  'udp_local': core.udp_local, 'udp_assistant': core.udp_assistant,
                  'udp_broadcast': core.udp_broadcast, 'udp_cmd': core.udp_cmd,
+                 'udp_last': [core.udp_cmd, core.udp_local,
+                              core.udp_broadcast, core.udp_assistant],
                  'modules': sorted(core.modules)})
     return {'ok': True, **core.status()}
 
@@ -1010,9 +1012,19 @@ async def _web_no_cache(request, call_next):
 
 # ---------- 启动 ----------
 def resolve_ports(args, cfg: dict) -> dict:
-    """@brief 端口解析：auto 时自动避让，并把结果写回配置"""
+    """@brief 端口解析：auto 时优先沿用上次端口块（重启不换口，外部配置不失效），
+    上次块被占才整体顺延避让，并把结果写回配置"""
     if str(args.udp).lower() == 'auto':
-        block = discovery.pick_block(cfg.get('udp_base', 19000), 4, kind='udp')
+        # 只有 cmd 是 LinkHub 自己要绑定的收包口；local/assistant/broadcast 都是
+        # 发送目的口——助手绑在 assistant 口上是正常状态，不能因它被占就整组顺延。
+        base = int(cfg.get('udp_base', 19000))
+        last = cfg.get('udp_last') or []
+        cands = []
+        if len(last) == 4 and all(isinstance(x, int) for x in last):
+            cands.append(tuple(last))
+        cands += [tuple(range(b, b + 4)) for b in range(base, base + 40)]
+        block = next((blk for blk in cands if discovery.udp_port_free(blk[0])),
+                     cands[-1])
         # 约定顺序：回程入口在起始端口，其余顺延（便于外部固定配置）
         udp_cmd, udp_local, udp_broadcast, udp_assistant = block
     else:
@@ -1111,6 +1123,8 @@ def main() -> int:
     save_config({**cfg, 'port': port or cfg.get('port', ''), 'baud': args.baud,
                  'http_port': ports['http_port'],
                  'udp_base': ports['udp_cmd'],
+                 'udp_last': [ports['udp_cmd'], ports['udp_local'],
+                              ports['udp_broadcast'], ports['udp_assistant']],
                  'udp_local': ports['udp_local'], 'udp_assistant': ports['udp_assistant'],
                  'udp_broadcast': ports['udp_broadcast'], 'udp_cmd': ports['udp_cmd'],
                  'modules': mod_result['modules'], 'profile': args.profile or ''})
