@@ -1,0 +1,19 @@
+[package]
+name = "linkhub-desktop"
+version = "0.3.0"
+description = "UniGNC LinkHub 桌面壳：窗口即服务生命周期"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tauri-plugin-single-instance = "2"
+# 与 tauri 2.13 内置版本一致：拿 WebView2 controller 开右键菜单/开发者工具
+webview2-com = "0.39"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

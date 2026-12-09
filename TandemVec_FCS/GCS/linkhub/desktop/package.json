@@ -1,0 +1,14 @@
+{
+  "name": "linkhub-desktop",
+  "private": true,
+  "version": "0.3.0",
+  "description": "UniGNC LinkHub 桌面壳（Tauri）：窗口即服务生命周期",
+  "scripts": {
+    "tauri": "tauri",
+    "build": "tauri build --no-bundle",
+    "bundle": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

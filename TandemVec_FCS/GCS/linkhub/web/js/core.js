@@ -412,6 +412,30 @@ async function boot() {
   $('btnProbe').addEventListener('click', () => loadPorts(true));
   $('btnConnect').addEventListener('click', doConnect);
 
+  // 数值单击即复制：框选之外再给一条最短复制路径。
+  // 正在框选（已有选区）时不触发，避免把"想选中"误判成"想复制"。
+  document.addEventListener('click', async (ev) => {
+    if (ev.target.closest('button,input,select,a')) return;
+    if ((getSelection() || '').toString()) return;
+    const el = ev.target.closest('.metric b,.kv b,.ang b,.state-chip b,.tl-item b');
+    if (!el) return;
+    const text = el.textContent.trim();
+    if (!text || text === '—') return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`已复制 ${text}`);
+    } catch (e) {
+      // 剪贴板 API 不可用（非安全上下文等）时退回选区 + execCommand
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const s = getSelection();
+      s.removeAllRanges(); s.addRange(r);
+      try { document.execCommand('copy'); toast(`已复制 ${text}`); }
+      catch (e2) { toast('复制失败，请手动框选', 'err'); }
+      s.removeAllRanges();
+    }
+  });
+
   try { await loadModules(); } catch (e) { toast('模块清单读取失败：' + e.message, 'err'); }
   startWS();
   loadPorts(false);

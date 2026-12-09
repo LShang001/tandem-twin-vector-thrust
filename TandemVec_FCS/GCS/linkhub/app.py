@@ -172,10 +172,13 @@ class DesktopApp:
         window = webview.create_window(
             'UniGNC LinkHub · 飞行监控', url,
             width=1520, height=960, min_size=(1080, 700),
-            background_color='#060911', text_select=False, confirm_close=False,
+            background_color='#060911', text_select=True, confirm_close=False,
             menu=menu)
         try:
-            webview.start(debug=self.args.debug)
+            # debug=True 才会开右键菜单（复制/粘贴）与 F12 开发者工具；
+            # 关掉自动弹 devtools 窗口，只保留快捷键入口，不影响正常使用
+            webview.settings['OPEN_DEVTOOLS_IN_DEBUG'] = False
+            webview.start(debug=True)
         finally:
             self.stop_service()
             _log('窗口已关闭，服务停止。')

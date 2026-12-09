@@ -13,7 +13,11 @@ py -3.12 -m linkhub.server --profile relay-only # 只做数据中转，不解码
 py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停服务，带控制台）
 ```
 
-双击 `linkhub/启动LinkHub.vbs` 是无控制台启动：只有监控窗口，没有黑色 Python 控制台。窗口里「视图 → 刷新页面 / 切换全屏」。
+双击 `linkhub/启动LinkHub.vbs` 是无控制台启动：只有监控窗口，没有黑色 Python 控制台。窗口里「视图 → 刷新页面 / 切换全屏」，右键有复制菜单，F12 开发者工具。
+
+**Tauri 桌面壳**（`linkhub/desktop/`）：`pnpm install && pnpm build` 出 `src-tauri/target/release/linkhub-desktop.exe`，`pnpm bundle` 出 NSIS 安装包。壳把 Python 服务当子进程管理：启动时拉起、端口就绪后才显示窗口、关窗杀子进程释放串口；单实例（第二次启动只把已有窗口带前台）。前端一行不改，仍由 Python 服务提供。服务日志在 `%APPDATA%\UniGNC\linkhub\desktop-service.log`。pywebview 入口（`linkhub.app` / 启动LinkHub.vbs）保留作无 Rust 环境时的回退。
+
+文字复制：数据区可鼠标框选 + Ctrl+C；数值（指标格/键值/姿态角/状态格/图例）**单击即复制**并弹提示；正在框选时单击不会误触发复制。
 
 桌面窗和浏览器是**同一套前端、同一个服务**：窗口只是用系统 WebView2 打开本机地址，布局随窗口宽度自动切换（宽窗 9 面板、窄窗 5 面板），所以两边看起来不同是宽度差异，不是两套界面。静态资源带 `no-cache` 校验头，改完前端两边刷新即同步，不会一边新一边旧。
 
