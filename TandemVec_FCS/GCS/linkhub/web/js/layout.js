@@ -9,7 +9,7 @@
 // 桌面、平板、手机上比例一致。桌面 36 列 × 30px 行，缩放步进很细。
 
 import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
-  getUiScale, setUiScale } from './core.js';
+  getUiScale, setUiScale, openExternal } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
@@ -596,6 +596,8 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
       <button class="mini" data-scale="0" title="恢复 100%（Ctrl+Alt+0）">重置</button>
     </div>`;
   html += `<div class="wb-msep"></div>
+    <button class="wb-mact" data-act="browser">用系统浏览器打开本页</button>
+    <button class="wb-mact" data-act="allwin">全部面板 → 独立窗口</button>
     <button class="wb-mact" data-act="reset">恢复本页默认布局</button>
     <div class="wb-mtip">拖标题栏移动 · 拖右边缘 / 下边缘 / 右下角缩放 · ✕ 隐藏</div>`;
 
@@ -624,6 +626,23 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
   });
 
   menu.addEventListener('click', (ev) => {
+    if (ev.target.closest('button[data-act=browser]')) {
+      openExternal(location.href);
+      closeMenu();
+      return;
+    }
+    if (ev.target.closest('button[data-act=allwin]')) {
+      // 每个面板一个独立窗：浏览器里是可拖出的标签/窗，壳里是独立 WebView 窗
+      let n = 0;
+      for (const it of items) {
+        window.open(`widget.html?w=${encodeURIComponent(it.id)}`, `lh_${it.id}`,
+          'width=560,height=440');
+        n++;
+      }
+      toast(`已开 ${n} 个独立窗口`);
+      closeMenu();
+      return;
+    }
     const sc = ev.target.closest('button[data-scale]');
     if (sc) {
       const d = Number(sc.dataset.scale);

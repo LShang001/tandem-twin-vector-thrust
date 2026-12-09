@@ -2,7 +2,7 @@
 // 用途：把某个面板弹到第二块屏幕或单独摆放，主窗口不受影响。
 
 import { $, api, toast, state, onTick, applyTheme, loadModules, currentTheme, startWS,
-  applyUiScale } from './core.js';
+  applyUiScale, openExternal } from './core.js';
 import { widgetDef, loadWidget } from './registry.js';
 
 async function boot() {
@@ -25,6 +25,7 @@ async function boot() {
     const b = ev.target.closest('button[data-mode]');
     if (b) applyTheme(b.dataset.mode);
   });
+  $('btnExt').addEventListener('click', () => openExternal(location.href));
 
   try { await loadModules(); } catch (e) { /* 模块清单失败不阻塞单面板 */ }
   startWS();

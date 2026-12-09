@@ -99,6 +99,18 @@ export function setUiScale(v) {
   return s;
 }
 
+// ---------- 交给系统浏览器 ----------
+// 壳内 window.open 只能开壳窗；要浏览器标签页/开发者工具/扩展就走原生命令。
+// 浏览器里直接新标签。多窗口自由组合是浏览器宿主的一等能力。
+export function openExternal(url) {
+  const t = window.__TAURI__;
+  if (t && t.core && t.core.invoke) {
+    t.core.invoke('open_external', { url }).catch(() => window.open(url, '_blank'));
+  } else {
+    window.open(url, '_blank');
+  }
+}
+
 // ---------- API ----------
 export async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };

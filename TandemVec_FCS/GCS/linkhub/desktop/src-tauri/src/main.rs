@@ -121,8 +121,27 @@ fn kill_service(state: &Service) {
     }
 }
 
+/// 把界面交给系统默认浏览器：标签页/多窗口/开发者工具/扩展是浏览器宿主的能力，
+/// 壳只负责生命周期。只允许本机回环地址，避免被页面内容诱导打开外站。
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    if !(url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) {
+        return Err("只允许打开本机 LinkHub 地址".into());
+    }
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/c", "start", "", &url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // 不闪黑窗
+    }
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![open_external])
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 第二次启动：把已有窗口带到前台，不再起第二个服务
             if let Some(w) = app.get_webview_window("main") {

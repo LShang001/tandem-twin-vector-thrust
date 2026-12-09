@@ -978,6 +978,8 @@ def main() -> int:
     ap.add_argument('--no-broadcast', action='store_true')
     ap.add_argument('--agg-ms', type=float, default=10.0)
     ap.add_argument('--poll-ms', type=float, default=1.0)
+    ap.add_argument('--open-browser', action='store_true',
+                    help='服务就绪后用系统默认浏览器打开界面（浏览器版启动器用）')
     args = ap.parse_args()
 
     cfg = load_config()
@@ -1037,6 +1039,13 @@ def main() -> int:
     print(f"  API  http://127.0.0.1:{ports['http_port']}/api/status", flush=True)
 
     import uvicorn
+    if args.open_browser:
+        # 浏览器版：控制台是可见的服务管理器（关控制台即停服务释放串口），
+        # 界面交给系统浏览器——标签页/多窗口/开发者工具/扩展全都可用
+        import threading
+        import webbrowser
+        url = f'http://127.0.0.1:{ports["http_port"]}/'
+        threading.Timer(1.2, webbrowser.open, args=(url,)).start()
     uvicorn.run(app, host=args.host, port=ports['http_port'], log_level='warning')
     return 0
 
