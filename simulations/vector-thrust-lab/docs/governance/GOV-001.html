@@ -72,7 +72,7 @@ z_b 单轴摆动 → <strong>滚转主控</strong>；</li>
 <li>提供基于 Web
 的交互式仿真演示载体，用于教学、方案迭代与概念验证；</li>
 <li>交付可飞行的 STM32H743 飞控固件（统一四元数姿态控制 + 惯量逆解 +
-在线 BTRUE 分配）与上位机（AnoCom/MAVLink 遥测、128
+在线 BTRUE 分配）与上位机（AnoCom/MAVLink 遥测、193
 参数在线读写）；</li>
 <li>实践「参数单一事实源 + 生成代码 +
 自动化回归测试」的轻量级研发治理流程。</li>
@@ -130,7 +130,7 @@ MOD-001~003）</td>
 </tr>
 <tr>
 <td>上位机</td>
-<td><code>TandemVec_FCS/GCS</code>：AnoCom 协议 6 页面地面站，128
+<td><code>TandemVec_FCS/GCS</code>：AnoCom 协议 6 页面地面站，193
 参数在线读写、黑匣子导出、AnoVars 变量上报、MAVLink 双向</td>
 </tr>
 <tr>
@@ -251,7 +251,7 @@ docs/03-理论推导/THY-004），XeLaTeX ×5 编译</td>
 <td><code>TandemVec_FCS/GCS/</code></td>
 <td>上位机</td>
 <td>Python 后端 + Web 前端 + pywebview；<code>server/anocom.py</code> PC
-侧协议唯一实现、<code>server/params.py</code> 128 参数校验</td>
+侧协议唯一实现、<code>server/params.py</code> 193 参数校验</td>
 </tr>
 <tr>
 <td><code>TandemVec_FCS/docs/</code></td>
@@ -467,13 +467,14 @@ docs/03-理论推导/THY-004），XeLaTeX ×5 编译</td>
 <tr>
 <td>COMM-001</td>
 <td>数传通信链路优化方案（200Hz tick 分频、组模式、921600
-波特率；当前频率见文档顶部 2026-11-12 表）</td>
+波特率；当前频率见文档顶部 2026-11-19 表）</td>
 <td>TandemVec_FCS/docs</td>
 <td>已发布</td>
 </tr>
 <tr>
 <td>GCS-001</td>
-<td>上位机与参数在线读写方案（128 参数全链路）</td>
+<td>上位机与参数在线读写方案（193 参数全链路；0xAB 不落盘、持久化走 DBG
+param save）</td>
 <td>TandemVec_FCS/docs</td>
 <td>已发布</td>
 </tr>
@@ -686,5 +687,5 @@ System，增稳系统；本项目为速率+姿态比例+积分反馈</td>
 </tr>
 </tbody>
 </table>
-<footer class="provenance">源文件 <code>docs/00-项目治理/GOV-001-项目范围与术语.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/00-项目治理/GOV-001-项目范围与术语.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-09 19:59</footer></article></body>
 </html>
