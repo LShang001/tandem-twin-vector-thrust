@@ -1,0 +1,66 @@
+// 面板：黑匣子（Flash 飞行记录统计、分段、分片导出与解码）
+import { esc, num } from '../core.js';
+
+export default {
+  id: 'flash', name: '黑匣子', group: '维护', need: 'diag', w: 6, h: 3,
+  mount(el, ctx) {
+    el.innerHTML = `
+      <div class="toolbar">
+        <button data-act="stat">统计</button>
+        <button data-act="seg">列出飞行段</button>
+        <input type="number" data-k="start" value="0" style="max-width:90px" title="起始页">
+        <input type="number" data-k="count" value="512" style="max-width:90px" title="页数">
+        <button class="primary" data-act="export">导出解码</button>
+        <span class="hint" data-k="st"></span>
+      </div>
+      <div class="log" data-k="log" style="height:calc(100% - 96px)"></div>`;
+    const q = (k) => el.querySelector(`[data-k=${k}]`);
+    const logEl = q('log');
+    const st = q('st');
+
+    const show = (lines) => {
+      logEl.innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join('');
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    el.addEventListener('click', async (ev) => {
+      const b = ev.target.closest('button[data-act]');
+      if (!b) return;
+      const act = b.dataset.act;
+      b.disabled = true;
+      try {
+        if (act === 'stat' || act === 'seg') {
+          st.textContent = '等待固件响应…';
+          await ctx.api(act === 'stat' ? '/api/flash/stat' : '/api/flash/findseg',
+            { method: 'POST' });
+          setTimeout(() => {
+            const lines = (ctx.state.dbg || []).filter((l) => /seg=|page=|flash|Flash/.test(l));
+            show(lines.length ? lines : ['（固件未返回匹配行，检查 DBG 输出）']);
+            st.textContent = '完成';
+          }, 900);
+        } else if (act === 'export') {
+          st.textContent = '分片导出中（每片 16 页，失败重试 3 次）…';
+          const d = await ctx.api(
+            `/api/flash/export?start=${Number(q('start').value)}&count=${Number(q('count').value)}`,
+            { method: 'POST' });
+          const cols = d.columns || [];
+          const rows = d.rows || [];
+          const segs = d.segments || [];
+          show([
+            `导出 ${d.pages} 页，解码 ${d.row_count} 行（预览 ${rows.length} 行，步长 ${d.sample_step}）`,
+            `列：${cols.join(', ')}`,
+            `飞行段：${segs.length} 个`
+            + (segs.length ? ' → ' + segs.map((s) => `#${s.num}(${s.frames}帧)`).join(' ') : ''),
+            '',
+            '前 5 行预览：',
+            ...rows.slice(0, 5).map((r) => r.join('\t')),
+          ]);
+          st.textContent = `完成：${d.row_count} 行`;
+        }
+      } catch (e) { st.textContent = e.message; }
+      finally { b.disabled = false; }
+    });
+    show(['点「统计」看 Flash 占用、「列出飞行段」看有几次飞行、「导出解码」取数据']);
+    return () => {};
+  },
+};

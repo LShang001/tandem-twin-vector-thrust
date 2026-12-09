@@ -1846,5 +1846,11 @@ async def startup():
 
 
 if __name__ == '__main__':
+    import argparse
     import uvicorn
-    uvicorn.run(app, host='127.0.0.1', port=8091)
+    ap = argparse.ArgumentParser(description='GCS 后端（FastAPI + WebSocket + 静态前端）')
+    ap.add_argument('--host', default='127.0.0.1',
+                    help='监听地址；0.0.0.0 允许局域网浏览器直接访问界面（无鉴权，仅限可信网络）')
+    ap.add_argument('--port', type=int, default=8091)
+    _args = ap.parse_args()
+    uvicorn.run(app, host=_args.host, port=_args.port)

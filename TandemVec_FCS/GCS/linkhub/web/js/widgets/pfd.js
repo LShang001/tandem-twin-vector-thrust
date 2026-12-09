@@ -1,0 +1,229 @@
+// 面板：主飞行显示器（人工地平仪 + 航向带 + 速度带 + 高度带）
+// 这是飞行中最常看的仪表：一眼判断姿态、航向、速度、高度是否正常。
+import { num } from '../core.js';
+import { fitCanvas } from '../charts.js';
+
+export default {
+  id: 'pfd', name: '主飞行显示器', group: '监控', need: 'monitor', w: 6, h: 3,
+  mount(el, ctx) {
+    el.innerHTML = '<canvas style="width:100%;height:100%;display:block"></canvas>';
+    const cv = el.querySelector('canvas');
+
+    function draw() {
+      const { c, w, h } = fitCanvas(cv);
+      const cs = getComputedStyle(document.documentElement);
+      const col = (n, fb) => cs.getPropertyValue(n).trim() || fb;
+      const light = document.documentElement.dataset.theme === 'light';
+      const t = ctx.state.tele || {};
+      const att = t['3'] || {}, alt = t['5'] || {}, vel = t['7'] || {};
+      const roll = att.roll_deg || 0, pitch = att.pitch_deg || 0, yaw = att.heading_deg || 0;
+      const vspd = vel.vel_up_ms || 0;
+      const altM = (alt.alt_fu_m && Math.abs(alt.alt_fu_m) > 1e-6) ? alt.alt_fu_m : (alt.alt_bar_m || 0);
+      const gs = Math.hypot(vel.vel_n_ms || 0, vel.vel_e_ms || 0);
+
+      c.clearRect(0, 0, w, h);
+      const tapeW = Math.max(58, w * 0.13);
+      const hdgH = Math.max(30, h * 0.15);
+      const cx = w / 2, cy = hdgH + (h - hdgH) / 2;
+      const R = Math.min(w - tapeW * 2 - 16, h - hdgH - 12) * 0.48;
+
+      // ---------- 地平仪（圆形视窗） ----------
+      c.save();
+      c.beginPath();
+      c.arc(cx, cy, R, 0, Math.PI * 2);
+      c.clip();
+      c.translate(cx, cy);
+      c.rotate(-roll * Math.PI / 180);
+      const ppd = R / 22;                     // 每度像素
+      const off = pitch * ppd;
+      const sky = c.createLinearGradient(0, -R * 3, 0, off);
+      sky.addColorStop(0, light ? '#9cc4ee' : '#123a63');
+      sky.addColorStop(1, light ? '#cfe3f8' : '#1f5a94');
+      c.fillStyle = sky;
+      c.fillRect(-R * 4, -R * 4 + off, R * 8, R * 4);
+      const gnd = c.createLinearGradient(0, off, 0, R * 3);
+      gnd.addColorStop(0, light ? '#a98b63' : '#4a3a28');
+      gnd.addColorStop(1, light ? '#7c6443' : '#2a2016');
+      c.fillStyle = gnd;
+      c.fillRect(-R * 4, off, R * 8, R * 4);
+      c.strokeStyle = light ? '#3b2f1f' : '#e8eefc';
+      c.lineWidth = 2;
+      c.beginPath(); c.moveTo(-R * 4, off); c.lineTo(R * 4, off); c.stroke();
+      c.lineWidth = 1.2;
+      c.font = `${Math.max(9, R * 0.09)}px "Cascadia Mono",Consolas,monospace`;
+      c.fillStyle = light ? '#3b2f1f' : '#e8eefc';
+      c.textAlign = 'center';
+      for (let d = -90; d <= 90; d += 5) {
+        if (d === 0) continue;
+        const y = off - d * ppd;
+        if (Math.abs(y) > R * 1.2) continue;
+        const major = d % 10 === 0;
+        const len = major ? R * 0.26 : R * 0.13;
+        c.beginPath(); c.moveTo(-len, y); c.lineTo(len, y); c.stroke();
+        if (major) {
+          c.fillText(String(Math.abs(d)), -len - R * 0.1, y + 3);
+          c.fillText(String(Math.abs(d)), len + R * 0.1, y + 3);
+        }
+      }
+      c.restore();
+      // 视窗描边
+      c.strokeStyle = light ? 'rgba(20,40,70,.35)' : 'rgba(255,255,255,.22)';
+      c.lineWidth = 1.6;
+      c.beginPath(); c.arc(cx, cy, R, 0, Math.PI * 2); c.stroke();
+
+      // ---------- 横滚刻度弧 ----------
+      c.save();
+      c.translate(cx, cy);
+      c.strokeStyle = light ? 'rgba(20,40,70,.55)' : 'rgba(233,238,251,.65)';
+      c.fillStyle = c.strokeStyle;
+      c.lineWidth = 1.4;
+      const ticks = [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60];
+      ticks.forEach((a) => {
+        const ang = (a - 90) * Math.PI / 180;
+        const r0 = R * 0.94, r1 = R * (a % 30 === 0 ? 1.02 : 0.98);
+        c.beginPath();
+        c.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+        c.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        c.stroke();
+      });
+      // 横滚指针
+      const ra = (roll - 90) * Math.PI / 180;
+      c.fillStyle = col('--warn', '#f59e0b');
+      c.beginPath();
+      c.moveTo(Math.cos(ra) * R * 0.93, Math.sin(ra) * R * 0.93);
+      c.lineTo(Math.cos(ra - 0.05) * R * 0.83, Math.sin(ra - 0.05) * R * 0.83);
+      c.lineTo(Math.cos(ra + 0.05) * R * 0.83, Math.sin(ra + 0.05) * R * 0.83);
+      c.closePath(); c.fill();
+      c.restore();
+
+      // ---------- 机体符号（固定） ----------
+      c.strokeStyle = col('--warn', '#f59e0b');
+      c.lineWidth = 3; c.lineCap = 'round';
+      const aw = R * 0.42, ah = R * 0.07;
+      c.beginPath();
+      c.moveTo(cx - aw, cy); c.lineTo(cx - aw * 0.35, cy); c.lineTo(cx - aw * 0.35, cy + ah);
+      c.moveTo(cx + aw, cy); c.lineTo(cx + aw * 0.35, cy); c.lineTo(cx + aw * 0.35, cy + ah);
+      c.stroke();
+      c.fillStyle = col('--warn', '#f59e0b');
+      c.beginPath(); c.arc(cx, cy, 3, 0, Math.PI * 2); c.fill();
+      c.lineCap = 'butt';
+
+      // ---------- 航向带 ----------
+      const hdY = hdgH * 0.5;
+      c.save();
+      c.beginPath(); c.rect(tapeW, 0, w - tapeW * 2, hdgH); c.clip();
+      const hpp = (w - tapeW * 2) / 90;      // 每度像素
+      c.strokeStyle = light ? 'rgba(20,40,70,.7)' : 'rgba(233,238,251,.7)';
+      c.fillStyle = c.strokeStyle;
+      c.lineWidth = 1.2;
+      c.font = `${Math.min(13, Math.max(9, hdgH * 0.34))}px "Cascadia Mono",Consolas,monospace`;
+      c.textAlign = 'center';
+      const bw = Math.max(58, hdgH * 2.2);   // 读数框宽度，刻度要避开它
+      for (let d = -180; d <= 540; d += 5) {
+        const x = cx + (d - yaw) * hpp;
+        if (x < tapeW + 6 || x > w - tapeW - 6) continue;
+        if (Math.abs(x - cx) < bw / 2 + 14) continue;   // 避开读数框
+        const dd = ((d % 360) + 360) % 360;
+        const major = dd % 10 === 0;
+        c.beginPath();
+        c.moveTo(x, hdgH - (major ? hdgH * 0.30 : hdgH * 0.16));
+        c.lineTo(x, hdgH);
+        c.stroke();
+        if (dd % 30 === 0) {
+          const nm = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[dd];
+          const label = nm || String(dd);
+          const tw = c.measureText(label).width;
+          // 标签整体必须在带内，否则会被裁成半截
+          if (x - tw / 2 > tapeW + 4 && x + tw / 2 < w - tapeW - 4) {
+            c.fillText(label, x, hdgH * 0.46);
+          }
+        }
+      }
+      c.restore();
+      // 航向读数框
+      c.fillStyle = light ? '#ffffff' : '#0b1220';
+      c.strokeStyle = col('--cyan', '#22d3ee');
+      c.lineWidth = 1.4;
+      const bh = hdgH * 0.66;
+      c.beginPath();
+      if (c.roundRect) c.roundRect(cx - bw / 2, hdgH - bh - 2, bw, bh, 5);
+      else c.rect(cx - bw / 2, hdgH - bh - 2, bw, bh);
+      c.fill(); c.stroke();
+      c.fillStyle = col('--cyan', '#22d3ee');
+      c.font = `600 ${Math.max(11, hdgH * 0.46)}px "Cascadia Mono",Consolas,monospace`;
+      c.textAlign = 'center';
+      c.fillText(`${(((yaw % 360) + 360) % 360).toFixed(0)}°`, cx, hdgH - bh * 0.26 - 2);
+      void hdY;
+
+      // ---------- 速度带（左）/ 高度带（右） ----------
+      const tape = (x, w2, val, step, major, label, color) => {
+        const y0 = hdgH + 6, y1 = h - 6, hh = y1 - y0;
+        c.fillStyle = light ? 'rgba(255,255,255,.82)' : 'rgba(10,16,28,.82)';
+        c.fillRect(x, y0, w2, hh);
+        c.save();
+        c.beginPath(); c.rect(x, y0, w2, hh); c.clip();
+        const ppx = hh / (step * 12);
+        const mid = y0 + hh / 2;
+        c.strokeStyle = light ? 'rgba(20,40,70,.6)' : 'rgba(233,238,251,.6)';
+        c.fillStyle = c.strokeStyle;
+        c.lineWidth = 1;
+        c.font = `${Math.min(13, Math.max(9, w2 * 0.24))}px "Cascadia Mono",Consolas,monospace`;
+        c.textAlign = 'right';
+        const bh2 = Math.max(20, hh * 0.12);
+        const start = Math.floor((val - step * 6) / step) * step;
+        for (let v = start; v <= val + step * 6; v += step) {
+          const y = mid - (v - val) * ppx;
+          const isMajor = Math.abs(v / major - Math.round(v / major)) < 1e-6;
+          c.beginPath();
+          c.moveTo(x + w2 - (isMajor ? w2 * 0.34 : w2 * 0.18), y);
+          c.lineTo(x + w2, y);
+          c.stroke();
+          // 标签避开当前值读数框与顶部标题
+          if (isMajor && Math.abs(y - mid) > bh2 * 0.9 && y > y0 + 22 && y < y1 - 6) {
+            c.fillText(String(v), x + w2 - w2 * 0.4, y + 3);
+          }
+        }
+        c.restore();
+        // 当前值框
+        c.fillStyle = light ? '#ffffff' : '#0b1220';
+        c.strokeStyle = color; c.lineWidth = 1.4;
+        c.beginPath();
+        if (c.roundRect) c.roundRect(x + 2, mid - bh2 / 2, w2 - 4, bh2, 5);
+        else c.rect(x + 2, mid - bh2 / 2, w2 - 4, bh2);
+        c.fill(); c.stroke();
+        c.fillStyle = color;
+        c.font = `600 ${Math.min(18, Math.max(10, w2 * 0.28))}px "Cascadia Mono",Consolas,monospace`;
+        c.textAlign = 'center';
+        c.fillText(val.toFixed(1), x + w2 / 2, mid + 4);
+        c.fillStyle = light ? 'rgba(20,40,70,.55)' : 'rgba(233,238,251,.55)';
+        c.font = `${Math.min(12, Math.max(9, w2 * 0.22))}px "Segoe UI",sans-serif`;
+        c.textAlign = 'center';
+        c.fillText(label, x + w2 / 2, y0 + 13);
+      };
+      tape(0, tapeW, gs, 0.5, 2, '地速 m/s', col('--cyan', '#22d3ee'));
+      tape(w - tapeW, tapeW, altM, 1, 5, '高度 m', col('--ok', '#22c55e'));
+
+      // 升降速度指示（高度带旁的小箭头条）
+      const vx = w - tapeW - 10, vy0 = hdgH + 10, vh = h - hdgH - 20;
+      c.strokeStyle = light ? 'rgba(20,40,70,.35)' : 'rgba(233,238,251,.35)';
+      c.lineWidth = 1;
+      c.beginPath(); c.moveTo(vx, vy0); c.lineTo(vx, vy0 + vh); c.stroke();
+      const vm = Math.max(-5, Math.min(5, vspd));
+      const vy = vy0 + vh / 2 - (vm / 5) * (vh / 2);
+      c.fillStyle = Math.abs(vspd) > 2 ? col('--warn', '#f59e0b') : col('--ok', '#22c55e');
+      c.beginPath();
+      c.moveTo(vx - 7, vy); c.lineTo(vx, vy - 5); c.lineTo(vx, vy + 5);
+      c.closePath(); c.fill();
+      c.font = `${Math.max(9, tapeW * 0.22)}px "Cascadia Mono",Consolas,monospace`;
+      c.textAlign = 'right';
+      c.fillText(`${vspd >= 0 ? '+' : ''}${vspd.toFixed(1)}`, vx - 9, vy + 3);
+    }
+
+    const off = ctx.onTick(draw);
+    const onResize = () => draw();
+    window.addEventListener('resize', onResize);
+    const timer = setInterval(draw, 100);
+    draw();
+    return () => { off(); clearInterval(timer); window.removeEventListener('resize', onResize); };
+  },
+};

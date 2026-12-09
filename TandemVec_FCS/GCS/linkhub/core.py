@@ -1,0 +1,908 @@
+# -*- coding: utf-8 -*-
+"""LinkHub 核心：独占串口，解析 AnoCom 帧，多路 UDP 分发，回程写串口。
+
+@file    linkhub/core.py
+@module  GCS/LinkHub（链路中枢）
+@brief   单进程独占串口，把 AnoCom 帧同时分发给本机 GCS、本机匿名助手、
+         局域网广播，并保留 UDP->串口 的回程命令通道；对外提供状态/遥测快照。
+@details 输入：串口字节流、UDP 命令包；处理：按 AB 帧边界切帧、聚合、分发；
+         输出：UDP 数据报、帧率/校验/回程统计、按功能码解码的最新遥测。
+@theory  N/A（链路转发与协议解码，不做物理建模）
+@ref     PROTOCOL-001 §1（帧格式）、COMM-001 §3（频率表）、
+         GCS/docs/GCS-扩展指南.md（UDP 链路）
+@frame   N/A
+@units   帧率 Hz、字节率 B/s、聚合 ms
+@note    ★ 串口只能有一个读者：本进程运行期间，匿名助手与 GCS 都不能直接开 COM。
+  ★ Windows 上向无人监听的端口 sendto 会收到 ICMP Port Unreachable，之后每次
+    recvfrom 抛 WSAECONNRESET；收发必须分两个 socket（收只收、发只发）。
+  ★ 回程源端口不固定，消费端需显式指定目标 127.0.0.1:<cmd_port>，
+    例如 GCS 用 udp:19001@127.0.0.1:19000。
+"""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from collections import deque
+from pathlib import Path
+import sys
+
+# 复用 GCS 的协议正本与解码表（PC 侧唯一事实源）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
+import anocom  # noqa: E402
+
+try:
+    import serial
+except ImportError:  # pragma: no cover
+    serial = None
+
+
+def split_frames(buf: bytes):
+    """按 AnoCom 帧边界切完整帧。
+
+    @brief  返回 (完整帧 bytes 列表, 校验失败数, 已消费字节数)
+    @note   半帧留在缓冲等下一块；校验失败按帧长跳过，不在帧内重同步。
+    """
+    out, bad, i, n = [], 0, 0, len(buf)
+    while i + 8 <= n:
+        if buf[i] != 0xAB:
+            i += 1
+            continue
+        length = buf[i + 4] | (buf[i + 5] << 8)
+        end = i + 6 + length + 2
+        if end > n:
+            break
+        if (sum(buf[i:end - 2]) & 0xFF) == buf[end - 2]:
+            out.append(bytes(buf[i:end]))
+        else:
+            bad += 1
+        i = end
+    return out, bad, i
+
+
+class LinkCore:
+    """链路中枢：串口 -> 解析 -> 多路 UDP；UDP 命令 -> 串口。"""
+
+    def __init__(
+        self,
+        port: str,
+        baud: int = 921600,
+        udp_local: int = 19001,
+        udp_assistant: int = 19003,
+        udp_broadcast: int = 19002,
+        udp_cmd: int = 19000,
+        enable_broadcast: bool = True,
+        agg_ms: float = 10.0,
+        poll_ms: float = 1.0,
+    ):
+        self.port = port
+        self.baud = baud
+        self.udp_local = udp_local
+        self.udp_assistant = udp_assistant
+        self.udp_broadcast = udp_broadcast
+        self.udp_cmd = udp_cmd
+        self.enable_broadcast = enable_broadcast
+        self.agg_ms = agg_ms
+        self.poll_ms = poll_ms
+
+        self._ser = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+        # 统计
+        self._bytes_total = 0
+        self._frames_total = 0
+        self._bad_total = 0
+        self._pkt_total = 0
+        self._cmd_written = 0
+        self._started_at = 0.0
+        self._fps_window: deque[float] = deque(maxlen=4000)
+
+        # 最新解码值：功能码 -> dict
+        self._latest: dict[int, dict] = {}
+        self._funcs: dict[int, int] = {}
+        self._last_rx_ms = 0.0
+        self._last_error = ''
+
+        # 参数请求等待：命令发出后由读线程把匹配帧塞进来
+        self._waiters: list[dict] = []
+
+        # 历史采样（10Hz，供前端刷新/重连后回填曲线）
+        self._history: deque[dict] = deque(maxlen=1200)
+
+        # 全通道时序缓冲：字段名 -> deque[(t, v)]，供频谱/统计/阶跃响应分析。
+        # 容量 20000：实时 50Hz 下约 400 s，回放灌数据时能装下一次完整飞行。
+        self._hist: dict[str, deque] = {}
+        self._hist_maxlen = 20000
+
+        # 运行模式：telemetry（AnoCom 帧）| dbg（固件文本台，二者互斥）
+        self._mode = 'telemetry'
+        self._dbg = None
+        self._dbg_lines: deque[str] = deque(maxlen=2000)
+        self._calib: dict = {}
+        self._calib_assess: dict = {}
+
+        # 功能模块开关（见 modules.py）；relay 恒开
+        self.modules: set[str] = {'relay'}
+
+        # hex 原始字节监听（诊断用，独立于模块开关）
+        self._hex_on = False
+        self._hex_buf = bytearray()
+
+        # 报警引擎（复用 GCS 的规则与阈值，事件历史在服务端，切页不丢）
+        self._alarms = None
+        self._alarm_prev_ts = 0.0
+        self._alarm_events: deque[dict] = deque(maxlen=500)
+
+        # 记录器（CSV）与回放源
+        self._recorder = None
+        self._replay = None
+        self._replay_thread = None
+        self._replay_speed = 0.5
+        self._replay_snap: dict = {}
+
+        self._rx_sock = None
+        self._tx_sock = None
+        self._threads: list[threading.Thread] = []
+
+    # ---------- 生命周期 ----------
+    def start(self) -> None:
+        """@brief 打开串口与 UDP 端口，启动读线程与回程线程"""
+        if serial is None:
+            raise RuntimeError('缺少 pyserial：py -3.12 -m pip install pyserial')
+        if self._ser and self._ser.is_open:
+            return
+
+        self._ser = serial.Serial(self.port, self.baud, timeout=0.05)
+        try:
+            self._ser.rts = True
+            self._ser.dtr = True
+        except Exception:
+            pass
+
+        self._rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._rx_sock.bind(('', self.udp_cmd))
+        self._rx_sock.settimeout(0.2)
+
+        self._tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+
+        self._stop.clear()
+        self._started_at = time.time()
+        self._threads = [
+            threading.Thread(target=self._read_loop, name='link-read', daemon=True),
+            threading.Thread(target=self._cmd_loop, name='link-cmd', daemon=True),
+            threading.Thread(target=self._hist_loop, name='link-hist', daemon=True),
+        ]
+        for t in self._threads:
+            t.start()
+
+    def stop(self) -> None:
+        """@brief 停止线程并释放串口与 UDP 端口"""
+        self._stop.set()
+        for t in self._threads:
+            t.join(timeout=1.0)
+        self._threads = []
+        for s in (self._rx_sock, self._tx_sock):
+            try:
+                if s:
+                    s.close()
+            except Exception:
+                pass
+        self._rx_sock = self._tx_sock = None
+        try:
+            if self._ser:
+                self._ser.close()
+        except Exception:
+            pass
+        self._ser = None
+
+    @property
+    def running(self) -> bool:
+        return bool(self._ser and self._ser.is_open)
+
+    # ---------- 读线程 ----------
+    def _read_loop(self) -> None:
+        buf = b''
+        pending: list[bytes] = []
+        pending_bytes = 0
+        last_flush = time.perf_counter()
+        agg = self.agg_ms / 1000.0
+
+        while not self._stop.is_set():
+            try:
+                n = self._ser.in_waiting if self.poll_ms > 0 else 0
+                chunk = self._ser.read(n) if n else (b'' if self.poll_ms > 0 else self._ser.read(512))
+                if not chunk and self.poll_ms > 0:
+                    time.sleep(self.poll_ms / 1000.0)
+                    chunk = b''
+            except Exception as exc:  # 驱动层异常：记录并退出，避免空转
+                with self._lock:
+                    self._last_error = f'读串口异常: {exc}'
+                break
+
+            if not chunk:
+                continue
+
+            # hex 监听：累积原始字节（诊断用，与解析路径无关）
+            if self._hex_on:
+                with self._lock:
+                    if len(self._hex_buf) < 65536:
+                        self._hex_buf.extend(chunk)
+
+            # ---- DBG 模式：固件发的是文本行，不是 AnoCom 帧，不能切帧也不分发 ----
+            if self._mode == 'dbg':
+                with self._lock:
+                    self._bytes_total += len(chunk)
+                    self._last_rx_ms = time.time() * 1000.0
+                self._dbg_feed(chunk)
+                continue
+
+            # ---- 纯中转（monitor 关）：不切帧不解码，字节直接聚合转发 ----
+            if 'monitor' not in self.modules:
+                pending.append(chunk)
+                pending_bytes += len(chunk)
+                with self._lock:
+                    self._bytes_total += len(chunk)
+                    self._last_rx_ms = time.time() * 1000.0
+                now = time.perf_counter()
+                if (agg <= 0 or now - last_flush >= agg or pending_bytes >= 900):
+                    payload = b''.join(pending)
+                    for target in self._targets():
+                        try:
+                            self._tx_sock.sendto(payload, target)
+                        except OSError as exc:
+                            with self._lock:
+                                self._last_error = f'UDP 发送失败: {exc}'
+                    with self._lock:
+                        self._pkt_total += 1
+                    pending.clear()
+                    pending_bytes = 0
+                    last_flush = now
+                continue
+
+            buf += chunk
+            frames, bad, consumed = split_frames(buf)
+            buf = buf[consumed:]
+            now_s = time.time()
+            with self._lock:
+                self._bad_total += bad
+                self._bytes_total += len(chunk)
+                self._frames_total += len(frames)
+                self._last_rx_ms = now_s * 1000.0
+                for _ in frames:
+                    self._fps_window.append(now_s)
+            for raw in frames:
+                pending.append(raw)
+                pending_bytes += len(raw)
+                self._ingest_frame(raw)
+
+            now = time.perf_counter()
+            fire = bool(pending) and (
+                agg <= 0 or now - last_flush >= agg or pending_bytes >= 900
+            )
+            if fire:
+                payload = b''.join(pending)
+                for target in self._targets():
+                    try:
+                        self._tx_sock.sendto(payload, target)
+                    except OSError as exc:
+                        with self._lock:
+                            self._last_error = f'UDP 发送失败: {exc}'
+                with self._lock:
+                    self._pkt_total += 1
+                pending.clear()
+                pending_bytes = 0
+                last_flush = now
+
+    def _targets(self):
+        targets = [('127.0.0.1', self.udp_local), ('127.0.0.1', self.udp_assistant)]
+        if self.enable_broadcast:
+            targets.append(('255.255.255.255', self.udp_broadcast))
+        return targets
+
+    # ---------- 回程线程 ----------
+    def _cmd_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data, _ = self._rx_sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                with self._lock:
+                    self._last_error = f'回程接收告警: {exc}'
+                continue
+            if not data:
+                continue
+            try:
+                self._ser.write(data)
+                self._ser.flush()
+                with self._lock:
+                    self._cmd_written += 1
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = f'回程写串口失败: {exc}'
+
+    # ---------- 历史采样 ----------
+    def _hist_loop(self) -> None:
+        """@brief 10Hz 采样姿态/高度/速度，供前端刷新或重连后回填曲线"""
+        while not self._stop.is_set():
+            time.sleep(0.1)
+            with self._lock:
+                att = self._latest.get(anocom.FUNC_ATTITUDE_EULER, {})
+                alt = self._latest.get(anocom.FUNC_ALTITUDE_DATA, {})
+                vel = self._latest.get(anocom.FUNC_FLIGHT_SPEED, {})
+                cutoff = time.time() - 1.0
+                while self._fps_window and self._fps_window[0] < cutoff:
+                    self._fps_window.popleft()
+                fps = float(len(self._fps_window))
+                alt_m = alt.get('alt_fu_m')
+                if not alt_m:
+                    alt_m = alt.get('alt_bar_m')
+                self._history.append({
+                    'ts': round(time.time(), 3),
+                    'roll': att.get('roll_deg'),
+                    'pitch': att.get('pitch_deg'),
+                    'yaw': att.get('heading_deg'),
+                    'alt': alt_m,
+                    'vz': vel.get('vel_up_ms'),
+                    'fps': fps,
+                })
+
+    def history(self, n: int = 600) -> list:
+        """@brief 返回最近 n 个采样点（时间顺序）"""
+        with self._lock:
+            return list(self._history)[-n:]
+
+    # ---------- 帧入库 ----------
+    def _ingest_frame(self, raw: bytes) -> None:
+        """@brief 记录功能码计数与解码快照，写时序缓冲、喂报警与记录器，
+        并唤醒等待中的参数请求"""
+        try:
+            frames, _ = anocom.extract_frames(raw)
+        except Exception:
+            frames = []
+        for f in frames:
+            if not f.valid:
+                continue
+            with self._lock:
+                self._funcs[f.func] = self._funcs.get(f.func, 0) + 1
+            try:
+                dec = anocom.decode_frame(f)
+            except Exception:
+                dec = None
+            if dec:
+                with self._lock:
+                    self._latest[f.func] = dec
+                if 'monitor' in self.modules:
+                    self._record_hist(dec)
+                if 'alarm' in self.modules:
+                    self._feed_alarms()
+                if 'record' in self.modules:
+                    self._write_record()
+            # 唤醒参数请求（持续收集，批量读参数时要收多帧）
+            with self._lock:
+                for w in self._waiters:
+                    if w['func'] == f.func:
+                        w['frames'].append(f)
+                        w['hit'] = True
+                        w['event'].set()
+
+    # ---------- 时序缓冲 ----------
+    def _record_hist(self, dec: dict, ts: float | None = None) -> None:
+        """@brief 把一份解码结果里的数值字段写进时序缓冲
+
+        @param ts 采样时间（Unix 秒）；回放时必须传记录里的原始时间戳，
+                  否则算出来的采样率是墙钟假值，频域分析全错。
+        """
+        now = time.time() if ts is None else float(ts)
+        with self._lock:
+            for k, v in dec.items():
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    continue
+                dq = self._hist.get(k)
+                if dq is None:
+                    dq = deque(maxlen=self._hist_maxlen)
+                    self._hist[k] = dq
+                dq.append((now, float(v)))
+
+    def hist_series(self, channels: list[str], n: int = 2000) -> dict:
+        """@brief 取若干通道最近 n 个点：{通道: [[t, v], ...]}"""
+        out = {}
+        with self._lock:
+            for name in channels:
+                dq = self._hist.get(name)
+                if dq:
+                    out[name] = [[round(t, 3), v] for t, v in list(dq)[-n:]]
+        return out
+
+    def hist_raw(self, channel: str) -> list:
+        """@brief 取单通道原始 [(t, v)] 序列（分析模块用）"""
+        with self._lock:
+            dq = self._hist.get(channel)
+            return list(dq) if dq else []
+
+    def hist_channels(self, min_len: int = 20) -> list[dict]:
+        """@brief 列出样本数足够的通道"""
+        with self._lock:
+            return [{'name': k, 'n': len(dq)}
+                    for k, dq in sorted(self._hist.items()) if len(dq) >= min_len]
+
+    def clear_hist(self) -> None:
+        """@brief 清空时序缓冲（开始回放前必须清，否则新旧数据混在一起没法分析）"""
+        with self._lock:
+            self._hist.clear()
+            self._history.clear()
+
+    # ---------- 报警 ----------
+    def _feed_alarms(self) -> None:
+        if self._alarms is None:
+            return
+        now = time.time()
+        try:
+            with self._lock:
+                snap = dict(self._latest)
+            evs = self._alarms.feed(snap,
+                                    link_age_s=(now - self._alarm_prev_ts)
+                                    if self._alarm_prev_ts else None,
+                                    now=now)
+        except Exception:
+            evs = []
+        self._alarm_prev_ts = now
+        if evs:
+            with self._lock:
+                for ev in evs:
+                    self._alarm_events.append({**ev, 'ts': round(now, 3)})
+
+    def alarms_state(self) -> dict:
+        """@brief 报警引擎状态 + 事件历史（切页不丢）"""
+        if self._alarms is None:
+            return {'enabled': False, 'events': [], 'active': [], 'thresholds': {}}
+        try:
+            snap = self._alarms.snapshot()
+        except Exception:
+            snap = {}
+        with self._lock:
+            events = list(self._alarm_events)
+        return {'enabled': True, **snap, 'events': events}
+
+    def alarms_clear(self) -> None:
+        with self._lock:
+            self._alarm_events.clear()
+        if self._alarms is not None:
+            try:
+                self._alarms.clear_events()
+            except Exception:
+                pass
+
+    def enable_alarms(self) -> None:
+        """@brief 启用报警引擎（复用 GCS 的规则与阈值）"""
+        try:
+            import alarms as gcs_alarms
+            self._alarms = gcs_alarms.AlarmEngine()
+        except Exception as exc:
+            self._last_error = f'报警引擎不可用: {exc}'
+
+    # ---------- 记录 ----------
+    def _write_record(self) -> None:
+        rec = self._recorder
+        if rec is None or self._replay is not None:
+            return
+        try:
+            with self._lock:
+                snap = dict(self._latest)
+            rec.write(snap)
+        except Exception:
+            pass
+
+    def record_start(self, path: str) -> str:
+        """@brief 开始把遥测快照写 CSV"""
+        from datalog import CsvRecorder
+        self.record_stop()
+        self._recorder = CsvRecorder(path)
+        self._recorder.start()
+        return path
+
+    def record_stop(self) -> None:
+        rec = self._recorder
+        self._recorder = None
+        if rec is not None:
+            try:
+                rec.stop()
+            except Exception:
+                pass
+
+    def record_state(self) -> dict:
+        rec = self._recorder
+        return {'on': bool(rec and getattr(rec, 'active', False)),
+                'file': getattr(rec, 'path', None) if rec else None}
+
+    # ---------- 回放 ----------
+    def replay_start(self, path: str, speed: float = 0.5) -> dict:
+        """@brief 回放 CSV / tlog / bin：按记录里的原始时间戳把数据灌进时序缓冲
+
+        @param speed 0=最快（纯灌数据给分析），1.0=原始速率，2.0=两倍
+        @note  回放前清空时序缓冲：不清的话上一段实时数据和这次回放混在
+                同一个缓冲里，频谱与统计结果没有意义。
+        """
+        from datalog import ReplaySource, TlogReplaySource
+        self.replay_stop()
+        self.record_stop()
+        p = Path(path)
+        if not p.is_file():
+            raise RuntimeError(f'文件不存在: {path}')
+        is_tlog = p.suffix.lower() in ('.tlog', '.bin')
+        src = TlogReplaySource(str(p)) if is_tlog else ReplaySource(str(p))
+        src.open()
+        self.clear_hist()
+        self._replay = src
+        self._replay_speed = max(0.0, min(50.0, float(speed)))
+        self._replay_thread = threading.Thread(
+            target=self._replay_loop, name='link-replay', daemon=True)
+        self._replay_thread.start()
+        return {'on': True, 'file': p.name, 'speed': self._replay_speed}
+
+    def replay_stop(self) -> None:
+        src = self._replay
+        self._replay = None
+        with self._lock:
+            self._replay_snap = {}
+        if src is not None:
+            try:
+                src.close()
+            except Exception:
+                pass
+
+    def replay_state(self) -> dict:
+        src = self._replay
+        if src is None:
+            return {'on': False, 'file': None, 'speed': self._replay_speed}
+        prog = {}
+        try:
+            if hasattr(src, 'progress'):
+                prog = src.progress()
+        except Exception:
+            prog = {}
+        return {'on': True, 'speed': self._replay_speed, **prog}
+
+    def _replay_loop(self) -> None:
+        src = self._replay
+        if src is None:
+            return
+        t_last = None
+        n = 0
+        while self._replay is src:
+            try:
+                row = src.next_row()
+            except Exception:
+                break
+            if row is None:
+                break
+            t_now = row.get('t_ms')
+            if t_last is not None and t_now is not None and self._replay_speed > 0:
+                dt = (t_now - t_last) / 1000.0
+                if dt > 0:
+                    time.sleep(max(0.0, dt / max(0.01, self._replay_speed)))
+            t_last = t_now
+            snap = {k: v for k, v in row.items() if v is not None}
+            ts = (float(t_now) / 1000.0) if t_now else None
+            # 回放数据按字段名进时序缓冲（与实时同一入口，频域分析才成立）
+            self._record_hist(snap, ts=ts)
+            with self._lock:
+                self._replay_snap = snap
+            n += 1
+        self.replay_stop()
+
+    # ---------- 模块开关 ----------
+    def set_modules(self, requested: list[str]) -> dict:
+        """@brief 切换功能模块组合（自动补齐或拒绝依赖）
+
+        @param requested 想要的模块 id 列表
+        @return {'modules': [...], 'rejected': [...]}
+        """
+        from . import modules as M
+        final, rejected = M.resolve(list(requested or []))
+        self.modules = set(final)
+        # 关闭 monitor 时清空解码态，避免界面显示冻结的旧数据
+        if 'monitor' not in self.modules:
+            with self._lock:
+                self._latest.clear()
+                self._hist.clear()
+                self._history.clear()
+            self.record_stop()
+        if 'alarm' not in self.modules:
+            self._alarms = None
+        elif self._alarms is None:
+            self.enable_alarms()
+        if 'diag' not in self.modules and self._mode == 'dbg':
+            self.dbg_exit()
+        return {'modules': final, 'rejected': rejected}
+
+    def modules_state(self) -> dict:
+        from . import modules as M
+        return {'enabled': [m for m in M.ALL_IDS if m in self.modules],
+                'all': M.describe()}
+
+    # ---------- 校准（磁标定向导） ----------
+    def calib_wizard(self) -> list[dict]:
+        from calibration import MAG_WIZARD
+        return MAG_WIZARD
+
+    def calib_step(self, step_id: str) -> dict:
+        """@brief 执行某一步校准：进 DBG、发命令、等固件回传"""
+        from calibration import MAG_WIZARD, assess_magcal
+        step = next((s for s in MAG_WIZARD if s['id'] == step_id), None)
+        if step is None:
+            raise RuntimeError(f'未知步骤 {step_id}')
+        if 'calib' not in self.modules:
+            raise RuntimeError('校准模块未启用')
+        with self._lock:
+            self._calib = {}
+            self._calib_assess = {}
+        if self._mode != 'dbg':
+            self.dbg_enter()
+            time.sleep(0.4)
+        self.dbg_cmd(step['cmd'])
+        return {'id': step_id, 'phase': 'sent', 'cmd': step['cmd']}
+
+    def calib_state(self) -> dict:
+        with self._lock:
+            return {'data': dict(self._calib), 'assess': dict(self._calib_assess)}
+
+    def calib_reset(self) -> None:
+        with self._lock:
+            self._calib = {}
+            self._calib_assess = {}
+
+    # ---------- hex 原始字节监听 ----------
+    def hex_watch(self, on: bool) -> None:
+        """@brief 开关原始字节转储（排障用：一眼分清没数据/乱码/DBG 文本/AnoCom 帧）"""
+        self._hex_on = bool(on)
+        with self._lock:
+            self._hex_buf.clear()
+
+    def hex_take(self, max_bytes: int = 512) -> dict:
+        """@brief 取走累积的原始字节，返回 hex 与 ASCII 转储"""
+        with self._lock:
+            chunk = bytes(self._hex_buf[:max_bytes])
+            del self._hex_buf[:max_bytes]
+        return {
+            'hex': ' '.join(f'{b:02x}' for b in chunk),
+            'ascii': ''.join(chr(b) if 32 <= b < 127 else '·' for b in chunk),
+            'n': len(chunk),
+        }
+
+    # ---------- 设备信息 ----------
+    def request_device_info(self, timeout: float = 1.0) -> dict | None:
+        """@brief 读设备信息帧（0xE0 CMD 0x00 → 固件回 0xE3）"""
+        if not self.running:
+            return None
+        frame = anocom.encode_frame(anocom.FUNC_PARAM_CMD, bytes([0x00, 0, 0, 0, 0]))
+        got = self.request_many([frame], [anocom.FUNC_DEVICE_INFO], timeout)
+        frames = got.get(anocom.FUNC_DEVICE_INFO, [])
+        for f in frames:
+            dec = anocom.decode_device_info(f.payload)
+            if dec:
+                return dec
+        return None
+
+    # ---------- DBG 文本台 ----------
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    def dbg_enter(self) -> bool:
+        """@brief 进入固件 DBG 文本台（此后固件停发遥测，UDP 分发同步暂停）"""
+        if not self.running:
+            return False
+        if 'diag' not in self.modules:
+            raise RuntimeError('诊断模块未启用（设置 → 功能模块里打开「固件诊断」）')
+        from blackbox import DbgSession
+        if self._dbg is None:
+            self._dbg = DbgSession(self.send_raw)
+        self._dbg.reset_export()
+        self._dbg.enter()
+        self._mode = 'dbg'
+        return True
+
+    def dbg_exit(self) -> bool:
+        """@brief 退出 DBG 回到遥测"""
+        if self._dbg is None:
+            self._mode = 'telemetry'
+            return True
+        self._dbg.reset_export()
+        self._dbg.exit()
+        self._mode = 'telemetry'
+        return True
+
+    def dbg_cmd(self, line: str) -> bool:
+        if self._mode != 'dbg' or self._dbg is None:
+            return False
+        self._dbg.send_cmd(line)
+        return True
+
+    def _dbg_feed(self, chunk: bytes) -> None:
+        sess = self._dbg
+        if sess is None:
+            return
+        try:
+            sess.feed(chunk)
+            text = sess.drain_text()
+        except Exception:
+            return
+        if not text:
+            return
+        with self._lock:
+            for line in text.split('\n'):
+                if line.strip():
+                    self._dbg_lines.append(line.rstrip('\r'))
+        # 顺手喂给磁标定解析器：向导不需要用户自己在控制台里找数字
+        try:
+            from calibration import parse_magcal_line, assess_magcal
+            for line in text.split('\n'):
+                if parse_magcal_line(line, self._calib):
+                    with self._lock:
+                        self._calib_assess = assess_magcal(self._calib)
+        except Exception:
+            pass
+
+    def dbg_lines(self, n: int = 200) -> list[str]:
+        with self._lock:
+            return list(self._dbg_lines)[-n:]
+
+    def dbg_clear(self) -> None:
+        with self._lock:
+            self._dbg_lines.clear()
+
+    # ---------- 黑匣子 ----------
+    def flash_export(self, start: int, count: int, timeout: float = 0.0) -> bytes:
+        """@brief 分片导出 Flash 记录（每片 16 页，失败重试 3 次）
+
+        @param start 起始页；count 页数
+        @return 原始页字节；失败返回已取到的部分（可能为空）
+        @note  DAP-Link VCP 在大流量下会丢字节，实测 32 页以上必丢，
+                所以必须分片 + 按 n×2048B 长度校验。
+        """
+        if self._mode != 'dbg' or self._dbg is None:
+            raise RuntimeError('需要先进入 DBG 模式')
+        CHUNK = 16
+        total = bytearray()
+        page, remaining = start, count
+        while remaining > 0:
+            n = min(remaining, CHUNK)
+            got = None
+            for _ in range(3):
+                done = threading.Event()
+                piece: list[bytes] = []
+                self._dbg.start_export(
+                    page, n,
+                    lambda raw, p=piece, d=done: (p.append(raw), d.set()))
+                if done.wait(timeout or (2 + n * 0.02)) and piece and len(piece[0]) == n * 2048:
+                    got = piece[0]
+                    break
+            if got is None:
+                break
+            total.extend(got)
+            page += n
+            remaining -= n
+        return bytes(total)
+
+    # ---------- 对外查询 ----------
+    def status(self) -> dict:
+        now = time.time()
+        with self._lock:
+            uptime = max(0.0, now - self._started_at) if self._started_at else 0.0
+            # 最近 1 秒帧率
+            cutoff = now - 1.0
+            while self._fps_window and self._fps_window[0] < cutoff:
+                self._fps_window.popleft()
+            fps = float(len(self._fps_window))
+            frames = self._frames_total
+            head = {
+                'running': self.running,
+                'port': self.port,
+                'baud': self.baud,
+                'mode': self._mode,
+                'modules': sorted(self.modules),
+                'uptime_s': round(uptime, 1),
+                'bytes_total': self._bytes_total,
+                'frames_total': frames,
+                'bad_total': self._bad_total,
+                'fps': round(fps, 1),
+                'fps_avg': round(frames / uptime, 1) if uptime > 1 else 0.0,
+                'pkts_total': self._pkt_total,
+                'cmd_written': self._cmd_written,
+                'last_rx_age_ms': round(now * 1000.0 - self._last_rx_ms, 1) if self._last_rx_ms else None,
+                'last_error': self._last_error,
+                'udp': {
+                    'local': self.udp_local,
+                    'assistant': self.udp_assistant,
+                    'broadcast': self.udp_broadcast if self.enable_broadcast else None,
+                    'cmd': self.udp_cmd,
+                },
+            }
+            return head
+
+    def telemetry(self) -> dict:
+        """@brief 返回按功能码分组的最新解码值；回放中附加 replay 快照"""
+        with self._lock:
+            out = {str(k): v for k, v in sorted(self._latest.items())}
+            if self._replay_snap:
+                out['replay'] = dict(self._replay_snap)
+            return out
+
+    def functions(self) -> dict:
+        with self._lock:
+            out = {}
+            for func, count in sorted(self._funcs.items()):
+                out[str(func)] = {
+                    'count': count,
+                    'name': anocom.FUNC_NAMES.get(func, f'0x{func:02X}'),
+                }
+            return out
+
+    # ---------- 发送 ----------
+    def send_raw(self, data: bytes) -> int:
+        """@brief 原始字节写串口（调用方保证是完整帧）"""
+        if not self.running:
+            raise RuntimeError('链路未连接')
+        self._ser.write(data)
+        self._ser.flush()
+        return len(data)
+
+    def send_func(self, func: int, payload: bytes = b'') -> bytes:
+        frame = anocom.encode_frame(func, payload)
+        self.send_raw(frame)
+        return frame
+
+    def request(self, frame: bytes, want_func: int, timeout: float = 1.0, match=None):
+        """@brief 发一帧并等待指定功能码的回应
+
+        @param frame     要发送的完整帧
+        @param want_func 期待的回帧功能码
+        @param match     可选：payload 前缀匹配函数 (payload) -> bool
+        @return anocom.Frame 或 None（超时）
+        """
+        got = self.request_many([frame], [want_func], timeout)
+        frames = got.get(want_func, [])
+        if match:
+            frames = [f for f in frames if match(f.payload)]
+        return frames[0] if frames else None
+
+    def request_many(self, frames: list[bytes], funcs: list[int],
+                     timeout: float = 1.0, expect: int | None = None) -> dict[int, list]:
+        """@brief 连发多帧并收集多个功能码的回应（参数批量读用）
+
+        @param frames 要依次发送的完整帧
+        @param funcs  期待的回应功能码列表
+        @param expect 期望收到的回帧总数；None 表示收到任一帧即可返回
+        @return {func: [Frame, ...]}；超时未到的功能码对应空列表
+        """
+        waiters = []
+        for func in funcs:
+            w = {'func': func, 'frames': [], 'hit': False,
+                 'event': threading.Event()}
+            waiters.append(w)
+        with self._lock:
+            self._waiters.extend(waiters)
+        try:
+            for frame in frames:
+                self.send_raw(frame)
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                with self._lock:
+                    got = sum(len(w['frames']) for w in waiters)
+                if expect is not None:
+                    if got >= expect:
+                        break
+                elif got > 0:
+                    break
+                time.sleep(0.01)
+            with self._lock:
+                return {w['func']: list(w['frames']) for w in waiters}
+        finally:
+            with self._lock:
+                for w in waiters:
+                    if w in self._waiters:
+                        self._waiters.remove(w)

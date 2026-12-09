@@ -36,8 +36,9 @@ def series_stats(series: Series, t0: float | None = None,
     @return {ok, n, t0, t1, span, rms, peak_to_peak, mean, std,
              vmin, vmax, t_vmax, crest_factor}
 
-    @note crest_factor = |vmax| / rms，纯正弦约 1.414，方波接近 1。
+    @note crest_factor = max|v| / rms，纯正弦约 1.414，方波接近 1。
           它是"波形陡不陡"的快速判据：振动波形 crest 远大于 1.414 说明有冲击成分。
+          用绝对值最大的样本而不是 vmax：信号整体为负时 vmax 恒为 0，会算出无意义的 0。
     """
     if not series:
         return {'ok': False, 'reason': '没有数据'}
@@ -59,7 +60,10 @@ def series_stats(series: Series, t0: float | None = None,
     vmax = max(vals)
     t_vmax = next(t for t, v in sel if v == vmax)
     span = sel[-1][0] - sel[0][0]
-    crest = (abs(vmax) / rms) if rms > 1e-12 else None
+    # ★ 峰因素用「绝对值最大的样本」而不是 vmax：信号整体为负时（例如姿态角
+    #   一直停在 -0.09…0），vmax 恒为 0，会算出 crest=0 这种毫无意义的值。
+    vpeak = max(abs(v) for v in vals)
+    crest = (vpeak / rms) if rms > 1e-12 else None
 
     return {
         'ok': True,

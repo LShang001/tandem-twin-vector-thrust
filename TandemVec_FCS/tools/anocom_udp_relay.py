@@ -79,12 +79,18 @@ def main() -> int:
     ap.add_argument('--seconds', type=float, default=0.0, help='自测用：跑满即退出，0=一直跑')
     args = ap.parse_args()
 
-    # 收发同一 socket：bind cmd-port，接收端学到的对端即该端口
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    sock.bind(('', args.cmd_port))
-    sock.settimeout(0.2)
+    # ★ 收发分离：Windows 上只要向没人监听的端口 sendto，回程会收到 ICMP
+    #   Port Unreachable，之后每次 recvfrom 都抛 WSAECONNRESET（10054），
+    #   回程线程被打断且命令再也收不到；接收 socket 只收不发即可免疫。
+    rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    rx_sock.bind(('', args.cmd_port))
+    rx_sock.settimeout(0.2)
+
+    tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    # 源端口由系统分配：消费端必须显式指定回程目标 127.0.0.1:cmd_port，
+    # 例如 GCS 用 udp:19001@127.0.0.1:19000，不要依赖"学习对端"。
 
     ser = serial.Serial(args.port, args.baud, timeout=0.05)
     ser.rts = True
@@ -98,11 +104,13 @@ def main() -> int:
         nonlocal written
         while not stop.is_set():
             try:
-                data, _ = sock.recvfrom(4096)
+                data, _ = rx_sock.recvfrom(4096)
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError as exc:
+                # 端口不可达等瞬时错误不能退出线程（否则回程静默失效）
+                print(f'回程接收告警: {exc}', flush=True)
+                continue
             if data:
                 ser.write(data)
                 ser.flush()
@@ -146,9 +154,9 @@ def main() -> int:
             fire = bool(pending) and ((agg <= 0) or (now - last_flush >= agg) or pending_bytes >= 900)
             if fire:
                 payload = b''.join(pending)
-                sock.sendto(payload, ('127.0.0.1', args.local_port))
+                tx_sock.sendto(payload, ('127.0.0.1', args.local_port))
                 if not args.no_broadcast:
-                    sock.sendto(payload, ('255.255.255.255', args.broadcast_port))
+                    tx_sock.sendto(payload, ('255.255.255.255', args.broadcast_port))
                 pkt_total += 1
                 pending.clear()
                 pending_bytes = 0
@@ -166,7 +174,8 @@ def main() -> int:
         stop.set()
         time.sleep(0.05)
         ser.close()
-        sock.close()
+        rx_sock.close()
+        tx_sock.close()
         print(f'退出: 共 {frames_total} 帧 / {pkt_total} 包 / 校验失败 {bad_total} / 回程 {written}', flush=True)
     return 0
 
