@@ -237,6 +237,32 @@ function save(page, items) {
   try {
     localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, items }));
   } catch (e) { /* 隐私模式下不持久化，不影响使用 */ }
+  pushLayout(page, items);
+}
+
+// 跨设备同步：本地存一份 + 服务端存一份（防抖 600ms）。
+// 新设备/新浏览器没有本地存档时从服务端拉，打开就是同一套摆法。
+let syncTimer = 0;
+export function pushLayout(page, items) {
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    fetch('/api/layout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page, v: LAYOUT_VERSION, items }),
+    }).catch(() => { /* 服务不可达时本地仍可用 */ });
+  }, 600);
+}
+export async function pullLayouts() {
+  try {
+    const r = await fetch('/api/layout');
+    const d = await r.json();
+    for (const [page, rec] of Object.entries(d.layouts || {})) {
+      const k = KEY(page);
+      if (!localStorage.getItem(k) && rec && Array.isArray(rec.items)) {
+        localStorage.setItem(k, JSON.stringify({ v: rec.v ?? LAYOUT_VERSION, items: rec.items }));
+      }
+    }
+  } catch (e) { /* 离线时用本地/默认 */ }
 }
 
 export function resetLayout(page) {

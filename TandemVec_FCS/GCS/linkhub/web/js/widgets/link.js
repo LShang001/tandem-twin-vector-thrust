@@ -4,9 +4,10 @@
 import { num, esc, setText, put, copyText, toast } from '../core.js';
 
 const ROWS = [
-  ['port', '串口'], ['mode', '运行模式'], ['fps', '实时/平均帧率'],
+  ['port', '串口'], ['mode', '运行模式'], ['state', '链路状态'],
+  ['fps', '实时/平均帧率'],
   ['frames', '累计帧 / 校验失败'], ['age', '数据龄'], ['udp', 'UDP 分发'],
-  ['cmd', '回程命令端口'], ['rec', '记录 / 回放'],
+  ['tx', '各路发送 pkt'], ['cmd', '回程命令端口'], ['rec', '记录 / 回放'],
 ];
 
 export default {
@@ -26,10 +27,14 @@ export default {
       const rep = s.replay || {};
       setText(q('port'), `${s.port || '—'} @ ${s.baud || '—'}`);
       setText(q('mode'), s.mode === 'dbg' ? 'DBG 调试' : '遥测');
+      setText(q('state'), `${{ ok: '正常', stalled: '停滞', reconnecting: '重连中', down: '未连' }[s.link_state] || '—'}${s.reconnects ? ` · 重连${s.reconnects}次` : ''}`);
       setText(q('fps'), `${num(s.fps, 1)} / ${num(s.fps_avg, 1)} fps`);
       setText(q('frames'), `${s.frames_total ?? '—'} / ${s.bad_total ?? '—'}`);
       setText(q('age'), s.last_rx_age_ms == null ? '—' : num(s.last_rx_age_ms, 1) + ' ms');
       setText(q('udp'), `本机 ${u.local ?? '—'} · 助手 ${u.assistant ?? '—'} · 广播 ${u.broadcast ?? '—'}`);
+      const tx = s.udp_tx || {};
+      setText(q('tx'), Object.entries(tx).map(([k, v]) =>
+        `${k.replace('directed:', '定向')} ${v.pkts}`).join(' · ') || '—');
       setText(q('cmd'), `${u.cmd ?? '—'}（已写 ${s.cmd_written ?? 0} 次）`);
       setText(q('rec'), `${rec.on ? '录制中' : '未录制'} · ${rep.on ? '回放中' : '实时'}`);
       put(q('err'), s.last_error

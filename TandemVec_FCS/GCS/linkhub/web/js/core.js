@@ -324,6 +324,9 @@ function setLink(on) {
 export function linkHealth() {
   const s = state.status || {};
   if (!wsOn) return { cls: 'bad', txt: '服务断开', tip: 'WebSocket 未连接，服务可能已停' };
+  if (s.link_state === 'reconnecting') {
+    return { cls: 'warn', txt: '重连中', tip: `串口断链，自动重连第 ${s.reconnects || 0} 次，点灯查看诊断` };
+  }
   if (!s.running) return { cls: 'bad', txt: '串口未连', tip: '服务在跑但串口未连接，点灯查看诊断' };
   const age = s.last_rx_age_ms;
   if (age == null || age > 1500 || !(s.fps > 0)) {
@@ -810,6 +813,10 @@ async function boot() {
     const { syncRemoteWidgets } = await import('./registry.js');
     await syncRemoteWidgets();
   } catch (e) { /* 插件面板发现失败不影响内置面板 */ }
+  try {
+    const { pullLayouts } = await import('./layout.js');
+    await pullLayouts();
+  } catch (e) { /* 布局同步失败用本地/默认 */ }
   startWS();
   loadPorts(false);
 

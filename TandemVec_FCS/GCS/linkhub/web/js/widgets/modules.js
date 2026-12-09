@@ -8,9 +8,14 @@ export default {
     el.innerHTML = '<div data-k="root"></div>';
     const root = el.querySelector('[data-k=root]');
     let plugs = [];
+    let pair = null;
     const loadPlugs = async () => {
       try { plugs = (await ctx.api('/api/plugins')).plugins || []; }
       catch (e) { plugs = []; }
+    };
+    const loadPair = async () => {
+      try { pair = await ctx.api('/api/pairing'); }
+      catch (e) { pair = null; }
     };
 
     const render = () => {
@@ -67,6 +72,23 @@ export default {
                   <input data-pset="${esc(p.id)}:${esc(k)}" type="${s.type === 'boolean' ? 'checkbox' : s.type === 'number' ? 'number' : 'text'}"
                     value="${esc(s.default ?? '')}" style="max-width:140px"></label>`).join('')}
             </div>`).join('')}
+        </div>
+        <div class="hint" style="margin:12px 0 8px">
+          写保护：局域网（非回环）来源的写操作要带配对码；本机界面与 CLI 豁免，读操作全开放。
+        </div>
+        <div class="mod on">
+          <div class="mh">
+            <label class="switch">
+              <input type="checkbox" data-protect ${pair && pair.enabled ? 'checked' : ''}>
+              <span></span>
+            </label>
+            <b>非回环写保护</b>
+            <span class="cost">${pair ? '配对码 ' + esc(pair.code) : '读取中…'}</span>
+          </div>
+          <p>远端设备写参数/发帧/切模块时带请求头 X-LinkHub-Code: 配对码。CLI 加 --code。</p>
+          <div class="toolbar" style="margin:6px 0 0">
+            <button class="mini" data-copycode>复制配对码</button>
+          </div>
         </div>`;
     };
 
@@ -110,15 +132,31 @@ export default {
           plugins_settings: { [pid]: { [key]: val } } } })
           .then(() => ctx.toast('插件设置已保存'))
           .catch((e) => ctx.toast(e.message, 'err'));
+        return;
+      }
+      const pr = ev.target.closest('input[data-protect]');
+      if (pr) {
+        ctx.api('/api/config', { method: 'POST', body: { write_protect: pr.checked } })
+          .then(async () => {
+            ctx.toast(pr.checked ? '已开启非回环写保护' : '已关闭写保护（局域网可写）');
+            await loadPair(); render();
+          })
+          .catch((e) => ctx.toast(e.message, 'err'));
       }
     });
     root.addEventListener('click', (ev) => {
       const p = ev.target.closest('button[data-prof]');
       if (p) apply({ profile: p.dataset.prof }, `已切换到「${p.dataset.prof}」模式`);
+      if (ev.target.closest('button[data-copycode]') && pair) {
+        navigator.clipboard?.writeText(pair.code)
+          .then(() => ctx.toast('配对码已复制'))
+          .catch(() => ctx.toast(pair.code));
+      }
     });
 
     render();
     loadPlugs().then(render);
+    loadPair().then(render);
     return () => {};
   },
 };
