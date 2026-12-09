@@ -1,6 +1,7 @@
 node_modules/
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/permissions/
 dist/
 # 根 .gitignore 的 *.lock 会挡掉 Cargo.lock；二进制应用必须锁依赖版本
 !src-tauri/Cargo.lock
