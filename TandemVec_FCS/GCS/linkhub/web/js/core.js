@@ -76,7 +76,6 @@ export function loadUiPrefs() {
   for (const [k, cls] of Object.entries(UI_FLAGS)) {
     document.body.classList.toggle(cls, !!p[k]);
   }
-  applyUiScale();
 }
 export function toggleUiPref(key) {
   const cls = UI_FLAGS[key];
@@ -95,20 +94,99 @@ export function toggleUiPref(key) {
 // CSS zoom 挂根节点：字号/间距/面板整体等比缩放，容器查询与媒体断点跟着重排，
 // 不同分辨率的显示器调这一个值即可。按设备持久化，独立窗口共用同一份设置。
 const SCALE_KEY = 'linkhub.ui.scale';
-export function getUiScale() {
-  let v = 1;
-  try { v = Number(localStorage.getItem(SCALE_KEY)) || 1; } catch (e) { v = 1; }
-  return Math.max(0.7, Math.min(1.8, v));
+// 使用原始视口选择预设，调节应用缩放或拖侧栏时不会改变设备类别。
+export function displayProfile() {
+  const w = window.innerWidth, h = window.innerHeight;
+  if (w < 600) return 'phone';
+  if (matchMedia('(pointer:coarse)').matches || w < 1000) {
+    return w >= h ? 'landscape' : 'portrait';
+  }
+  return 'desktop';
+}
+function recommendedScale(profile) {
+  if (profile === 'landscape') return 0.90;
+  if (profile === 'portrait') return 0.95;
+  if (profile === 'desktop' && (window.innerWidth < 1550 || window.innerHeight < 850)) return 0.95;
+  return 1;
+}
+let appliedScale = 1;
+export function getUiScale() { return appliedScale; }
+
+const zoomControls = new Set();
+function updateZoomControls() {
+  for (const group of zoomControls) {
+    group.querySelector('[data-zoom=auto]').textContent = Math.round(appliedScale * 100) + '%';
+    group.querySelector('[data-zoom=less]').disabled = appliedScale <= 0.7;
+    group.querySelector('[data-zoom=more]').disabled = appliedScale >= 1.8;
+  }
 }
 export function applyUiScale() {
-  document.documentElement.style.zoom = String(getUiScale());
+  const profile = displayProfile();
+  const key = SCALE_KEY + '.' + profile;
+  let raw = null;
+  try {
+    raw = localStorage.getItem(key);
+    const legacy = localStorage.getItem(SCALE_KEY);
+    if (legacy !== null) {
+      if (raw === null) { raw = legacy; localStorage.setItem(key, raw); }
+      localStorage.removeItem(SCALE_KEY);
+    }
+  } catch { /* 无持久化也可使用自动比例 */ }
+  const value = raw === null ? NaN : Number(raw);
+  appliedScale = Number.isFinite(value) && value > 0
+    ? Math.max(0.7, Math.min(1.8, value)) : recommendedScale(profile);
+  const root = document.documentElement;
+  root.dataset.display = profile;
+  root.style.zoom = String(appliedScale);
+  root.style.setProperty('--ui-scale', String(appliedScale));
+  updateZoomControls();
 }
-export function setUiScale(v) {
-  const s = Math.max(0.7, Math.min(1.8, Math.round(v * 100) / 100));
-  try { localStorage.setItem(SCALE_KEY, String(s)); } catch (e) { /* 隐私模式 */ }
-  applyUiScale();
+export function setUiScale(value) {
+  const key = SCALE_KEY + '.' + displayProfile();
+  const scale = value === null ? null : Math.max(0.7, Math.min(1.8, Math.round(value * 100) / 100));
+  try {
+    if (scale === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(scale));
+  } catch { /* 当前窗口仍可调节 */ }
+  appliedScale = scale ?? recommendedScale(displayProfile());
+  document.documentElement.style.zoom = String(appliedScale);
+  document.documentElement.style.setProperty('--ui-scale', String(appliedScale));
+  updateZoomControls();
   window.dispatchEvent(new Event('resize'));
-  return s;
+  return appliedScale;
+}
+export function setupDisplay() {
+  let previous = '';
+  const refresh = () => {
+    const profile = displayProfile();
+    const signature = profile + recommendedScale(profile);
+    if (signature === previous) return;
+    previous = signature;
+    applyUiScale();
+  };
+  refresh();
+  window.addEventListener('resize', refresh);
+  window.addEventListener('storage', e => {
+    if (e.key !== SCALE_KEY + '.' + displayProfile() && e.key !== null) return;
+    applyUiScale();
+    window.dispatchEvent(new Event('resize'));
+  });
+}
+export function setupZoomControls(group) {
+  group.classList.add('page-zoom');
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', '页面缩放');
+  group.innerHTML = `<button data-zoom="less" aria-label="缩小页面" title="缩小 5%">−</button>
+    <button data-zoom="auto" aria-label="恢复当前屏幕推荐比例" title="恢复当前屏幕推荐比例"></button>
+    <button data-zoom="more" aria-label="放大页面" title="放大 5%">＋</button>`;
+  const click = e => {
+    const action = e.target.closest('[data-zoom]')?.dataset.zoom;
+    if (action) setUiScale(action === 'auto' ? null : appliedScale + (action === 'more' ? 0.05 : -0.05));
+  };
+  group.addEventListener('click', click);
+  zoomControls.add(group);
+  updateZoomControls();
+  return () => { group.removeEventListener('click', click); zoomControls.delete(group); };
 }
 
 function setupSidebarResize() {
@@ -316,7 +394,9 @@ async function loadView(id) {
   return loaded.get(id);
 }
 
+let viewRequest = 0;
 export async function showView(id) {
+  const request = ++viewRequest;
   const def = VIEWS.find((v) => v.id === id) || VIEWS[0];
   if (def.need && !state.modules.includes(def.need)) {
     id = 'settings';
@@ -333,11 +413,14 @@ export async function showView(id) {
   try { history.replaceState(null, '', `#/${id}`); } catch (e) { /* file:// */ }
   try {
     const mod = await loadView(id);
+    if (request !== viewRequest) return;
     content.innerHTML = '';
     const cleanup = await mod.render(content);
+    if (request !== viewRequest) return;
     if (typeof cleanup === 'function') state.viewCleanup = cleanup;
   } catch (err) {
     console.error(err);
+    if (request !== viewRequest) return;
     content.innerHTML = `<div class="alert bad full">页面加载失败：${esc(err.message)}</div>`;
   }
   closeDrawer();
@@ -383,7 +466,7 @@ export function refreshNav() {
 }
 
 // ---------- 抽屉（窄屏侧栏） ----------
-const narrowSidebar = matchMedia('(max-width: 1000px)');
+const narrowSidebar = matchMedia('(max-width: 1000px), (pointer:coarse)');
 function syncShellButtons() {
   const topHidden = document.body.classList.contains('ui-top-hidden');
   const sideOpen = narrowSidebar.matches ? $('side').classList.contains('open') : !document.body.classList.contains('ui-side-hidden');
@@ -706,7 +789,7 @@ function paletteCommands() {
     { name: '主题：跟随系统', kw: 'auto theme', group: '界面', fn: () => applyTheme('auto') },
     { name: '界面放大 5%', kw: 'zoom +', group: '界面', fn: () => setUiScale(getUiScale() + 0.05) },
     { name: '界面缩小 5%', kw: 'zoom -', group: '界面', fn: () => setUiScale(getUiScale() - 0.05) },
-    { name: '界面缩放重置 100%', kw: 'zoom 0', group: '界面', fn: () => setUiScale(1) },
+    { name: '恢复当前屏幕推荐比例', kw: 'zoom 0', group: '界面', fn: () => setUiScale(null) },
     { name: '恢复本页默认布局', kw: 'reset layout', group: '界面', fn: () => { resetLayoutSafe(); } },
     { name: '用系统浏览器打开本页', kw: 'browser external', group: '界面', fn: () => openExternal(location.href) },
     { name: '链路诊断', kw: 'link doctor diag', group: '链路', fn: () => openLinkDiag() },
@@ -894,6 +977,7 @@ async function boot() {
   else { try { saved = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ } }
   applyTheme(saved);
   loadUiPrefs();
+  setupDisplay();
   setupSidebarResize();
   setupFullscreen();
 
@@ -945,7 +1029,7 @@ async function boot() {
     if (!ev.ctrlKey || !ev.altKey) return;
     if (ev.key === '=' || ev.key === '+') { ev.preventDefault(); setUiScale(getUiScale() + 0.05); }
     else if (ev.key === '-' || ev.key === '_') { ev.preventDefault(); setUiScale(getUiScale() - 0.05); }
-    else if (ev.key === '0') { ev.preventDefault(); setUiScale(1); }
+    else if (ev.key === '0') { ev.preventDefault(); setUiScale(null); }
   });
 
   // 命令面板 / 切页 / 帮助 / Esc：输入框里不抢键（除 Esc 与 Ctrl+K）

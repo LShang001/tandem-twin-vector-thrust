@@ -2,11 +2,12 @@
 // 用途：把某个面板弹到第二块屏幕或单独摆放，主窗口不受影响。
 
 import { $, api, toast, state, onTick, applyTheme, loadModules, currentTheme, startWS,
-  applyUiScale, openExternal, setupFullscreen } from './core.js';
+  setupDisplay, setupZoomControls, openExternal, setupFullscreen } from './core.js';
 import { widgetDef, loadWidget } from './registry.js';
 
 async function boot() {
-  applyUiScale();   // 独立窗口与主界面共用同一份全局缩放设置
+  setupDisplay();
+  setupZoomControls($('soloZoom'));
   setupFullscreen();
   const params = new URLSearchParams(location.search);
   const id = params.get('w') || '';

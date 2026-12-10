@@ -133,3 +133,26 @@
 @media (pointer:coarse) {
   .side-tools button,.wb-bar button { min-height: 44px; }
 }
+
+/* 固定在内容滚动区顶端，收起连接栏后仍可调节缩放。 */
+.wb-bar { position:sticky; top:0; z-index:12; background:var(--bg);
+  margin:0 5px 4px 0; padding:3px 0; gap:6px; border-bottom:1px solid var(--line); }
+.wb-bar .page-title { width:auto; flex:0 1 auto; }
+.wb-bar .page-title span { display:none; }
+.wb-bar .spacer { display:block; }
+.wb-bar button { flex:none; }
+@media (pointer:coarse) {
+  .app { grid-template-columns:minmax(0,1fr); }
+  .app .side { position:fixed; display:flex; left:0; top:0; bottom:0; width:min(260px,85%);
+    transform:translateX(-103%); z-index:30; box-shadow:var(--shadow); }
+  .app .side.open { transform:none; }
+  .scrim.open { display:block; }
+  .side-resize { display:none; }
+  .wb-bar > button { min-height:calc(44px / var(--ui-scale,1)); }
+  .top { padding:4px 9px; }
+}
+@media (max-width:640px) {
+  .wb-bar .page-title { flex:1 1 auto; }
+  .wb-bar .spacer { display:none; }
+  .wb-bar [data-act=reset] { display:none; }
+}

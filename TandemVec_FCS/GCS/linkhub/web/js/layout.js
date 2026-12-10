@@ -9,12 +9,13 @@
 // 桌面、平板、手机上按可用宽度重新排布。
 
 import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
-  getUiScale, setUiScale, openExternal } from './core.js';
+  getUiScale, displayProfile, setupZoomControls, openExternal } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
-const KEY = (page) => `linkhub.layout.${page}`;
+const LEGACY_KEY = page => 'linkhub.layout.' + page;
+const KEY = (page, profile = displayProfile()) => LEGACY_KEY(page) + '.' + profile;
 const UI_KEY = 'linkhub.ui';
 const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适应铺满
 
@@ -80,66 +81,30 @@ export const DEFAULT_LAYOUTS = {
   settings: [['modules', 7, 3.6], ['wiring', 5, 3.6], ['raw', 6, 2.1], ['link', 6, 2.1]],
 };
 
-// 平板竖屏（600 ≤ 宽 < 1200，24 列 × 28px）：12 = 全宽、6 = 半宽。
-// 三行铺满一屏：主飞行显示器 → 姿态 + 飞行状态 → 位置 + GNSS。
-// 执行器和曲线不占首屏，需要时在「面板」菜单里开。
-const COMPACT_LAYOUTS = {
-  overview: [
-    ['pfd', 12, 2.7], ['attitude', 6, 2.7], ['flightstate', 6, 2.7],
-    ['position', 6, 1.6], ['gnss', 6, 1.6],
-  ],
-  telemetry: [['trend', 12, 3.25], ['funcs', 6, 2], ['imu', 6, 2.4]],
-  params: [['params', 12, 3.6]],
-  calib: [['calib', 12, 2.6]],
-  analysis: [['spectrum', 12, 2.6], ['stats', 12, 1.8]],
-  record: [['record', 12, 2.6]],
-  diag: [['dbg', 12, 2.6], ['hex', 12, 1.8]],
-  settings: [['modules', 12, 2.6], ['wiring', 12, 1.8]],
-};
-
-// 平板横屏（宽 > 高）：高度最紧张，两行解决——
-// 主飞行显示器 + 姿态一行，飞行状态 + 曲线一行。
-const LANDSCAPE_LAYOUTS = {
-  overview: [
-    ['pfd', 7, 2.4], ['attitude', 5, 2.4],
-    ['flightstate', 5, 2.6], ['trend', 7, 2.6],
-  ],
-  telemetry: [['trend', 7, 3.2], ['imu', 5, 3.2]],
-  params: [['params', 12, 2.8]],
-  analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
-  diag: [['dbg', 7, 2.6], ['hex', 5, 2.6]],
-};
-
-// iQOO Pad Pro 8.8"（2304×1440，16:10，DPR2 → CSS 约 1152×720 横 / 720×1152 竖）
-// 横屏一屏五块：主飞行显示器/姿态/飞行状态一排，曲线+链路一排；
-// 高度按 720 - 135 页头 = 585px 预算排（343+231=574），不滚一屏看完。
+// 横屏把主要仪表并排，次行给快速读数；轨迹与地图保持成对。
 const PAD_LANDSCAPE_LAYOUTS = {
+  ...DEFAULT_LAYOUTS,
   overview: [
-    ['pfd', 5, 2.6], ['attitude', 3, 2.6], ['flightstate', 4, 2.6],
-    ['trail3d', 6, 1.75], ['map', 6, 1.75],
+    ['pfd', 5, 2.45], ['attitude', 4, 2.45], ['flightstate', 3, 2.45],
+    ['position', 5, 1.55], ['power', 4, 1.55], ['gnss', 3, 1.55],
+    ['trail3d', 6, 2], ['map', 6, 2],
   ],
-  telemetry: [['trend', 7, 3.2], ['imu', 5, 3.2], ['trail3d', 6, 1.75], ['map', 6, 1.75]],
-  params: [['params', 12, 3.6], ['link', 12, 1.5]],
-  calib: [['calib', 8, 3.2], ['device', 4, 3.2]],
-  analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
-  record: [['record', 12, 3.6]],
-  diag: [['dbg', 7, 2.6], ['hex', 5, 2.6]],
-  settings: [['modules', 12, 3.2], ['wiring', 6, 2], ['raw', 6, 2]],
+  telemetry: [['trend', 7, 2.9], ['imu', 5, 2.9], ['funcs', 4, 1.9], ['velvec', 4, 1.9], ['rc', 4, 1.9]],
+  settings: [['modules', 7, 3.3], ['wiring', 5, 3.3], ['link', 6, 2], ['raw', 6, 2]],
 };
-// 竖屏一屏四排：主飞行显示器整行 → 姿态+飞行状态半宽 → 曲线整行；
-// 1152 - 135 = 1017px 预算（343+343+231=917，fitToScreen 再放大铺满）。
+// 竖屏为主要图表保留整行；状态、定位与电源两两组成读数区。
 const PAD_PORTRAIT_LAYOUTS = {
   overview: [
-    ['pfd', 12, 2.4], ['attitude', 6, 2.4], ['flightstate', 6, 2.4],
-    ['trail3d', 6, 2.4], ['map', 6, 2.4],
+    ['pfd', 12, 2.1], ['attitude', 7, 2.5], ['flightstate', 5, 2.5],
+    ['position', 7, 1.5], ['power', 5, 1.5], ['gnss', 5, 1.8], ['map', 7, 1.8],
   ],
-  telemetry: [['trend', 12, 3.25], ['trail3d', 6, 2.2], ['map', 6, 2.2], ['funcs', 6, 2], ['imu', 6, 2]],
-  params: [['params', 12, 4.5], ['link', 12, 1.5]],
-  calib: [['calib', 12, 3.5]],
-  analysis: [['spectrum', 12, 2.6], ['stats', 12, 1.8]],
-  record: [['record', 12, 4]],
-  diag: [['dbg', 12, 3], ['hex', 12, 2]],
-  settings: [['modules', 12, 3.5], ['wiring', 12, 2]],
+  telemetry: [['trend', 12, 2.95], ['imu', 7, 2.55], ['velvec', 5, 2.55], ['funcs', 5, 2], ['rc', 7, 2]],
+  params: [['params', 12, 4], ['link', 12, 1.8]],
+  calib: [['calib', 12, 3.4], ['device', 12, 1.8]],
+  analysis: [['spectrum', 12, 2.8], ['step', 7, 2.3], ['stats', 5, 2.3]],
+  record: [['record', 12, 3.6]],
+  diag: [['dbg', 12, 2.8], ['hex', 7, 2], ['device', 5, 2], ['flash', 12, 2]],
+  settings: [['modules', 12, 3.2], ['wiring', 12, 2.4], ['link', 6, 2], ['raw', 6, 2]],
 };
 
 // 手机（宽 < 600，6 列 × 24px）：单列，首屏只放最要紧的两个。
@@ -149,14 +114,6 @@ const PHONE_LAYOUTS = {
   params: [['params', 12, 3.2]],
   diag: [['dbg', 12, 3]],
 };
-
-// 页头 + 工具条 + 内容区内边距占掉的高度。
-// 应用壳里顶栏在内容区外面，单独按实测高度扣（见 fitToScreen）
-function headroom(width) {
-  if (width >= 1200) return 130;
-  if (width >= 600) return 135;
-  return 130;
-}
 
 // 按屏幕宽度把面板排成行（跟网格排布规则一致，用于估算总高）
 function packRows(items, cols) {
@@ -189,7 +146,7 @@ function fitToScreen(items, width, height) {
   const contentEl = document.getElementById('content');
   const inner = contentEl ? contentEl.clientHeight
     : height - (document.querySelector('.top')?.offsetHeight || 0);
-  const avail = Math.max(240, inner - headroom(width));
+  const avail = Math.max(240, inner - ((contentEl?.querySelector('.wb-bar')?.offsetHeight || 44) + 18));
   let k = avail / (totalRows * BASE_ROW);
   k = Math.max(0.82, Math.min(1.3, k));
   return rows.flatMap(row => {
@@ -199,76 +156,77 @@ function fitToScreen(items, width, height) {
 }
 
 function defaultsFor(page, width, height) {
-  let table;
-  if (width >= 1200) table = DEFAULT_LAYOUTS[page];
-  else if (width < 600) table = PHONE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
-  else if (width / Math.max(1, height) > 1.05) {
-    // 平板横屏（含 iQOO Pad Pro 1152×720）用专门按 585px 高度预算排的布局
-    table = PAD_LANDSCAPE_LAYOUTS[page] || LANDSCAPE_LAYOUTS[page] || COMPACT_LAYOUTS[page];
-  } else {
-    table = PAD_PORTRAIT_LAYOUTS[page] || COMPACT_LAYOUTS[page];
-  }
-  const items = (table || DEFAULT_LAYOUTS[page] || []).map(([id, w, h]) => ({ id, w: width < 600 ? 12 : w, h }));
+  const profile = displayProfile();
+  const table = profile === 'desktop' ? DEFAULT_LAYOUTS : profile === 'landscape'
+    ? PAD_LANDSCAPE_LAYOUTS : profile === 'portrait' ? PAD_PORTRAIT_LAYOUTS : PHONE_LAYOUTS;
+  const rows = table[page] || PAD_PORTRAIT_LAYOUTS[page] || [];
+  const items = rows.map(([id, widthUnits, h]) => ({ id, w: profile === 'phone' ? 12 : widthUnits, h }));
   return fitToScreen(items, width, height);
 }
 
-function load(page, width, height) {
+function savedLayout(page) {
   try {
-    const raw = localStorage.getItem(KEY(page));
-    if (raw) {
-      const d = JSON.parse(raw);
-      // 版本不符（网格体系改过）就丢弃旧布局，用新的默认；
-      // 存档带了 cols 但与当前档位不同（旋屏/换设备残留）也丢弃
-      if (d && d.v === LAYOUT_VERSION && Array.isArray(d.items) && d.items.length
-          && (d.cols === undefined || d.cols === COLS())) {
-        return d.items.filter((it) => it && widgetDef(it.id)
-          && Number.isFinite(it.w) && Number.isFinite(it.h));
+    let raw = localStorage.getItem(KEY(page));
+    if (raw === null) {
+      const legacy = localStorage.getItem(LEGACY_KEY(page));
+      if (legacy) {
+        const rec = JSON.parse(legacy);
+        if (rec.cols === undefined || rec.cols === COLS()) {
+          localStorage.setItem(KEY(page), legacy);
+          localStorage.removeItem(LEGACY_KEY(page));
+          raw = legacy;
+        }
       }
     }
-  } catch (e) { /* 存储不可用或已损坏，用默认 */ }
-  return defaultsFor(page, width, height);
+    const rec = JSON.parse(raw);
+    if (rec?.v === LAYOUT_VERSION && Array.isArray(rec.items)) {
+      return rec.items.filter(it => it && widgetDef(it.id) && Number.isFinite(it.w) && Number.isFinite(it.h));
+    }
+  } catch { /* 损坏或缺失的存档使用预设 */ }
+  return null;
 }
 
 function save(page, items) {
-  try {
-    localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, cols: COLS(), items }));
-  } catch (e) { /* 隐私模式下不持久化，不影响使用 */ }
+  const record = { v: LAYOUT_VERSION, items };
+  try { localStorage.setItem(KEY(page), JSON.stringify(record)); } catch { /* 存储不可用 */ }
   pushLayout(page, items);
 }
 
-// 跨设备同步：本地存一份 + 服务端存一份（防抖 600ms）。
-// 新设备/新浏览器没有本地存档时从服务端拉，打开就是同一套摆法。
-let syncTimer = 0;
+const pendingLayouts = new Map();
 export function pushLayout(page, items) {
-  clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
-    fetch('/api/layout', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ page, v: LAYOUT_VERSION, cols: COLS(), items }),
-    }).catch(() => { /* 服务不可达时本地仍可用 */ });
-  }, 600);
+  const key = page + '.' + displayProfile();
+  const body = JSON.stringify({ page: key, v: items === null ? 0 : LAYOUT_VERSION, items: items ?? [] });
+  // 以页和屏形分别排队，序列化时即固定内容，避免旋屏后把旧存档写到新档位。
+  clearTimeout(pendingLayouts.get(key));
+  pendingLayouts.set(key, setTimeout(() => {
+    pendingLayouts.delete(key);
+    fetch('/api/layout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
+      .catch(() => {});
+  }, 600));
 }
 export async function pullLayouts() {
   try {
-    const r = await fetch('/api/layout');
-    const d = await r.json();
-    const cols = COLS();
-    // 服务端键形如 overview@72；只取与当前档位一致的那一份，桌面摆法不会推到平板
+    const d = await (await fetch('/api/layout')).json();
     for (const [key, rec] of Object.entries(d.layouts || {})) {
-      if (!rec || !Array.isArray(rec.items)) continue;
-      const [page, keyCols] = key.split('@');
-      const recCols = rec.cols ?? (keyCols ? Number(keyCols) : undefined);
-      if (recCols !== cols) continue;
-      const k = KEY(page);
-      if (localStorage.getItem(k)) continue;
-      localStorage.setItem(k, JSON.stringify(
-        { v: rec.v ?? LAYOUT_VERSION, cols, items: rec.items }));
+      if (!Array.isArray(rec?.items) || (rec.v !== LAYOUT_VERSION && rec.v !== 0)) continue;
+      const [name, bucket] = key.split('@');
+      const [page, profile] = name.split('.');
+      if (!profile) {
+        if (Number(bucket || rec.cols) === COLS() && !localStorage.getItem(LEGACY_KEY(page)) && !localStorage.getItem(KEY(page))) {
+          localStorage.setItem(LEGACY_KEY(page), JSON.stringify(rec));
+        }
+        continue;
+      }
+      if (!['desktop','landscape','portrait','phone'].includes(profile)) continue;
+      const storageKey = KEY(page, profile);
+      if (localStorage.getItem(storageKey) === null) localStorage.setItem(storageKey, JSON.stringify(rec.v === 0 ? null : rec));
     }
-  } catch (e) { /* 离线时用本地/默认 */ }
+  } catch { /* 离线时使用本地布局 */ }
 }
 
 export function resetLayout(page) {
-  try { localStorage.removeItem(KEY(page)); } catch (e) { /* 忽略 */ }
+  try { localStorage.setItem(KEY(page), 'null'); } catch { /* 忽略 */ }
+  pushLayout(page, null);
 }
 
 function readUiPrefs() {
@@ -288,11 +246,9 @@ function teardown(container) {
 export async function renderWorkbench(container, page, opts = {}) {
   teardown(container);
   const widthOf = () => container.clientWidth || window.innerWidth;
-  // 屏形看物理视口宽高比：widthOf 是 zoom 后的 CSS 像素，
-  // 高度要换算回同一坐标系，否则全局缩放会把竖屏误判成横屏
-  const heightOf = () => (window.innerHeight || 1)
-    * (widthOf() / (window.innerWidth || 1));
-  const items = load(page, widthOf(), heightOf());
+  const heightOf = () => container.clientHeight || window.innerHeight / getUiScale();
+  let profile = displayProfile();
+  const items = savedLayout(page) ?? defaultsFor(page, widthOf(), heightOf());
   container.classList.add('workbench');
 
   const applyGrid = () => {
@@ -314,15 +270,16 @@ export async function renderWorkbench(container, page, opts = {}) {
       <span>${esc(opts.subtitle || '')}</span>
     </div>
     <div class="spacer"></div>
+    <div class="zoom-slot"></div>
     <button class="ghost" data-act="side" title="展开侧栏">侧栏</button>
     <button class="ghost" data-act="top" title="展开顶栏">顶栏</button>
     <button class="ghost" data-act="lock" aria-pressed="false"></button>
     <button class="ghost wb-menu-btn" data-act="menu" title="显示 / 隐藏面板与界面控件">▦ 面板 ▾</button>
-    <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>
-    <span class="author wb-author" title="作者">LShang001</span>`;
+    <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>`;
   container.innerHTML = '';
   container.appendChild(bar);
 
+  const releaseZoom = setupZoomControls(bar.querySelector('.zoom-slot'));
   const lockButton = bar.querySelector('[data-act=lock]');
   const updateLock = () => {
     const locked = document.body.classList.contains('ui-layout-locked');
@@ -367,18 +324,23 @@ export async function renderWorkbench(container, page, opts = {}) {
     }
   });
 
-  applyGrid();
-
-  for (const it of items) {
-    await mountItem(container, page, items, it);
-  }
-  applyGrid();
-
-  // 每次从默认表计算，避免连续 resize 在上次已压缩的高度上再压一次。
   const onWinResize = () => {
-    let saved = false;
-    try { saved = !!localStorage.getItem(KEY(page)); } catch { /* 无持久化时仍可调节 */ }
-    if (!saved && !container.querySelector('.resizing,.dragging')) {
+    if (!bar.isConnected || container.querySelector('.resizing,.dragging')) return;
+    const next = displayProfile();
+    if (next !== profile) {
+      profile = next;
+      const updated = savedLayout(page) ?? defaultsFor(page, widthOf(), heightOf());
+      const kept = new Map(items.map(it => [it.id, it]));
+      const cards = new Map([...container.querySelectorAll('.widget')].map(card => [card.dataset.id, card]));
+      items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it)));
+      for (const it of items) {
+        const card = cards.get(it.id);
+        if (card) { container.appendChild(card); cards.delete(it.id); }
+        else mountItem(container, page, items, it);
+      }
+      for (const card of cards.values()) { card._cleanup?.(); card.remove(); }
+      container.scrollTop = 0;
+    } else if (savedLayout(page) === null) {
       const preset = defaultsFor(page, widthOf(), heightOf());
       for (const it of items) {
         const match = preset.find(other => other.id === it.id);
@@ -388,13 +350,12 @@ export async function renderWorkbench(container, page, opts = {}) {
     applyGrid();
     closeMenu();
   };
-  window.addEventListener('resize', onWinResize);
-
   let done = false;
   const cleanup = () => {
     if (done) return;
     done = true;
     active.delete(container);
+    releaseZoom();
     closeMenu();
     window.removeEventListener('resize', onWinResize);
     // 每个面板自己的定时器 / 监听
@@ -405,6 +366,15 @@ export async function renderWorkbench(container, page, opts = {}) {
     });
   };
   active.set(container, cleanup);
+  applyGrid();
+  for (const it of items) {
+    if (!bar.isConnected || done) break;
+    await mountItem(container, page, items, it);
+  }
+  if (!done && bar.isConnected) {
+    window.addEventListener('resize', onWinResize);
+    onWinResize();
+  }
   return () => teardown(container);
 }
 
@@ -422,10 +392,14 @@ function removeItem(container, page, items, id, silent = false) {
     card.remove();
   }
   if (!silent) {
+    const previousBar = container.querySelector('.wb-bar');
+    const previousProfile = displayProfile();
     const def = widgetDef(id);
     toast(`已隐藏「${def ? def.name : id}」`, '', {
       label: '撤销',
-      fn: () => { addItem(container, page, items, it); },
+      fn: () => {
+        if (previousBar.isConnected && previousProfile === displayProfile()) addItem(container, page, items, it);
+      },
     });
   }
 }
@@ -478,9 +452,13 @@ async function mountItem(container, page, items, item) {
   };
   try {
     const w = await loadWidget(item.id);
+    if (!card.isConnected) return;
     const off = await w.mount(body, ctx);
     // 清理函数记在卡片上：单独移除这个面板时也要调用
-    if (typeof off === 'function') card._cleanup = off;
+    if (typeof off === 'function') {
+      if (!card.isConnected) { off(); return; }
+      card._cleanup = off;
+    }
   } catch (err) {
     console.error(err);
     body.innerHTML = `<div class="alert bad">面板加载失败：${esc(err.message)}</div>`;
@@ -732,13 +710,6 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
       <input type="checkbox" data-ui="${r.key}" ${prefs[r.key] ? '' : 'checked'}>
       <span>${esc(r.name)}</span>${r.tip ? `<small>${esc(r.tip)}</small>` : ''}</label>`;
   }
-  html += `<div class="wb-msep"></div><div class="wb-mg">界面缩放</div>
-    <div class="wb-mi wb-scale">
-      <button class="mini" data-scale="-1" title="缩小界面（Ctrl+Alt+-）">−</button>
-      <b data-k="scaleval">${Math.round(getUiScale() * 100)}%</b>
-      <button class="mini" data-scale="1" title="放大界面（Ctrl+Alt+=）">＋</button>
-      <button class="mini" data-scale="0" title="恢复 100%（Ctrl+Alt+0）">重置</button>
-    </div>`;
   html += `<div class="wb-msep"></div>
     <button class="wb-mact" data-act="browser">用系统浏览器打开本页</button>
     <button class="wb-mact" data-act="allwin">全部面板 → 独立窗口</button>
@@ -785,14 +756,6 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
       }
       toast(`已开 ${n} 个独立窗口`);
       closeMenu();
-      return;
-    }
-    const sc = ev.target.closest('button[data-scale]');
-    if (sc) {
-      const d = Number(sc.dataset.scale);
-      const s = setUiScale(d === 0 ? 1 : getUiScale() + d * 0.05);
-      const val = menu.querySelector('[data-k=scaleval]');
-      if (val) val.textContent = Math.round(s * 100) + '%';
       return;
     }
     if (!ev.target.closest('button[data-act=reset]')) return;
