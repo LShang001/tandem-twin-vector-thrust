@@ -44,6 +44,7 @@ py -3.12 tools/check-cppcheck.py      # 仅改固件源码时跑，约 35 s，�
 | 文件 | 何时读 |
 |---|---|
 | [`2026-12-11-LinkHub侧栏闪烁与交互验收.md`](docs/memory/2026-12-11-LinkHub侧栏闪烁与交互验收.md) | LinkHub 侧栏悬停闪烁、点击丢失，或改模块状态同步、全屏、侧栏拖宽 |
+| [`2026-12-11-LinkHub波形与布局验收.md`](docs/memory/2026-12-11-LinkHub波形与布局验收.md) | LinkHub 波形滚动时变形、迷你图刻度碰撞，或改工作台网格、吸附与锁定 |
 | [`2026-11-29-清理误删固件文档正本目录.md`](docs/memory/2026-11-29-清理误删固件文档正本目录.md) | 准备删除 `TandemVec_FCS/docs/` 或任何 `docs/` 子树；看到多出来的 `figures/` 想「清理」；误删后用 `git restore` 恢复仍残留大量 `M`；`tools/plot_*.py` 的路径根算错 |
 | [`2026-11-29-SIL与直调库重复符号回归.md`](docs/memory/2026-11-29-SIL与直调库重复符号回归.md) | SIL/直调库链接报 `multiple definition`（`g_ins_hf_vibration`/`setNavigationOriginFromLlaRad`）；在 `fw_sil_stubs.cpp` 加/改全链路桩；`--trace-ctrl` 没产出 trace |
 | [`2026-12-03-GUIDED垂直加速度补偿与推力增益估计.md`](docs/memory/2026-12-03-GUIDED垂直加速度补偿与推力增益估计.md) | GUIDED 掉高或垂直跟踪有稳态偏差；改 `BFS_GUIDED_THRUST_ADAPT`/`ACCEL_TRIM`/`THRUST_KF`；设计垂直加速度或推力增益估计器；用 SIL 评估自适应补偿 |

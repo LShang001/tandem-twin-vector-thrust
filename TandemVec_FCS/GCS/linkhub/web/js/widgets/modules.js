@@ -7,6 +7,10 @@ export default {
   mount(el, ctx) {
     el.innerHTML = '<div data-k="root"></div>';
     const root = el.querySelector('[data-k=root]');
+    let section = 'modules';
+    const sections = { modules: '功能模块', profiles: '运行模式', plugins: '扩展插件', access: '访问控制' };
+    const groups = { relay: '连接与转发', mavlink: '连接与转发', monitor: '监控与记录', record: '监控与记录',
+      analysis: '监控与记录', alarm: '监控与记录', params: '设备维护', diag: '设备维护', calib: '设备维护' };
     let plugs = [];
     let pair = null;
     const loadPlugs = async () => {
@@ -23,7 +27,10 @@ export default {
       const profs = ctx.state.profiles || [];
       const enabled = new Set(ctx.state.modules);
       root.innerHTML = `
-        <div class="hint" style="margin-bottom:8px">
+        <div class="module-sections" role="group" aria-label="设置分类">
+          ${Object.entries(sections).map(([id, label]) => `<button data-section="${id}" aria-pressed="${id === section}">${label}</button>`).join('')}
+        </div>
+        <section data-pane="profiles"><div class="hint" style="margin-bottom:8px">
           运行模式预设：一键切到常用的模块组合。单个模块也可以单独开关；
           关闭「遥测监控」后软件变成纯中转（不切帧不解码，延迟最低）。
         </div>
@@ -32,8 +39,10 @@ export default {
             <button class="profile" data-prof="${esc(p.id)}">
               <b>${esc(p.name)}</b><span>${esc(p.desc)}</span></button>`).join('')}
         </div>
-        <div class="mod-grid">
-          ${mods.map((m) => `
+        </section><section data-pane="modules">
+          ${[...new Set(mods.map(m => groups[m.id] || '其他模块'))].map(group => `
+          <h4 class="module-heading">${group}</h4><div class="mod-grid">
+          ${mods.filter(m => (groups[m.id] || '其他模块') === group).map((m) => `
             <div class="mod ${enabled.has(m.id) ? 'on' : ''}">
               <div class="mh">
                 <label class="switch">
@@ -46,8 +55,8 @@ export default {
               </div>
               <p>${esc(m.desc)}</p>
               <div class="deps">${m.required ? '必需模块' : (m.deps.length ? `依赖：${m.deps.join('、')}` : '无依赖')}</div>
-            </div>`).join('')}
-        </div>
+            </div>`).join('')}</div>`).join('')}
+        </section><section data-pane="plugins">
         <div class="hint" style="margin:12px 0 8px">
           插件：往 plugins/ 丢一个目录即扩展（仓库层 + 用户层，无需改核心代码）。
           插件在进程内执行，来源与路径公开如下。
@@ -73,7 +82,7 @@ export default {
                     value="${esc(s.default ?? '')}" style="max-width:140px"></label>`).join('')}
             </div>`).join('')}
         </div>
-        <div class="hint" style="margin:12px 0 8px">
+        </section><section data-pane="access"><div class="hint" style="margin:12px 0 8px">
           写保护：局域网（非回环）来源的写操作要带配对码；本机界面与 CLI 豁免，读操作全开放。
         </div>
         <div class="mod on">
@@ -89,8 +98,14 @@ export default {
           <div class="toolbar" style="margin:6px 0 0">
             <button class="mini" data-copycode>复制配对码</button>
           </div>
-        </div>`;
+        </div></section>`;
+      selectSection(section);
     };
+    function selectSection(id) {
+      section = id;
+      root.querySelectorAll('[data-pane]').forEach(p => { p.hidden = p.dataset.pane !== id; });
+      root.querySelectorAll('[data-section]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.section === id)));
+    }
 
     const apply = async (body, msg) => {
       try {
@@ -145,6 +160,8 @@ export default {
       }
     });
     root.addEventListener('click', (ev) => {
+      const tab = ev.target.closest('[data-section]');
+      if (tab) selectSection(tab.dataset.section);
       const p = ev.target.closest('button[data-prof]');
       if (p) apply({ profile: p.dataset.prof }, `已切换到「${p.dataset.prof}」模式`);
       if (ev.target.closest('button[data-copycode]') && pair) {

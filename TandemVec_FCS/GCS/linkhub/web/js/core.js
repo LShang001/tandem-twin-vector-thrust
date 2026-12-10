@@ -65,6 +65,9 @@ const UI_KEY = 'linkhub.ui';
 const UI_FLAGS = {
   noLinkctrl: 'ui-no-linkctrl',
   noTheme: 'ui-no-theme',
+  layoutLocked: 'ui-layout-locked',
+  topHidden: 'ui-top-hidden',
+  sideHidden: 'ui-side-hidden',
   noStats: 'ui-no-stats',
 };
 export function loadUiPrefs() {
@@ -84,6 +87,7 @@ export function toggleUiPref(key) {
   try { p = JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {}; } catch (e) { p = {}; }
   p[key] = on;
   try { localStorage.setItem(UI_KEY, JSON.stringify(p)); } catch (e) { /* 隐私模式 */ }
+  if (key === 'topHidden' || key === 'sideHidden') syncShellButtons();
   return on;
 }
 
@@ -379,15 +383,24 @@ export function refreshNav() {
 }
 
 // ---------- 抽屉（窄屏侧栏） ----------
+const narrowSidebar = matchMedia('(max-width: 1000px)');
+function syncShellButtons() {
+  const topHidden = document.body.classList.contains('ui-top-hidden');
+  const sideOpen = narrowSidebar.matches ? $('side').classList.contains('open') : !document.body.classList.contains('ui-side-hidden');
+  $('sideTop').textContent = topHidden ? '展开顶栏' : '收起顶栏';
+  $('sideTop').setAttribute('aria-expanded', String(!topHidden));
+  $('btnMenu').setAttribute('aria-expanded', String(sideOpen));
+  $('btnMenu').setAttribute('aria-label', sideOpen ? '收起侧栏' : '展开侧栏');
+}
 function openDrawer() {
   $('side').classList.add('open');
   $('scrim').classList.add('open');
-  $('btnMenu').setAttribute('aria-expanded', 'true');
+  syncShellButtons();
 }
 function closeDrawer() {
   $('side').classList.remove('open');
   $('scrim').classList.remove('open');
-  $('btnMenu').setAttribute('aria-expanded', 'false');
+  syncShellButtons();
 }
 
 // ---------- 模块状态 ----------
@@ -895,7 +908,24 @@ async function boot() {
     try { m = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ }
     if (m === 'auto') applyTheme('auto');
   });
-  $('btnMenu').addEventListener('click', openDrawer);
+  const toggleSide = () => {
+    if (narrowSidebar.matches) {
+      if ($('side').classList.contains('open')) closeDrawer(); else openDrawer();
+    } else {
+      toggleUiPref('sideHidden');
+      window.dispatchEvent(new Event('resize'));
+    }
+  };
+  syncShellButtons();
+  narrowSidebar.addEventListener('change', closeDrawer);
+  $('btnMenu').addEventListener('click', toggleSide);
+  $('sideClose').addEventListener('click', toggleSide);
+  $('sideSearch').addEventListener('click', () => { closeDrawer(); openPalette(); });
+  $('sideLink').addEventListener('click', () => { closeDrawer(); $('pLink').click(); });
+  $('sideTop').addEventListener('click', () => {
+    toggleUiPref('topHidden');
+    window.dispatchEvent(new Event('resize'));
+  });
   $('scrim').addEventListener('click', closeDrawer);
   $('nav').addEventListener('click', (ev) => {
     const link = ev.target.closest('.nav-item');

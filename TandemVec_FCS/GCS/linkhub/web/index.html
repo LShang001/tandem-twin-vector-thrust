@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="css/app.css">
 <link rel="stylesheet" href="css/widgets.css">
 <!-- 移除此链接可回退本次工作台视觉覆盖。 -->
-<link rel="stylesheet" href="css/workbench-polish.css?v=1">
+<link rel="stylesheet" href="css/workbench-polish.css?v=2">
 </head>
 <body class="shell">
 <div class="app" id="app">
@@ -19,6 +19,12 @@
     </div>
     <nav class="nav" id="nav"></nav>
     <div class="side-foot">
+      <div class="side-tools" aria-label="工作台工具">
+        <button id="sideSearch" class="ghost">搜索命令</button>
+        <button id="sideLink" class="ghost">链路诊断</button>
+        <button id="sideTop" class="ghost" aria-controls="topBar">收起顶栏</button>
+        <button id="sideClose" class="ghost">收起侧栏</button>
+      </div>
       <div class="seg side-theme" id="themeSegSide" title="界面主题">
         <button data-mode="dark">深</button>
         <button data-mode="light">浅</button>
@@ -34,7 +40,7 @@
 
   <!-- 主区 -->
   <div class="main">
-    <header class="top">
+    <header class="top" id="topBar">
       <button class="icon-btn" id="btnMenu" aria-label="菜单" aria-controls="side" aria-expanded="false">
         <svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 6h16M4 12h16M4 18h16"
           stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>

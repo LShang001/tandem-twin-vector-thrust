@@ -19,7 +19,7 @@ export default {
         ${AXES.map((a) => `
           <div class="imu-cell">
             <div class="imu-top"><small>${a.label}</small><b data-k="${a.key}">—</b></div>
-            <canvas class="chart" style="height:64px" data-c="${a.key}"></canvas>
+            <canvas class="chart" data-c="${a.key}"></canvas>
           </div>`).join('')}
       </div>`;
     const buf = {};
@@ -31,7 +31,7 @@ export default {
         const cv = el.querySelector(`canvas[data-c="${a.key}"]`);
         if (!cv) return;
         drawLines(cv, [{ key: a.key, color: css(a.color) || '#22d3ee', data: buf[a.key] }],
-          { window: 10, tMax: now, tMin: now - 10, empty: '' });
+          { compact: true, smooth: false, window: 10, tMax: now, tMin: now - 10, empty: '' });
       });
     };
     const off = ctx.onTick(() => {
@@ -40,7 +40,7 @@ export default {
       AXES.forEach((a) => {
         const v = imu[a.key];
         const b = el.querySelector(`[data-k="${a.key}"]`);
-        if (v === undefined) { if (b) b.textContent = '—'; return; }
+        if (!Number.isFinite(v)) { if (b) b.textContent = '—'; return; }
         if (b) put(b, `${num(v, 2)}<i>${a.unit}</i>`);
         buf[a.key].push({ t: now, v });
         while (buf[a.key].length && buf[a.key][0].t < now - 12) buf[a.key].shift();

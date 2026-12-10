@@ -112,3 +112,24 @@
   .top button, .top select, .link-dialog button, .pal-item { min-height: 44px; }
   .top .icon-btn, .top-command, .link-dialog-head button { min-width: 44px; }
 }
+
+/* 工作区边缘与卡片内的工具留出独立的触控区域。 */
+.content.workbench { padding: 5px 4px 10px 9px; margin-right: 0; }
+.workbench > :is(.widget,.wb-placeholder) { margin: 0 5px 6px 0; }
+.workbench > .widget:fullscreen { margin: 0; }
+.wb-bar { padding-right: 5px; }
+.wb-bar [aria-pressed=true] { color: var(--cyan); border-color: var(--cyan); }
+.wb-bar :is([data-act=side],[data-act=top]), .ui-top-hidden .top { display: none; }
+.ui-top-hidden .wb-bar :is([data-act=side],[data-act=top]) { display: inline-flex; }
+.ui-layout-locked :is(.widget .rz,.widget .grip,.side-resize) { display: none; }
+.ui-layout-locked .widget .hd { cursor: default; touch-action: pan-y; }
+.side-tools { display: grid; width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; }
+.side-tools button { font-size: 12px; padding: 5px 3px; }
+#btnMenu { display: inline-flex; }
+@media (min-width:1001px) {
+  .ui-side-hidden .app { grid-template-columns: minmax(0,1fr); }
+  .ui-side-hidden .side { display: none; }
+}
+@media (pointer:coarse) {
+  .side-tools button,.wb-bar button { min-height: 44px; }
+}

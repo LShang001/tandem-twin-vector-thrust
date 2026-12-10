@@ -8,7 +8,7 @@ export default {
     el.innerHTML = `
       <div class="att-wrap">
         <div class="att-toolbar">
-          <span class="att-model-label">VTVL · 火箭姿态</span>
+          <span class="att-model-label">VTVL · NED</span>
           <div class="att-views" role="group" aria-label="三维模型视角">
             <button class="mini on" data-view="iso" aria-pressed="true" title="恢复等轴视角">等轴</button>
             <button class="mini" data-view="front" aria-pressed="false" title="正面观察">前视</button>
@@ -16,7 +16,7 @@ export default {
             <button class="mini" data-view="top" aria-pressed="false" title="俯视机体">顶视</button>
           </div>
         </div>
-        <canvas class="att3d" role="img" aria-label="可拖动旋转与滚轮缩放的垂直起降火箭三维姿态模型"></canvas>
+        <canvas class="att3d" role="img" aria-label="垂直起降火箭姿态，地面网格与北 N、东 E、下 D 导航方向"></canvas>
       </div>
       <div class="att-angles">
         <div class="ang"><small>ROLL 横滚</small><b data-k="roll">—</b></div>

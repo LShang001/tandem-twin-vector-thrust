@@ -6,7 +6,7 @@
 //
 // 尺寸用「基准单位」存：w ∈ (0,12]，12 = 整行宽；h 以 132px 为 1。
 // 显示时按当前屏幕的列数 / 行高换算成网格跨度，所以同一个布局在
-// 桌面、平板、手机上比例一致。桌面 36 列 × 30px 行，缩放步进很细。
+// 桌面、平板、手机上按可用宽度重新排布。
 
 import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
   getUiScale, setUiScale, openExternal } from './core.js';
@@ -19,33 +19,26 @@ const UI_KEY = 'linkhub.ui';
 const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适应铺满
 
 // 当前网格档位（列数）：桌面存档与平板存档不能互相套用，否则面板会被挤成一团
-const COLS = () => gridFor(window.innerWidth).cols;
+// 保留旧存档的屏宽分档；实际渲染的轨道密度可独立调整。
+const COLS = () => window.innerWidth >= 1200 ? 72 : window.innerWidth >= 820 ? 48 : window.innerWidth >= 600 ? 24 : 12;
 
 // 面板的最小高度（132px 为 1）：压缩时不能低于这个值，否则内容被裁。
 // 数值来自实测——各面板内容塞满时实际需要的高度。
 const MIN_H = {
-  pfd: 1.85, attitude: 1.85, flightstate: 2.2, position: 1.5, gnss: 1.4,
-  power: 1.25, trend: 1.75, actuator: 2.2, link: 1.8, funcs: 1.7, imu: 1.6,
+  pfd: 2.0, attitude: 2.5, flightstate: 2.2, position: 1.5, gnss: 1.4,
+  power: 1.25, trend: 2.8, actuator: 2.2, link: 1.8, funcs: 1.7, imu: 2.45,
   rc: 1.5, target: 1.7, velvec: 1.5, params: 2.6, calib: 2.2, spectrum: 2,
   stats: 1.5, record: 2, dbg: 2.2, flash: 1.8, hex: 1.5, device: 1.5,
   modules: 2, wiring: 1.5, raw: 1.5, alarm: 1.5, trail3d: 2.0, map: 1.8,
 };
 
 export function gridFor(width) {
-  // 细粒度网格：列数与行高决定拖拽缩放的最小步进。
-  // 桌面 72 列 × 15px：宽步进 ≈1.4% 屏宽、高步进 15px，比旧 36×30 细一倍。
-  if (width >= 1200) return { cols: 72, rowH: 15 };
-  if (width >= 820) return { cols: 48, rowH: 14 };
-  if (width >= 600) return { cols: 24, rowH: 13 };
-  return { cols: 12, rowH: 12 };
+  // 每轨约 2 CSS px。列数取 12 的倍数，常用的等分布局能精确贴齐。
+  const cols = Math.max(12, Math.min(960, Math.round(width / 24) * 12));
+  return { cols, rowH: 2 };
 }
-
-// 最小 / 最大跨度：保证面板缩到最小也能看清标题和一行内容
 function spanCols(w, cols) {
-  // 手机（6~12 列）：半宽及以上的面板默认占满整行，否则 3D 火箭、指标格挤成一团
-  if (cols <= 12 && w >= 5) return cols;
-  const min = cols <= 24 ? Math.max(2, Math.round(cols / 6)) : 6;
-  return Math.max(min, Math.min(cols, Math.round(w / BASE * cols)));
+  return Math.max(1, Math.min(cols, Math.round(w / BASE * cols)));
 }
 function spanRows(h, rowH) {
   // 上限跟着行高走：最高 6 个基准单位（792px），行高越细跨度数越大
@@ -70,21 +63,21 @@ const TIER = {
 // 1050 高的屏幕一屏看完。
 export const DEFAULT_LAYOUTS = {
   overview: [
-    ['pfd', 6, 2.3], ['attitude', 3, 2.3], ['flightstate', 3, 2.3],
-    ['position', 5, 1.5], ['gnss', 3, 1.5], ['power', 4, 1.4],
+    ['pfd', 5, 2.65], ['attitude', 4, 2.65], ['flightstate', 3, 2.65],
+    ['position', 5, 1.55], ['gnss', 3, 1.55], ['power', 4, 1.55],
     ['actuator', 5, 2.4], ['trail3d', 4, 2.4], ['map', 3, 2.4],
   ],
   telemetry: [
-    ['trend', 8, 2.7], ['funcs', 4, 2.7],
-    ['imu', 4, 2.2], ['velvec', 4, 2.2], ['rc', 4, 2.2],
+    ['trend', 7, 3.2], ['imu', 5, 3.2],
+    ['funcs', 4, 2.1], ['velvec', 4, 2.1], ['rc', 4, 2.1],
     ['trail3d', 6, 2.2], ['map', 6, 2.2],
   ],
-  params: [['params', 12, 4], ['link', 12, 1.5]],
-  calib: [['calib', 8, 3], ['device', 4, 2]],
-  analysis: [['spectrum', 6, 3], ['step', 6, 3], ['stats', 12, 1.6]],
-  record: [['record', 12, 3]],
-  diag: [['dbg', 6, 3], ['flash', 6, 3], ['hex', 6, 2], ['device', 6, 2]],
-  settings: [['modules', 12, 3], ['wiring', 6, 2], ['raw', 6, 2], ['link', 12, 1.5]],
+  params: [['params', 12, 4.5], ['link', 12, 1.5]],
+  calib: [['calib', 8, 3], ['device', 4, 3]],
+  analysis: [['spectrum', 7, 3], ['step', 5, 3], ['stats', 12, 1.6]],
+  record: [['record', 12, 3.5]],
+  diag: [['dbg', 7, 3], ['flash', 5, 3], ['hex', 6, 2], ['device', 6, 2]],
+  settings: [['modules', 7, 3.6], ['wiring', 5, 3.6], ['raw', 6, 2.1], ['link', 6, 2.1]],
 };
 
 // 平板竖屏（600 ≤ 宽 < 1200，24 列 × 28px）：12 = 全宽、6 = 半宽。
@@ -95,7 +88,7 @@ const COMPACT_LAYOUTS = {
     ['pfd', 12, 2.7], ['attitude', 6, 2.7], ['flightstate', 6, 2.7],
     ['position', 6, 1.6], ['gnss', 6, 1.6],
   ],
-  telemetry: [['trend', 12, 2.6], ['funcs', 6, 2], ['imu', 6, 2.4]],
+  telemetry: [['trend', 12, 3.25], ['funcs', 6, 2], ['imu', 6, 2.4]],
   params: [['params', 12, 3.6]],
   calib: [['calib', 12, 2.6]],
   analysis: [['spectrum', 12, 2.6], ['stats', 12, 1.8]],
@@ -111,7 +104,7 @@ const LANDSCAPE_LAYOUTS = {
     ['pfd', 7, 2.4], ['attitude', 5, 2.4],
     ['flightstate', 5, 2.6], ['trend', 7, 2.6],
   ],
-  telemetry: [['trend', 8, 2.6], ['imu', 4, 2.6]],
+  telemetry: [['trend', 7, 3.2], ['imu', 5, 3.2]],
   params: [['params', 12, 2.8]],
   analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
   diag: [['dbg', 7, 2.6], ['hex', 5, 2.6]],
@@ -125,7 +118,7 @@ const PAD_LANDSCAPE_LAYOUTS = {
     ['pfd', 5, 2.6], ['attitude', 3, 2.6], ['flightstate', 4, 2.6],
     ['trail3d', 6, 1.75], ['map', 6, 1.75],
   ],
-  telemetry: [['trend', 8, 2.6], ['imu', 4, 2.6], ['trail3d', 6, 1.75], ['map', 6, 1.75]],
+  telemetry: [['trend', 7, 3.2], ['imu', 5, 3.2], ['trail3d', 6, 1.75], ['map', 6, 1.75]],
   params: [['params', 12, 3.6], ['link', 12, 1.5]],
   calib: [['calib', 8, 3.2], ['device', 4, 3.2]],
   analysis: [['spectrum', 7, 2.6], ['stats', 5, 2.6]],
@@ -140,7 +133,7 @@ const PAD_PORTRAIT_LAYOUTS = {
     ['pfd', 12, 2.4], ['attitude', 6, 2.4], ['flightstate', 6, 2.4],
     ['trail3d', 6, 2.4], ['map', 6, 2.4],
   ],
-  telemetry: [['trend', 12, 2.6], ['trail3d', 6, 2.2], ['map', 6, 2.2], ['funcs', 6, 2], ['imu', 6, 2]],
+  telemetry: [['trend', 12, 3.25], ['trail3d', 6, 2.2], ['map', 6, 2.2], ['funcs', 6, 2], ['imu', 6, 2]],
   params: [['params', 12, 4.5], ['link', 12, 1.5]],
   calib: [['calib', 12, 3.5]],
   analysis: [['spectrum', 12, 2.6], ['stats', 12, 1.8]],
@@ -152,7 +145,7 @@ const PAD_PORTRAIT_LAYOUTS = {
 // 手机（宽 < 600，6 列 × 24px）：单列，首屏只放最要紧的两个。
 const PHONE_LAYOUTS = {
   overview: [['pfd', 12, 2.2], ['flightstate', 12, 2.6]],
-  telemetry: [['trend', 12, 2.6]],
+  telemetry: [['trend', 12, 3.25]],
   params: [['params', 12, 3.2]],
   diag: [['dbg', 12, 3]],
 };
@@ -199,12 +192,10 @@ function fitToScreen(items, width, height) {
   const avail = Math.max(240, inner - headroom(width));
   let k = avail / (totalRows * BASE_ROW);
   k = Math.max(0.82, Math.min(1.3, k));
-  if (Math.abs(k - 1) < 0.05) return items;   // 差得不多就不动，免得布局无谓变形
-  // 压缩时守住每块面板的最小高度：宁可多滚一点，也不裁内容
-  return items.map((it) => ({
-    ...it,
-    h: Math.max(it.h * k, k < 1 ? (MIN_H[it.id] || 1.2) : 0),
-  }));
+  return rows.flatMap(row => {
+    const h = Math.max(...row.map(it => Math.max(it.h * k, MIN_H[it.id] || 1.2)));
+    return row.map(it => ({ ...it, h }));
+  });
 }
 
 function defaultsFor(page, width, height) {
@@ -217,7 +208,7 @@ function defaultsFor(page, width, height) {
   } else {
     table = PAD_PORTRAIT_LAYOUTS[page] || COMPACT_LAYOUTS[page];
   }
-  const items = (table || DEFAULT_LAYOUTS[page] || []).map(([id, w, h]) => ({ id, w, h }));
+  const items = (table || DEFAULT_LAYOUTS[page] || []).map(([id, w, h]) => ({ id, w: width < 600 ? 12 : w, h }));
   return fitToScreen(items, width, height);
 }
 
@@ -323,12 +314,23 @@ export async function renderWorkbench(container, page, opts = {}) {
       <span>${esc(opts.subtitle || '')}</span>
     </div>
     <div class="spacer"></div>
+    <button class="ghost" data-act="side" title="展开侧栏">侧栏</button>
+    <button class="ghost" data-act="top" title="展开顶栏">顶栏</button>
+    <button class="ghost" data-act="lock" aria-pressed="false"></button>
     <button class="ghost wb-menu-btn" data-act="menu" title="显示 / 隐藏面板与界面控件">▦ 面板 ▾</button>
     <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>
     <span class="author wb-author" title="作者">LShang001</span>`;
   container.innerHTML = '';
   container.appendChild(bar);
 
+  const lockButton = bar.querySelector('[data-act=lock]');
+  const updateLock = () => {
+    const locked = document.body.classList.contains('ui-layout-locked');
+    lockButton.textContent = locked ? '布局已锁定' : '锁定布局';
+    lockButton.setAttribute('aria-pressed', String(locked));
+    lockButton.title = locked ? '解锁后可移动或调整面板' : '锁定面板位置、尺寸和侧栏宽度';
+  };
+  updateLock();
   const closeMenu = () => {
     bar.querySelector('.wb-menu')?.remove();
     bar.querySelector('[data-act=menu]')?.classList.remove('on');
@@ -346,7 +348,15 @@ export async function renderWorkbench(container, page, opts = {}) {
   bar.addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-act]');
     if (!b) return;
-    if (b.dataset.act === 'menu') {
+    if (b.dataset.act === 'lock') {
+      toggleUiPref('layoutLocked');
+      updateLock();
+    } else if (b.dataset.act === 'top') {
+      toggleUiPref('topHidden');
+      window.dispatchEvent(new Event('resize'));
+    } else if (b.dataset.act === 'side') {
+      document.getElementById('btnMenu').click();
+    } else if (b.dataset.act === 'menu') {
       if (bar.querySelector('.wb-menu')) { closeMenu(); return; }
       openMenu(bar, container, page, items, opts, closeMenu,
         onMenuDown, onMenuKey);
@@ -364,36 +374,21 @@ export async function renderWorkbench(container, page, opts = {}) {
   }
   applyGrid();
 
-  // 一屏自检：估算的页头余量和真实工具条/内边距/行_margin 总有累计误差，
-  // 挂载完成后量真实溢出，超 8px 就按实测比例再压一次行高（守 MIN_H）。
-  // 只压默认布局的本次渲染，不写回存储——用户手动拖过的布局不被偷偷改。
-  const autoFit = () => {
-    // 只收默认布局：用户拖过/存过的布局尊重手动尺寸，不能被自检改回去
-    // （拖拽结束会先 save 再 dispatch resize，这里现查存储才判得准）
-    let savedNow = false;
-    try { savedNow = !!localStorage.getItem(KEY(page)); } catch (e) { savedNow = false; }
-    if (savedNow) return;
-    const over = container.scrollHeight - container.clientHeight;
-    if (over <= 8) return;
-    const cs = getComputedStyle(container);
-    const chrome = (bar.offsetHeight || 0)
-      + parseFloat(cs.paddingTop || 0) + parseFloat(cs.paddingBottom || 0);
-    const widgets = [...container.querySelectorAll('.widget')];
-    if (!widgets.length) return;
-    const byTop = new Map();
-    widgets.forEach((w) => {
-      byTop.set(w.offsetTop, Math.max(byTop.get(w.offsetTop) || 0, w.offsetHeight + 12));
-    });
-    const gridPx = [...byTop.values()].reduce((a, b) => a + b, 0);
-    const k2 = (container.clientHeight - chrome) / gridPx;
-    if (!(k2 > 0) || k2 >= 0.995) return;
-    items.forEach((it) => { it.h = Math.max(it.h * k2, MIN_H[it.id] || 1.2); });
+  // 每次从默认表计算，避免连续 resize 在上次已压缩的高度上再压一次。
+  const onWinResize = () => {
+    let saved = false;
+    try { saved = !!localStorage.getItem(KEY(page)); } catch { /* 无持久化时仍可调节 */ }
+    if (!saved && !container.querySelector('.resizing,.dragging')) {
+      const preset = defaultsFor(page, widthOf(), heightOf());
+      for (const it of items) {
+        const match = preset.find(other => other.id === it.id);
+        if (match) Object.assign(it, match);
+      }
+    }
     applyGrid();
+    closeMenu();
   };
-  const scheduleFit = () => requestAnimationFrame(() => requestAnimationFrame(autoFit));
-  const onWinResize = () => { applyGrid(); closeMenu(); scheduleFit(); };
   window.addEventListener('resize', onWinResize);
-  scheduleFit();
 
   let done = false;
   const cleanup = () => {
@@ -473,7 +468,7 @@ async function mountItem(container, page, items, item) {
     </div>
     <i class="rz rz-e" data-dir="e" title="拖动调宽"></i>
     <i class="rz rz-s" data-dir="s" title="拖动调高"></i>
-    <i class="rz rz-se" data-dir="se" title="拖动缩放"></i>`;
+    <i tabindex="0" role="button" aria-label="调整面板尺寸，使用方向键微调" class="rz rz-se" data-dir="se" title="拖动吸附对齐 · Alt 自由拉伸 · 方向键微调"></i>`;
   container.appendChild(card);
 
   const body = card.querySelector('.bd');
@@ -516,7 +511,7 @@ function enableDrag(card, container, page, items) {
   let st = null;
 
   hd.addEventListener('pointerdown', (ev) => {
-    if (document.fullscreenElement === card || ev.target.closest('button,input,select,a')) return;
+    if (document.body.classList.contains('ui-layout-locked') || document.fullscreenElement === card || ev.target.closest('button,input,select,a')) return;
     // 触屏只从抓手起拖，标题栏其余位置留给页面滚动；触屏起拖阈值放大，防手抖误拖
     const touch = ev.pointerType === 'touch';
     if (touch && !ev.target.closest('.grip')) return;
@@ -632,40 +627,80 @@ function nearestCard(container, x, y, self) {
 // ---------- 拖动缩放（右边缘 / 下边缘 / 右下角，指针事件） ----------
 function enableResize(card, page, items, item) {
   card.querySelectorAll('.rz').forEach((handle) => {
+    const dir = handle.dataset.dir;
+    const container = card.parentElement;
+    const locked = () => document.body.classList.contains('ui-layout-locked');
+    const gridWidth = () => {
+      const css = getComputedStyle(container);
+      return container.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+    };
+    function resize(dx, dy, start, targets, snap) {
+      const edge = (pos, guides) => {
+        if (!snap) return pos;
+        let nearest = pos, distance = 6;
+        for (const guide of guides) {
+          const delta = Math.abs(guide - pos);
+          if (delta < distance) { nearest = guide; distance = delta; }
+        }
+        return nearest;
+      };
+      if (dir.includes('e')) {
+        const width = start.width + edge(start.right + dx, targets.x) - start.right;
+        item.w = Math.max(Math.min(BASE, 140 / start.grid * BASE), Math.min(BASE, width / start.grid * BASE));
+      }
+      if (dir.includes('s')) {
+        const height = start.height + edge(start.bottom + dy, targets.y) - start.bottom;
+        item.h = Math.max(0.5, Math.min(6, height / BASE_ROW));
+      }
+      applySpan(card, item, gridFor(container.clientWidth));
+    }
+    const geometry = () => {
+      const z = getUiScale(), r = card.getBoundingClientRect(), css = getComputedStyle(card);
+      return { grid: gridWidth(), right: r.right / z, bottom: r.bottom / z,
+        width: r.width / z + parseFloat(css.marginRight), height: r.height / z + parseFloat(css.marginBottom) };
+    };
+    handle.addEventListener('keydown', (ev) => {
+      const step = ev.shiftKey ? 10 : 2;
+      const delta = { ArrowRight: [step, 0], ArrowLeft: [-step, 0], ArrowDown: [0, step], ArrowUp: [0, -step] }[ev.key];
+      if (!delta || locked()) return;
+      ev.preventDefault();
+      resize(...delta, geometry(), { x: [], y: [] }, false);
+      save(page, items);
+      window.dispatchEvent(new Event('resize'));
+    });
     handle.addEventListener('pointerdown', (ev) => {
+      if (locked() || ev.button !== 0 || !ev.isPrimary) return;
       ev.preventDefault();
       ev.stopPropagation();
-      const dir = handle.dataset.dir;
-      try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
-      const startX = ev.clientX, startY = ev.clientY;
-      const w0 = item.w, h0 = item.h;
-      const cw = card.parentElement.clientWidth || window.innerWidth;
+      const z = getUiScale(), start = geometry();
+      const peers = [...container.querySelectorAll('.widget')].filter(other => other !== card)
+        .map(other => other.getBoundingClientRect());
+      const targets = { x: peers.map(r => r.right / z), y: peers.map(r => r.bottom / z) };
+      const left = start.right - start.width;
+      for (const fraction of [0.25, 1/3, 0.5, 2/3, 0.75, 1]) targets.x.push(left + fraction * start.grid);
+      let moved = false;
+      const original = { w: item.w, h: item.h };
+      handle.setPointerCapture(ev.pointerId);
       card.classList.add('resizing');
       handle.classList.add('on');
-      const onMove = (e) => {
-        // 指针坐标是视觉像素，网格单位是 zoom 后的 CSS 像素，先除缩放系数
-        const z = getUiScale();
-        if (dir.includes('e')) {
-          item.w = Math.max(1, Math.min(BASE, w0 + (e.clientX - startX) / z / cw * BASE));
-        }
-        if (dir.includes('s')) {
-          item.h = Math.max(0.3, Math.min(6, h0 + (e.clientY - startY) / z / BASE_ROW));
-        }
-        applySpan(card, item, gridFor(cw));
+      const onMove = e => {
+        if (locked() || e.pointerId !== ev.pointerId) return;
+        if (!moved && e.clientX === ev.clientX && e.clientY === ev.clientY) return;
+        moved = true;
+        resize((e.clientX - ev.clientX) / z, (e.clientY - ev.clientY) / z, start, targets, !e.altKey);
       };
-      const onUp = (e) => {
+      const onUp = e => {
+        if (e.pointerId !== ev.pointerId) return;
         handle.removeEventListener('pointermove', onMove);
-        handle.removeEventListener('pointerup', onUp);
-        handle.removeEventListener('pointercancel', onUp);
-        try { handle.releasePointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+        for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.removeEventListener(event, onUp);
+        if (e.type === 'pointerup') { onMove(e); if (moved) save(page, items); }
+        else { Object.assign(item, original); applySpan(card, item, gridFor(container.clientWidth)); }
         card.classList.remove('resizing');
         handle.classList.remove('on');
-        save(page, items);
         window.dispatchEvent(new Event('resize'));
       };
       handle.addEventListener('pointermove', onMove);
-      handle.addEventListener('pointerup', onUp);
-      handle.addEventListener('pointercancel', onUp);
+      for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(event, onUp);
     });
   });
 }

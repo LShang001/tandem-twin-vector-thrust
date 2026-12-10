@@ -314,12 +314,14 @@ export function createAttitude(canvas, onViewChange = () => {}) {
     };
     c.strokeStyle = colors.guide;
     c.lineWidth = 1;
-    for (const side of [-1, 1]) {
-      const edge = cx + side * Math.min(w * 0.43, scale * 1.08);
-      c.beginPath();
-      c.moveTo(edge, cy - 4); c.lineTo(edge, cy + 4);
-      c.moveTo(edge, cy); c.lineTo(edge - side * 12, cy);
-      c.stroke();
+    // N/E 平面固定在导航系。只应用相机投影，与箭体姿态解耦。@ref MOD-002 §0
+    const floor = 1.5;
+    for (let i = -3; i <= 3; i++) {
+      const t = i * 0.5;
+      for (const [a, b] of [[[t,-1.5,floor],[t,1.5,floor]], [[-1.5,t,floor],[1.5,t,floor]]]) {
+        const from = project(a), to = project(b);
+        c.beginPath(); c.moveTo(from[0], from[1]); c.lineTo(to[0], to[1]); c.stroke();
+      }
     }
 
     const projected = [];
@@ -375,6 +377,31 @@ export function createAttitude(canvas, onViewChange = () => {}) {
       c.stroke();
       c.fill();
     }
+    // 角标取同一投影下的世界单位矢量；端视时用点/叉表示朝向与背向观察者。
+    const originX = 35, originY = h - 32;
+    c.save();
+    c.font = '600 10px Consolas, monospace';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineWidth = 1.6;
+    const light = currentTheme() === 'light';
+    for (const [label, vector, color] of [
+      ['N', [1,0,0], light ? '#06715d' : '#59d6bc'],
+      ['E', [0,1,0], light ? '#805000' : '#f3bd64'],
+      ['D', [0,0,1], light ? '#305a9d' : '#8fb8ff'],
+    ]) {
+      const [x, y, depth] = project(vector);
+      const dx = (x - cx) / scale, dy = (y - cy) / scale;
+      c.strokeStyle = c.fillStyle = color;
+      if (Math.hypot(dx, dy) < 0.15) {
+        c.fillText(depth > 0 ? '⊙' : '⊗', originX, originY);
+        c.fillText(label, originX - 9, originY - 7);
+      } else {
+        c.beginPath(); c.moveTo(originX, originY); c.lineTo(originX + dx * 20, originY + dy * 20); c.stroke();
+        c.fillText(label, originX + dx * 26, originY + dy * 26);
+      }
+    }
+    c.restore();
   }
 
   const sizeObserver = new ResizeObserver(schedule);

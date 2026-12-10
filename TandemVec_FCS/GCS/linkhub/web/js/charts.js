@@ -61,7 +61,7 @@ export function drawLines(canvas, series, opts = {}) {
   c.clearRect(0, 0, w, h);
 
   // 右侧留出来放 y 轴数值；底部留给时间刻度
-  const padR = 46, padL = 8, padT = 12, padB = 18;
+  const padR = opts.compact ? 39 : 46, padL = 8, padT = opts.compact ? 7 : 12, padB = 18;
   const pw = Math.max(12, w - padL - padR);
   const ph = Math.max(12, h - padT - padB);
   const x0 = padL, y0 = padT;
@@ -86,7 +86,7 @@ export function drawLines(canvas, series, opts = {}) {
   if (!all.length) {
     c.fillStyle = pal.dim;
     c.font = '12px "Segoe UI",sans-serif';
-    c.fillText(opts.empty || '等待数据…', x0 + 6, y0 + ph / 2);
+    c.fillText(opts.empty ?? '等待数据…', x0 + 6, y0 + ph / 2);
     // 无数据帧：几何失效，收起读数框与选区框
     if (xh) { xh.geom = null; xhHideTip(xh); xhHideSel(xh); }
     return;
@@ -114,9 +114,9 @@ export function drawLines(canvas, series, opts = {}) {
   c.fillStyle = pal.dim;
   c.font = '10px "Cascadia Mono",Consolas,monospace';
   c.textAlign = 'left';
-  c.fillText('-' + tickOf(shown), x0, h - 4);
+  if (pw >= 58) c.fillText('-' + tickOf(shown), x0, h - 4);
   c.textAlign = 'center';
-  c.fillText('-' + tickOf(shown / 2), x0 + pw / 2, h - 4);
+  if (pw >= 134) c.fillText('-' + tickOf(shown / 2), x0 + pw / 2, h - 4);
   c.textAlign = 'right';
   // 平移离开实时后右端不再是"现在"，标视口右端的绝对时刻
   const live = !Number.isFinite(opts.tMax) || opts.tMax > Date.now() / 1000 - 1;
@@ -146,14 +146,14 @@ export function drawLines(canvas, series, opts = {}) {
   // 只画单条时才标刻度，多条靠图例里的当前值读数。
   if (all.length === 1) {
     c.textAlign = 'left';
-    for (let i = 0; i <= 4; i += 2) {
+    for (let i = 0; i <= 4; i += ph >= 44 ? 2 : 4) {
       const v = pr.hi - (pr.hi - pr.lo) * i / 4;
       c.fillStyle = pal.dim;
       c.fillText(axisNum(v), x0 + pw + 6, y0 + ph * i / 4 + 3);
     }
     c.fillStyle = pal.dim;
     c.font = '9.5px "Cascadia Mono",Consolas,monospace';
-    c.fillText(all[0].unit || all[0].key, x0 + pw + 6, y0 + 8);
+    if (!opts.compact && ph >= 45) c.fillText(all[0].unit || all[0].key, x0 + pw + 6, y0 - 3, padR - 7);
   } else {
     c.fillStyle = pal.dim;
     c.font = '9.5px "Cascadia Mono",Consolas,monospace';
