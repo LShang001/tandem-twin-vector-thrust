@@ -157,6 +157,9 @@
 .workbench > .widget .empty { padding-block: 10px; }
 .workbench > .widget .rc-row { padding-block: 1px; }
 .workbench > .widget .scope-stage { min-height: 65px; }
+.workbench > .widget .scope-top { flex-wrap: wrap; overflow: visible; }
+.workbench > .widget :is(.t3d-wrap,.map-wrap) { min-height: 0; gap: 4px; }
+.workbench > .widget :is(.t3d-stage,.map-stage) { min-height: 106px; }
 @media (pointer:coarse) {
   .workbench > .widget .wcard > .hd { min-height: 40px; }
 }

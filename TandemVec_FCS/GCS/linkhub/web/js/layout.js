@@ -19,7 +19,7 @@
 import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
   getUiScale, displayProfile, openExternal } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
-import { arrangeRows } from './auto-layout.js';
+import { packCards } from './auto-layout.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
@@ -31,7 +31,7 @@ const automatic = new WeakSet();
 // 文本和表单按实际内容定高。画布、示波器和滚动控制台保留明确的绘图区。
 const contentSized = new Set(['flightstate', 'gnss', 'position', 'power', 'actuator', 'rc',
   'link', 'record', 'device', 'calib', 'stats', 'params', 'modules', 'wiring', 'raw',
-  'funcs', 'alarm', 'mavlink']);
+  'alarm', 'mavlink']);
 
 // 当前网格档位（列数）：桌面存档与平板存档不能互相套用，否则面板会被挤成一团
 // 保留旧存档的屏宽分档；实际渲染的轨道密度可独立调整。
@@ -51,8 +51,13 @@ const AUTO_MIN_WIDTH = {
   pfd: 290, attitude: 300, trend: 340, imu: 270, params: 440, modules: 390,
   spectrum: 305, step: 305, trail3d: 295, map: 275, dbg: 325,
 };
-const AUTO_CHART_HEIGHT = { trend: 265, imu: 340, attitude: 240, pfd: 220,
-  trail3d: 265, map: 230, spectrum: 235, step: 230, velvec: 185, target: 230 };
+const AUTO_ROW = 6;
+// 绘图区宽高比及高度区间，卡片标题和工具条另按当前宽度实测。
+const PLOT = {
+  pfd: ['canvas', 1.8, 140, 260], attitude: ['.att3d', 2.6, 105, 225],
+  trend: ['.scope-stage', 3, 86, 230], trail3d: ['.t3d-stage', 2.6, 115, 310],
+  map: ['.map-stage', 2.6, 108, 300], velvec: ['canvas', 2.6, 78, 150],
+};
 
 export function gridFor(width) {
   // 每轨约 2 CSS px。列数取 12 的倍数，常用的等分布局能精确贴齐。
@@ -175,6 +180,63 @@ function naturalHeight(card, host) {
   return Math.ceil(host.offsetHeight + card.querySelector('.hd').offsetHeight + inset + gutter + 2);
 }
 
+function fitHeight(card, host, viewportHeight) {
+  return Math.min(naturalHeight(card, host), Math.max(230, viewportHeight * 0.65));
+}
+
+function orderCards(container, items) {
+  const mounted = new Map([...container.querySelectorAll(':scope > .widget')]
+    .map(card => [card.dataset.id, card]));
+  let index = 0;
+  for (const item of items) {
+    const card = mounted.get(item.id);
+    if (!card) continue;
+    const next = container.children[index++] || null;
+    if (next !== card) container.insertBefore(card, next);
+  }
+}
+
+function measureSizes(container, cards, grid, width, profile) {
+  for (const panel of cards) panel.card.style.gridRow = `span ${Math.ceil(6 * BASE_ROW / grid.rowH)}`;
+  for (const span of [3, 4, 5, 6, 7, 8, 9, 10, 12]) {
+    if (profile === 'phone' && span < BASE) continue;
+    if (profile === 'portrait' && span < 5) continue;
+    const measuredWidth = width * span / BASE;
+    const candidates = cards.filter(panel => span === BASE || measuredWidth >= panel.minWidth);
+    // 先写整批宽度再读几何，避免为每张卡重复触发浏览器布局。
+    for (const { card } of candidates) card.style.gridColumn = `span ${spanCols(span, grid.cols)}`;
+    for (const panel of candidates) {
+      const { card, host } = panel;
+      const body = card.querySelector('.bd');
+      const title = card.querySelector('.hd h3');
+      if (span < BASE && (body.scrollWidth > body.clientWidth + 2 || title.scrollWidth > title.clientWidth + 2)) continue;
+      const plot = PLOT[panel.id];
+      const stage = plot && card.querySelector(plot[0]);
+      let pixels;
+      if (host) pixels = fitHeight(card, host, container.clientHeight);
+      else if (stage) {
+        const [, ratio, min, max] = plot;
+        const drawingHeight = Math.max(min, Math.min(max, stage.clientWidth / ratio));
+        const chrome = card.offsetHeight - stage.offsetHeight;
+        pixels = chrome + drawingHeight + 6;
+      } else if (panel.id === 'imu' && card.querySelector('.imu-grid')) {
+        const imu = card.querySelector('.imu-grid');
+        const columns = getComputedStyle(imu).gridTemplateColumns.split(' ').length;
+        const rows = Math.ceil(imu.children.length / columns);
+        pixels = card.offsetHeight - imu.offsetHeight + rows * 88 + (rows - 1) * 6 + 6;
+      } else if (panel.id === 'funcs') {
+        const bars = Math.min(14, Object.keys(state.funcs || {}).length);
+        pixels = Math.max(96, 54 + bars * 18);
+      } else pixels = (MIN_H[panel.id] || 1.35) * BASE_ROW;
+      const h = Math.ceil(Math.min(6 * BASE_ROW, pixels) / AUTO_ROW);
+      const extraWidth = Math.max(0, measuredWidth / panel.preferredWidth - 1);
+      const narrow = Math.max(0, 1 - measuredWidth / panel.preferredWidth);
+      const penalty = Math.min(115, 22 * extraWidth ** 2) + 22 * narrow ** 2;
+      panel.sizes.push({ w: span, h, penalty });
+    }
+  }
+}
+
 /** @brief 按当前工作区宽高重排已挂载卡片，保留面板状态与存档中暂未挂载的条目。 */
 function arrangeVisible(container, items, applyGrid, profile) {
   const visible = new Map([...container.querySelectorAll(':scope > .widget')]
@@ -183,25 +245,26 @@ function arrangeVisible(container, items, applyGrid, profile) {
   const padding = (a, b) => parseFloat(css[a]) + parseFloat(css[b]);
   const width = Math.max(1, container.clientWidth - padding('paddingLeft', 'paddingRight'));
   const height = Math.max(1, container.clientHeight - padding('paddingTop', 'paddingBottom'));
-  const count = profile === 'phone' ? 1 : width < height ? 2 : Math.min(4, Math.max(2, Math.floor(width / 280)));
   const cards = items.filter(it => visible.has(it.id)).map(it => {
     const def = widgetDef(it.id);
     const card = visible.get(it.id);
     const host = card.querySelector('.intrinsic-content');
     const minWidth = AUTO_MIN_WIDTH[it.id] || 205 + Math.max(0, def.w - 3) * 16;
-    const chartHeight = AUTO_CHART_HEIGHT[it.id] || (MIN_H[it.id] || 1.2) * BASE_ROW;
-    return { id: it.id, minWidth, preferredWidth: minWidth * 1.15,
-      chartHeight, estimatedHeight: host ? naturalHeight(card, host) : chartHeight };
+    return { id: it.id, card, host, minWidth, preferredWidth: minWidth * (host ? 1.05 : 1.2),
+      orderWeight: TIER[it.id] === 1 ? 28 : 5, sizes: [] };
   });
-  const rows = arrangeRows(cards, width, height, BASE, count);
+  measureSizes(container, cards, gridFor(container.clientWidth), width, profile);
+  const arranged = packCards(cards, BASE, AUTO_ROW, height);
   const byId = new Map(items.map(it => [it.id, it]));
-  const sizes = new Map(cards.map(card => [card.id, card]));
-  for (const row of rows) for (const { id, span } of row) {
+  const ordered = arranged.map(({ id, w, h }) => {
     const it = byId.get(id);
-    it.w = span;
+    it.w = w;
+    it.h = h * AUTO_ROW / BASE_ROW;
     it.fit = contentSized.has(id) || undefined;
-    if (!it.fit) it.h = sizes.get(id).chartHeight / BASE_ROW;
-  }
+    return it;
+  });
+  items.splice(0, items.length, ...ordered, ...items.filter(it => !visible.has(it.id)));
+  orderCards(container, items);
   applyGrid();
 }
 
@@ -364,7 +427,9 @@ export async function renderWorkbench(container, page, opts = {}) {
         fn: () => {
           if (done || profile !== previousProfile || JSON.stringify(items) !== arranged
               || document.body.classList.contains('ui-layout-locked')) return;
-          items.forEach((it, i) => Object.assign(it, previous[i], { fit: previous[i].fit }));
+          const byId = new Map(items.map(it => [it.id, it]));
+          items.splice(0, items.length, ...previous.map(it => Object.assign(byId.get(it.id), it, { fit: it.fit })));
+          orderCards(container, items);
           if (wasDefault) {
             resetLayout(page);
             automatic.add(items);
@@ -528,11 +593,12 @@ async function mountItem(container, page, items, item) {
     const fit = () => {
       if ((!automatic.has(items) && !item.fit) || !card.isConnected || document.fullscreenElement === card
           || container.querySelector('.dragging,.resizing')) return;
-      const height = naturalHeight(card, host);
       // 长列表留在卡片内滚动，避免某个模块独占整个工作台。
-      const fitted = Math.min(height, Math.max(230, container.clientHeight * 0.65));
+      const fitted = fitHeight(card, host, container.clientHeight);
       if (automatic.has(items)) item.h = fitted / BASE_ROW;
-      const span = `span ${Math.ceil(fitted / gridFor(container.clientWidth).rowH)}`;
+      const { rowH } = gridFor(container.clientWidth);
+      const step = item.fit ? AUTO_ROW : rowH;
+      const span = `span ${Math.ceil(fitted / step) * step / rowH}`;
       if (card.style.gridRow !== span) card.style.gridRow = span;
     };
     card._fitContent = fit;

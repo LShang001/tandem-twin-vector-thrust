@@ -1,58 +1,66 @@
 /**
  * @file auto-layout.js
  * @module LinkHub/工作台布局
- * @brief 为已选面板计算满宽且可读的行布局。
- * @details 对保持面板顺序的分行方案评分，按可用高度控制并排密度。
+ * @brief 从实测卡片尺寸搜索紧凑的二维排布。
+ * @details 模拟 CSS Grid 的 row dense 放置，保留有限个候选并逐步组合宽度和顺序。
  * @theory N/A
  * @frame N/A
- * @units 宽度份数、CSS px。
+ * @units 横向网格份数，纵向网格行与 CSS px。
  */
 
-/** @brief 在每张卡的宽度下限之上，将剩余宽度分配给最需要的卡片。 */
-function distributeWidths(cards, width, columns) {
-  // 同宽可读时优先复用列边界，后面的短卡可沿同一列接着排。
-  const evenSpan = columns / cards.length;
-  if (Number.isInteger(evenSpan) && cards.every(card => card.minWidth <= width / cards.length)) {
-    return cards.map(() => evenSpan);
-  }
-  const spans = cards.map(card => Math.min(columns, Math.ceil(card.minWidth * columns / width)));
-  let free = columns - spans.reduce((sum, span) => sum + span, 0);
-  if (free < 0) return null;
-  while (free-- > 0) {
-    let best = 0;
-    for (let i = 1; i < cards.length; i++) {
-      if (spans[i] / cards[i].preferredWidth < spans[best] / cards[best].preferredWidth) best = i;
+const SEARCH_WIDTH = 28;
+const ORDER_WINDOW = 4;
+
+function place(rows, width, height, columns) {
+  for (let y = 0; y <= rows.length; y++) {
+    for (let x = 0; x <= columns - width; x++) {
+      const mask = ((1 << width) - 1) << x;
+      let end = y;
+      while (end < y + height && !(rows[end] & mask)) end++;
+      if (end !== y + height) continue;
+      const next = rows.slice();
+      for (let i = y; i < end; i++) next[i] = (next[i] || 0) | mask;
+      return next;
     }
-    spans[best]++;
   }
-  return spans;
 }
 
 /**
- * @brief 选取满宽分行，优先减少滚动，同时避免挤窄图表。
+ * @brief 组合每张卡的可读尺寸，综合最小化总高、空洞和尺寸偏离。
  */
-export function arrangeRows(cards, width, height, columns, maxPerRow) {
-  const solutions = Array(cards.length + 1);
-  solutions[cards.length] = { cost: 0, rows: [] };
-  const widthPenalty = Math.min(150, Math.max(55, height / 7));
-  for (let start = cards.length - 1; start >= 0; start--) {
-    let best = null;
-    for (let end = start + 1; end <= Math.min(cards.length, start + maxPerRow); end++) {
-      const group = cards.slice(start, end);
-      const spans = distributeWidths(group, width, columns);
-      if (!spans) break;
-      const sizes = group.map(card => Math.min(card.estimatedHeight, height));
-      const rowHeight = Math.max(...sizes);
-      const cost = group.reduce((sum, card, i) => {
-        const narrow = Math.max(0, 1 - width * spans[i] / columns / card.preferredWidth);
-        return sum + widthPenalty * narrow ** 2 + (rowHeight - sizes[i]) * spans[i] / columns * 0.5;
-      }, rowHeight + solutions[end].cost);
-      if (!best || cost < best.cost) {
-        const row = group.map((card, i) => ({ id: card.id, span: spans[i] }));
-        best = { cost, rows: [row, ...solutions[end].rows] };
+export function packCards(cards, columns, rowHeight, viewportHeight) {
+  let beam = [{ remaining: cards, rows: [], placed: [], used: 0, penalty: 0 }];
+  for (let depth = 0; depth < cards.length; depth++) {
+    const next = [];
+    for (const state of beam) {
+      // 第一块仪表保持在左上角。随后允许少量调序，让小卡插进已有空位。
+      const count = depth === 0 ? 1 : Math.min(state.remaining.length, ORDER_WINDOW);
+      for (let index = 0; index < count; index++) {
+        const { id, sizes } = state.remaining[index];
+        const remaining = state.remaining.filter((_, i) => i !== index);
+        for (const size of sizes) {
+          const rows = place(state.rows, size.w, size.h, columns);
+          const used = state.used + size.w * size.h;
+          const emptyHeight = (rows.length - used / columns) * rowHeight;
+          const pageHeight = rows.length * rowHeight;
+          const skipped = state.remaining.slice(0, index).reduce((sum, card) => sum + card.orderWeight, 0);
+          const penalty = state.penalty + size.penalty + skipped;
+          const score = pageHeight + emptyHeight * 1.35 + penalty
+            + Math.max(0, pageHeight - viewportHeight) * 0.15;
+          next.push({ remaining, rows, placed: [...state.placed, { id, ...size }], used, penalty, score });
+        }
       }
     }
-    solutions[start] = best;
+    next.sort((a, b) => a.score - b.score);
+    const seen = new Set();
+    beam = [];
+    for (const candidate of next) {
+      const key = candidate.remaining.map(card => card.id).join(',') + ':' + candidate.rows.join(',');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      beam.push(candidate);
+      if (beam.length === SEARCH_WIDTH) break;
+    }
   }
-  return solutions[0].rows;
+  return beam[0].placed;
 }

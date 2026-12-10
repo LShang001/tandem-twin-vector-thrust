@@ -1,3 +1,12 @@
+/**
+ * @file map.js
+ * @module LinkHub/GNSS 地图
+ * @brief 绘制在线瓦片或离线经纬网，显示定位与轨迹。
+ * @details 从 GNSS 与相对位移读取坐标，按画布可用宽度放置刻度。
+ * @theory N/A
+ * @frame 导航字段沿用 MOD-002 §0，地图采用经纬度。
+ * @units 经纬度为度，画布位置为 CSS px。
+ */
 // 面板：GNSS 地图（纯 Canvas slippy map，零依赖，不引 leaflet）。
 // 瓦片源：OSM 标准图 https://tile.openstreetmap.org/{z}/{x}/{y}.png，
 //   可切 Esri 影像 https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}。
@@ -456,16 +465,27 @@ export default {
       c.fillStyle = light ? 'rgba(22,35,58,.7)' : 'rgba(233,238,251,.65)';
       c.lineWidth = 1;
       c.font = '9.5px "Cascadia Mono",Consolas,monospace';
+      let previousLabelEnd = 4;
       for (let lon = Math.ceil(lonL / step) * step; lon <= lonR; lon += step) {
         const x = lon2x(lon, z) * 256 + ox;
         c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
-        c.fillText(lon.toFixed(dec) + '°', x + 3, h - 22);
+        const label = lon.toFixed(dec) + '°';
+        const left = x + 3;
+        const right = left + c.measureText(label).width;
+        if (left >= previousLabelEnd && right <= w - 4) {
+          c.fillText(label, left, h - 32);
+          previousLabelEnd = right + 7;
+        }
       }
+      let previousY = h - 31;
       for (let lat = Math.ceil(latB / step) * step; lat <= latT; lat += step) {
         if (Math.abs(lat) > 85) continue;
         const y = lat2y(lat, z) * 256 + oy;
         c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
-        c.fillText(lat.toFixed(dec) + '°', 4, y - 3);
+        if (y >= 13 && y <= previousY - 13) {
+          c.fillText(lat.toFixed(dec) + '°', 4, y - 3);
+          previousY = y;
+        }
       }
     }
 
