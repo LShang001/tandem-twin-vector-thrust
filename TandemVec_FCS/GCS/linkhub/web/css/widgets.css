@@ -177,3 +177,19 @@
 @container (min-width: 520px) {
   .act-body.two-col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+.pfd-body { position: relative; }
+.pfd-empty {
+  position: absolute;
+  inset: 8px;
+  display: grid;
+  place-content: center;
+  gap: 4px;
+  padding: 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: 9px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+}
+.pfd-empty b { color: var(--text); font-size: 14px; }
+.pfd-empty[hidden] { display: none; }

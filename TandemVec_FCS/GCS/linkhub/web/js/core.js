@@ -1,5 +1,13 @@
-// LinkHub 前端核心：状态、WebSocket、主题、路由、API 封装、通知。
-// 各功能页是独立模块（view-*.js），由路由按需加载与销毁。
+/**
+ * @file core.js
+ * @module LinkHub/工作台
+ * @brief 管理前端连接、路由和通用交互。
+ * @details 接收 WebSocket 快照供面板订阅，按需装卸页面，并管理全局操作入口。
+ * @theory N/A
+ * @frame N/A
+ * @units 数据龄 ms，帧率 fps。
+ */
+import { mountLinkDiagnostic } from './link-diagnostic.js';
 
 export const $ = (id) => document.getElementById(id);
 export const qs = (sel, root = document) => root.querySelector(sel);
@@ -132,7 +140,7 @@ export async function copyText(text) {
 
 // ---------- API ----------
 export async function api(path, opts = {}) {
-  const init = { method: opts.method || 'GET', headers: {} };
+  const init = { method: opts.method || 'GET', headers: {}, signal: opts.signal };
   if (opts.body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);
@@ -259,10 +267,12 @@ export function refreshNav() {
 function openDrawer() {
   $('side').classList.add('open');
   $('scrim').classList.add('open');
+  $('btnMenu').setAttribute('aria-expanded', 'true');
 }
 function closeDrawer() {
   $('side').classList.remove('open');
   $('scrim').classList.remove('open');
+  $('btnMenu').setAttribute('aria-expanded', 'false');
 }
 
 // ---------- 模块状态 ----------
@@ -317,43 +327,73 @@ function scheduleFlush(lastMsg) {
 // 顶栏链路灯：WebSocket 通断 + 串口是否在出数，两级合成一个灯。
 // 只报 WS 通会掩盖「服务活着但串口死了」——那正是台架最需要一眼看到的故障。
 let wsOn = false;
+let wsOpenedAt = 0;
+let lastTickAt = null;
+let receivedTick = false;
+let paintDiagnostic = null;
+let lastStatusLive = false;
 function setLink(on) {
   wsOn = on;
-  paintLink();
+  wsOpenedAt = on ? performance.now() : 0;
+  lastTickAt = null;
+  renderTop();
+}
+export function hasLiveStatus() {
+  return wsOn && lastTickAt !== null && performance.now() - lastTickAt <= 3000;
 }
 export function linkHealth() {
   const s = state.status || {};
-  if (!wsOn) return { cls: 'bad', txt: '服务断开', tip: 'WebSocket 未连接，服务可能已停' };
+  if (!wsOn) return receivedTick
+    ? { cls: 'bad', txt: '服务断开', tip: '正在尝试恢复与 LinkHub 的连接。' }
+    : { cls: 'warn', txt: '等待服务', tip: '正在建立与 LinkHub 的连接。' };
+  if (!hasLiveStatus()) return { cls: 'warn', txt: '等待状态', tip: '已连接服务，等待新的状态快照。' };
+  if (s.replay?.on) return { cls: 'on', txt: '回放中', tip: '主飞行显示器与飞行状态读取日志样本。', telemetry: true };
   if (s.link_state === 'reconnecting') {
-    return { cls: 'warn', txt: '重连中', tip: `串口断链，自动重连第 ${s.reconnects || 0} 次，点灯查看诊断` };
+    return { cls: 'warn', txt: '重连中', tip: 'LinkHub 正在自动重开串口。' };
   }
-  if (!s.running) return { cls: 'bad', txt: '串口未连', tip: '服务在跑但串口未连接，点灯查看诊断' };
+  if (!s.running) return { cls: 'bad', txt: '串口未连', tip: 'LinkHub 服务已就绪，可选择串口连接。' };
   const age = s.last_rx_age_ms;
-  if (age == null || age > 1500 || !(s.fps > 0)) {
-    return { cls: 'warn', txt: '链路停滞', tip: `串口已连但 ${age == null ? '—' : Math.round(age)}ms 无新数据，点灯查看诊断` };
+  if (s.mode === 'dbg') return { cls: 'warn', txt: 'DBG 调试', tip: '当前处于调试模式，遥测分发暂停。' };
+  if (age == null || age > 1500) {
+    return { cls: 'warn', txt: age == null ? '等待数据' : '数据停滞', tip: '串口已打开，等待收到新的字节。' };
   }
-  return { cls: 'on', txt: '链路正常', tip: `${s.port}@${s.baud} · ${Math.round(s.fps)}fps · 数据龄 ${Math.round(age)}ms` };
+  if (Array.isArray(s.modules) && !s.modules.includes('monitor')) {
+    return { cls: 'on', txt: '纯中转', tip: '串口有新字节，纯中转模式按字节分发。' };
+  }
+  if (!(s.fps > 0)) return { cls: 'warn', txt: '无有效帧', tip: '串口近期收到字节，最近一秒未解析出有效遥测帧。' };
+  return { cls: 'on', txt: '遥测在线', tip: '正在收到有效遥测帧。', telemetry: true };
 }
 function paintLink() {
   const p = $('pLink');
   if (!p) return;
   const h = linkHealth();
-  p.querySelector('.dot').className = 'dot ' + h.cls;
+  const dot = p.querySelector('.dot');
+  if (dot.className !== 'dot ' + h.cls) dot.className = 'dot ' + h.cls;
   setText($('pLinkTxt'), h.txt);
   p.title = h.tip;
 }
 
 function connectWS() {
+  if (ws && ws.readyState < WebSocket.CLOSING) return;
+  clearTimeout(wsTimer);
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   try { ws = new WebSocket(`${proto}://${location.host}/ws`); }
   catch (e) { wsTimer = setTimeout(connectWS, 1500); return; }
-  ws.onopen = () => { setLink(true); };
-  ws.onclose = () => { setLink(false); wsTimer = setTimeout(connectWS, 1500); };
-  ws.onerror = () => { try { ws.close(); } catch (e) { /* 忽略 */ } };
-  ws.onmessage = (ev) => {
+  const socket = ws;
+  socket.onopen = () => { if (ws === socket) setLink(true); };
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    setLink(false);
+    wsTimer = setTimeout(connectWS, 1500);
+  };
+  socket.onerror = () => socket.close();
+  socket.onmessage = (ev) => {
+    if (ws !== socket) return;
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (m.type !== 'tick') return;
+    lastTickAt = performance.now();
+    receivedTick = true;
     // 只存数据，重绘交给下一帧
     state.status = m.status || {};
     state.tele = m.telemetry || {};
@@ -369,23 +409,38 @@ function connectWS() {
 export function startWS() {
   if (!ws || ws.readyState > 1) connectWS();
   if (!startWS._timer) {
-    startWS._timer = setInterval(() => { if (!ws || ws.readyState > 1) connectWS(); }, 4000);
+    startWS._timer = setInterval(() => {
+      if (!hasLiveStatus() && wsOn && performance.now() - (lastTickAt ?? wsOpenedAt) > 3000) ws.close();
+      else connectWS();
+      if (!hasLiveStatus()) renderTop();
+    }, 1500);
   }
 }
 
 function renderTop() {
   const s = state.status || {};
-  paintLink();
-  const el = $('pFps'); if (el) el.textContent = num(s.fps, 0);
-  const age = $('pAge');
-  if (age) {
-    age.textContent = (s.last_rx_age_ms === null || s.last_rx_age_ms === undefined)
-      ? '—' : num(s.last_rx_age_ms, 1) + 'ms';
+  const live = hasLiveStatus();
+  if (lastStatusLive !== live) {
+    lastStatusLive = live;
+    window.dispatchEvent(new Event('linkavailability'));
   }
-  const md = $('pMode');
-  if (md) md.textContent = s.mode === 'dbg' ? 'DBG 调试' : '遥测';
-  const v = $('ver'); if (v) v.textContent = 'v' + (s.version || '—');
-  if (!connecting) renderConnectBtn();
+  paintLink();
+  setText($('pDevice'), live && s.running ? (s.port || '') : '');
+  const decoding = live && s.running && s.mode !== 'dbg' && s.modules?.includes('monitor');
+  setText($('pFps'), decoding ? num(s.fps, 0) + ' fps' : '—');
+  setText($('pAge'), live && s.running && s.last_rx_age_ms != null ? num(s.last_rx_age_ms, 0) + ' ms' : '—');
+  setText($('pMode'), live && s.running ? (s.mode === 'dbg' ? 'DBG' : decoding ? '遥测' : '中转') : '');
+  setText($('ver'), 'v' + (s.version || '—'));
+  const session = $('pSession');
+  if (session) {
+    const labels = [];
+    if (live && s.record?.on) labels.push('录制中');
+    if (live && s.replay?.on) labels.push('回放中');
+    session.hidden = !labels.length;
+    setText(session, labels.join(' · '));
+  }
+  renderConnectBtn();
+  paintDiagnostic?.();
   // 模块在运行中被切换（别的页面或 CLI 改的），同步导航
   if (Array.isArray(s.modules)) {
     const key = s.modules.join(',');
@@ -396,142 +451,111 @@ function renderTop() {
   }
 }
 
+/** @brief 判断当前状态是否可供实时仪表或回放仪表使用。 */
+export function hasCurrentTelemetry() {
+  const health = linkHealth();
+  return !!health.telemetry;
+}
+
 // ---------- 串口 ----------
+let portScan = false;
+let connectionAction = '';
+let portsError = '';
+let portsScanned = false;
+
 async function loadPorts(probe = false) {
   const sel = $('portSel');
-  if (!sel) return;
-  sel.innerHTML = '<option value="">检测中…</option>';
+  if (!sel || portScan || connectionAction) return;
+  const selected = sel.value;
+  const baud = $('baudSel');
+  portScan = true;
+  renderTop();
   try {
-    const d = await api(`/api/discover?probe=${probe}`);
+    const query = new URLSearchParams({ probe, baud: baud.value });
+    const d = await api('/api/discover?' + query, { signal: AbortSignal.timeout(30000) });
     const items = d.serial || [];
-    if (!items.length) { sel.innerHTML = '<option value="">未发现串口</option>'; return; }
-    sel.innerHTML = items.map((it) => {
-      const fps = (typeof it.fps === 'number' && it.fps >= 0) ? ` · ${it.fps}fps` : '';
+    portsError = '';
+    if (d.current?.baud && !Array.from(baud.options).some((o) => Number(o.value) === d.current.baud)) {
+      baud.add(new Option(String(d.current.baud)));
+    }
+    if (!portsScanned && d.current?.baud) baud.value = String(d.current.baud);
+    portsScanned = true;
+    sel.replaceChildren(...items.map((it) => {
+      const detail = !probe ? '' : it.fps >= 0 ? it.fps + ' fps' : it.error || '';
       const desc = (it.desc || '').replace(/\(COM\d+\)/g, '').trim();
-      return `<option value="${it.device}">${it.device}${fps} · ${esc(desc)}</option>`;
-    }).join('');
-    const cur = d.current && d.current.port;
-    if (cur) sel.value = cur;
+      const option = new Option([it.device, detail, desc].filter(Boolean).join(' · '), it.device);
+      option.title = option.textContent;
+      return option;
+    }));
+    const preferred = d.current?.running ? d.current.port : selected || d.current?.port;
+    if (items.some((it) => it.device === preferred)) sel.value = preferred;
+    if (!items.length) sel.add(new Option('未发现串口', ''));
+    if (probe) toast(items.length ? '探测完成 · ' + items.length + ' 个串口' : '未发现串口');
   } catch (e) {
-    sel.innerHTML = '<option value="">发现失败</option>';
-    toast('串口发现失败：' + e.message, 'err');
+    portsError = e.message;
+    if (!portsScanned) sel.replaceChildren(new Option('发现失败', ''));
+    toast('串口发现失败 · ' + e.message, 'err');
+  } finally {
+    portScan = false;
+    renderTop();
   }
 }
 
-// 连接按钮：未连接显示「连接」，已连接显示「断开」，过程中显示「连接中…」
-let connecting = false;
 function renderConnectBtn() {
   const btn = $('btnConnect');
   if (!btn) return;
-  const running = !!(state.status && state.status.running);
-  if (connecting) {
-    btn.textContent = '连接中…';
-    btn.disabled = true;
-    btn.className = 'primary';
-  } else if (running) {
-    btn.textContent = '断开';
-    btn.disabled = false;
-    btn.className = 'danger';
-  } else {
-    btn.textContent = '连接';
-    btn.disabled = false;
-    btn.className = 'primary';
-  }
+  const live = hasLiveStatus();
+  const running = live && !!state.status?.running;
   const sel = $('portSel'), baud = $('baudSel'), probe = $('btnProbe');
-  if (sel) sel.disabled = running;
-  if (baud) baud.disabled = running;
-  if (probe) probe.disabled = running;
-  // 没连接时串口控件必须留着（否则没法选口），连接后才允许按设置收起
+  const busy = !!connectionAction || portScan;
+  setText(btn, connectionAction || (running ? '断开' : '连接'));
+  btn.className = running ? 'ghost' : 'primary';
+  btn.disabled = !live || busy || (!running && (!sel.value || !!portsError));
+  sel.disabled = running || busy;
+  baud.disabled = running || busy;
+  probe.disabled = !live || running || busy;
+  setText(probe, portScan ? '探测中…' : '探测');
   document.body.classList.toggle('link-off', !running);
 }
 
-async function doConnect() {
-  const running = !!(state.status && state.status.running);
-  const btn = $('btnConnect');
-  if (running) {
-    btn.disabled = true;
-    btn.textContent = '断开中…';
-    try {
-      await api('/api/link/disconnect', { method: 'POST' });
-      toast('已断开，串口已释放');
-    } catch (e) {
-      toast('断开失败：' + e.message, 'err');
-    } finally {
-      btn.disabled = false;
-      renderConnectBtn();
-    }
-    return;
-  }
-  const port = $('portSel').value;
-  const baud = Number($('baudSel').value);
-  if (!port) { toast('未选择串口', 'err'); return; }
-  connecting = true;
-  renderConnectBtn();
+async function doConnect(reconnect = false) {
+  if (!hasLiveStatus() || $('btnConnect').disabled) return;
+  const disconnect = !reconnect && !!state.status?.running;
+  const port = reconnect ? state.status?.port : $('portSel').value;
+  const baud = reconnect ? state.status?.baud : Number($('baudSel').value);
+  const verb = reconnect ? '重新连接' : disconnect ? '断开' : '连接';
+  connectionAction = verb + '中…';
+  renderTop();
+  let message;
+  let failed = false;
   try {
-    await api('/api/link/connect', { method: 'POST', body: { port, baud } });
-    toast(`已连接 ${port}@${baud}`);
+    const body = disconnect ? undefined : { port, baud };
+    const result = await api('/api/link/' + (disconnect ? 'disconnect' : 'connect'), { method: 'POST', body });
+    if (hasLiveStatus()) state.status = { ...state.status, ...result };
+    message = disconnect ? '已断开串口' : '串口已打开 · ' + port + ' @ ' + baud;
   } catch (e) {
-    toast('连接失败：' + e.message, 'err');
+    failed = true;
+    message = verb + '失败 · ' + e.message;
   } finally {
-    connecting = false;
-    renderConnectBtn();
+    connectionAction = '';
+    renderTop();
   }
+  if (!$('linkDiag')?.open) toast(message, failed ? 'err' : '');
+  return { message, failed };
 }
 
-// ---------- 链路诊断弹层 ----------
-// 顶栏灯点一下就把「串口 / 帧率 / 数据龄 / 校验 / 分发端口 / 最后错误」摊开，
-// 并给重连 / 探测两个动作：台架排查不用先翻页面再翻面板。
 export function openLinkDiag() {
-  closeModal('linkDiag');
-  const s = state.status || {};
-  const u = s.udp || {};
-  const h = linkHealth();
-  const rows = [
-    ['串口', `${s.port || '—'} @ ${s.baud || '—'}`],
-    ['运行模式', s.mode === 'dbg' ? 'DBG 调试' : '遥测'],
-    ['实时帧率', `${num(s.fps, 1)} fps（均值 ${num(s.fps_avg, 1)}）`],
-    ['数据龄', s.last_rx_age_ms == null ? '—' : num(s.last_rx_age_ms, 1) + ' ms'],
-    ['累计帧 / 校验失败', `${s.frames_total ?? '—'} / ${s.bad_total ?? '—'}`],
-    ['UDP 分发', `本机 ${u.local ?? '—'} · 助手 ${u.assistant ?? '—'} · 广播 ${u.broadcast ?? '—'}`],
-    ['回程命令口', `${u.cmd ?? '—'}（已写 ${s.cmd_written ?? 0} 次）`],
-  ];
-  const m = document.createElement('div');
-  m.className = 'modal';
-  m.id = 'linkDiag';
-  m.innerHTML = `<div class="modal-card">
-    <div class="hd"><span class="dot ${h.cls}"></span><h3>链路诊断 · ${esc(h.txt)}</h3>
-      <div class="spacer"></div><button class="mini" data-x>✕</button></div>
-    <div class="bd">
-      ${rows.map(([k, v]) => `<div class="kv"><span>${k}</span><b>${esc(v)}</b></div>`).join('')}
-      ${s.last_error ? `<div class="alert warn" style="margin-top:10px">${esc(s.last_error)}</div>` : ''}
-      <div class="toolbar" style="margin:12px 0 0">
-        <button class="primary" data-act="reconnect">重新连接串口</button>
-        <button class="ghost" data-act="probe">重新探测串口</button>
-        <button class="ghost" data-act="goto">打开链路面板</button>
-      </div>
-      <div class="hint" style="margin-top:8px">灯绿＝串口在出数；黄＝已连但停滞（查数传/DBG 模式）；红＝未连或服务停。</div>
-    </div></div>`;
-  document.body.appendChild(m);
-  m.addEventListener('click', async (ev) => {
-    if (ev.target === m || ev.target.closest('[data-x]')) { closeModal('linkDiag'); return; }
-    const b = ev.target.closest('button[data-act]');
-    if (!b) return;
-    if (b.dataset.act === 'reconnect') {
-      closeModal('linkDiag');
-      const port = $('portSel')?.value || s.port;
-      const baud = Number($('baudSel')?.value || s.baud || 921600);
-      try {
-        await api('/api/link/connect', { method: 'POST', body: { port, baud } });
-        toast(`已重连 ${port}@${baud}`);
-      } catch (e) { toast('重连失败：' + e.message, 'err'); }
-    } else if (b.dataset.act === 'probe') {
-      loadPorts(true);
-      toast('正在探测串口…');
-    } else if (b.dataset.act === 'goto') {
-      closeModal('linkDiag');
-      showView('overview');
-    }
+  if ($('linkDiag')) return;
+  const diag = mountLinkDiagnostic({
+    api, copyText, setText, num, state, hasLiveStatus, linkHealth,
+    connection: () => ({ busy: !!connectionAction || portScan, action: connectionAction }),
+    doConnect,
+    selectPort: () => ($('portSel').value ? $('portSel') : $('btnProbe')).focus(),
   });
+  paintDiagnostic = diag.render;
+  diag.dialog.addEventListener('close', () => {
+    if (paintDiagnostic === diag.render) paintDiagnostic = null;
+  }, { once: true });
 }
 
 // ---------- 通用弹层关闭 ----------
@@ -542,7 +566,6 @@ export function closeModal(id) {
 // ---------- 命令面板（Ctrl+K） ----------
 // 所有跨页动作收进一个可搜索入口：切页 / 主题 / 缩放 / 连接 / 录制 / 诊断。
 // 键盘全程可用：↑↓ 选、Enter 执行、Esc 关；鼠标点也行。
-const PALETTE_KEY = 'linkhub.palette.recent';
 function paletteCommands() {
   const cmds = [];
   for (const v of VIEWS) {
@@ -559,17 +582,22 @@ function paletteCommands() {
     { name: '恢复本页默认布局', kw: 'reset layout', group: '界面', fn: () => { resetLayoutSafe(); } },
     { name: '用系统浏览器打开本页', kw: 'browser external', group: '界面', fn: () => openExternal(location.href) },
     { name: '链路诊断', kw: 'link doctor diag', group: '链路', fn: () => openLinkDiag() },
-    { name: '重新探测串口', kw: 'probe serial', group: '链路', fn: () => loadPorts(true) },
-    { name: '连接 / 断开串口', kw: 'connect disconnect', group: '链路', fn: () => doConnect() },
+    { name: '连接与串口设置', kw: 'connect disconnect probe serial', group: '链路', fn: () => {
+      if (!hasLiveStatus() || state.status?.running) openLinkDiag();
+      else ($('portSel').value ? $('portSel') : $('btnProbe')).focus();
+    } },
     { name: '快捷键帮助', kw: 'help keys ?', group: '帮助', fn: () => openHelp() },
     { name: '重看新手引导', kw: 'onboarding guide', group: '帮助', fn: () => openOnboard(true) },
   );
   if (state.modules.includes('record')) {
-    cmds.push(
-      { name: '开始录制 CSV', kw: 'record start', group: '记录', fn: () => recordCtl('start') },
-      { name: '停止录制', kw: 'record stop', group: '记录', fn: () => recordCtl('stop') },
-      { name: '停止回放', kw: 'replay stop', group: '记录', fn: () => recordCtl('replay_stop') },
-    );
+    if (hasLiveStatus() && state.status.record?.on) {
+      cmds.push({ name: '停止录制', kw: 'record stop', group: '记录', fn: () => recordCtl('stop') });
+    } else if (hasCurrentTelemetry() && !state.status.replay?.on) {
+      cmds.push({ name: '开始录制 CSV', kw: 'record start', group: '记录', fn: () => recordCtl('start') });
+    }
+    if (hasLiveStatus() && state.status.replay?.on) {
+      cmds.push({ name: '停止回放', kw: 'replay stop', group: '记录', fn: () => recordCtl('replay_stop') });
+    }
   }
   if (state.modules.includes('alarm')) {
     cmds.push({ name: '清空报警事件', kw: 'alarms clear', group: '维护', fn: async () => {
@@ -596,23 +624,26 @@ function resetLayoutSafe() {
 
 let palState = null;
 export function openPalette() {
-  closePalette();
-  const wrap = document.createElement('div');
-  wrap.className = 'modal palette-modal';
+  if ($('palette')) return;
+  const wrap = document.createElement('dialog');
+  wrap.className = 'command-dialog';
   wrap.id = 'palette';
+  wrap.setAttribute('aria-label', '搜索命令');
+  const returnFocus = document.activeElement;
   wrap.innerHTML = `<div class="palette-card">
-    <input id="palInput" type="text" placeholder="输入命令或页面名…（↑↓ 选择，Enter 执行，Esc 关闭）" autocomplete="off">
+    <input id="palInput" type="search" aria-label="命令或页面名" placeholder="输入命令或页面名…" autocomplete="off">
     <div class="pal-list" id="palList"></div>
-    <div class="pal-foot">Ctrl+K 开关 · 共 <b id="palCount">0</b> 条</div>
+    <div class="pal-foot">↑↓ 选择 · Enter 执行 · Esc 关闭 <span class="pal-shortcut">共 <b id="palCount">0</b> 条</span></div>
   </div>`;
   document.body.appendChild(wrap);
   const input = wrap.querySelector('#palInput');
   const list = wrap.querySelector('#palList');
   const all = paletteCommands();
-  palState = { items: all, sel: 0 };
+  palState = { items: all, sel: 0, returnFocus };
   const paint = () => {
     const q = input.value.trim().toLowerCase();
-    const items = q ? all.filter((c) => (c.name + ' ' + c.kw).toLowerCase().includes(q)) : all;
+    const terms = q.split(/\s+/).filter(Boolean);
+    const items = all.filter((c) => terms.every((term) => (c.name + ' ' + c.kw + ' ' + c.group).toLowerCase().includes(term)));
     palState.items = items;
     palState.sel = Math.min(palState.sel, Math.max(0, items.length - 1));
     setText(wrap.querySelector('#palCount'), String(items.length));
@@ -633,6 +664,7 @@ export function openPalette() {
   };
   input.addEventListener('input', () => { palState.sel = 0; paint(); });
   input.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === 'ArrowDown') { ev.preventDefault(); palState.sel = Math.min(palState.sel + 1, palState.items.length - 1); paint(); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); palState.sel = Math.max(palState.sel - 1, 0); paint(); }
     else if (ev.key === 'Enter') { ev.preventDefault(); run(palState.sel); }
@@ -642,12 +674,17 @@ export function openPalette() {
     const b = ev.target.closest('.pal-item');
     if (b) run(Number(b.dataset.i));
   });
-  wrap.addEventListener('pointerdown', (ev) => { if (ev.target === wrap) closePalette(); });
+  wrap.addEventListener('click', (ev) => { if (ev.target === wrap) closePalette(); });
+  wrap.addEventListener('cancel', (ev) => { ev.preventDefault(); closePalette(); });
   paint();
+  wrap.showModal();
   input.focus();
 }
 export function closePalette() {
-  document.getElementById('palette')?.remove();
+  const dialog = $('palette');
+  dialog?.close();
+  dialog?.remove();
+  palState?.returnFocus?.focus();
   palState = null;
 }
 
@@ -744,7 +781,9 @@ async function boot() {
   $('btnMenu').addEventListener('click', openDrawer);
   $('scrim').addEventListener('click', closeDrawer);
   $('btnProbe').addEventListener('click', () => loadPorts(true));
-  $('btnConnect').addEventListener('click', doConnect);
+  $('btnConnect').addEventListener('click', () => doConnect());
+  $('btnPalette').addEventListener('click', openPalette);
+  $('pSession').addEventListener('click', () => showView('record'));
 
   // 全局缩放快捷键 Ctrl+Alt+= / - / 0：不占用浏览器自身的 Ctrl+± 缩放
   // 步进 5%：细粒度调节，配合面板网格 72 列 × 15px 的细步进
@@ -757,11 +796,11 @@ async function boot() {
 
   // 命令面板 / 切页 / 帮助 / Esc：输入框里不抢键（除 Esc 与 Ctrl+K）
   window.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229 || $('linkDiag')?.open) return;
     const inField = ev.target.closest && ev.target.closest('input,select,textarea');
     if (ev.key === 'Escape') {
       if (document.getElementById('palette')) { closePalette(); return; }
       if (document.getElementById('helpModal')) { closeModal('helpModal'); return; }
-      if (document.getElementById('linkDiag')) { closeModal('linkDiag'); return; }
       if (document.getElementById('onboard')) { closeModal('onboard'); return; }
       closeDrawer();
       return;
@@ -783,6 +822,7 @@ async function boot() {
 
   // 顶栏灯 = 链路诊断入口
   $('pLink').addEventListener('click', openLinkDiag);
+  $('portSel').addEventListener('change', renderConnectBtn);
 
   // 数值单击即复制：框选之外再给一条最短复制路径。
   // 正在框选（已有选区）时不触发，避免把"想选中"误判成"想复制"。

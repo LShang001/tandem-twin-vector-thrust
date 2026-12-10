@@ -1,6 +1,13 @@
-// 面板：飞行状态（飞行最核心的状态位——模式/解锁/融合/健康）
-// 10 个状态格骨架只建一次，tick 只改文字与级别类名，不重建节点。
-import { num, setText } from '../core.js';
+/**
+ * @file flightstate.js
+ * @module LinkHub/遥测面板
+ * @brief 显示飞行模式、解锁和传感器状态。
+ * @details 从实时快照或回放数据更新状态格，缺测字段显示占位或按来源隐藏。
+ * @theory N/A
+ * @frame N/A
+ * @units 采样率 Hz，导航间隔 ms。
+ */
+import { hasCurrentTelemetry, num, setText } from '../core.js';
 
 const MODE_NAMES = ['手动 MANUAL', '定点 AUTO_POS', '定高 AUTO_ALT', '引导 GUIDED'];
 const LABELS = ['飞行模式', '解锁', '姿态融合', '高度源', '磁力计', '磁融合',
@@ -21,18 +28,24 @@ export default {
       if (c.className !== cls) c.className = cls;
     };
     const render = () => {
-      const t = ctx.state.tele || {};
-      const mode = t['6'] || {};
+      const replay = ctx.state.status?.replay?.on;
+      const sample = ctx.state.tele?.replay;
+      const current = hasCurrentTelemetry();
+      const t = current && !replay ? ctx.state.tele : {};
+      const mode = current && replay ? sample || {} : t['6'] || {};
       const att = t['3'] || {};
       const alt = t['5'] || {};
       const mag = t['2'] || {};
       const imu = t['244'] || {};   // 0xF4
       const diag = t['245'] || {};  // 0xF5
-      const armed = !!mode.unlocked;
+      const raw = mode.unlocked ?? (replay ? mode.armed : undefined);
+      const armed = raw === 1 || raw === 'True' ? true : raw === 0 || raw === 'False' ? false : raw;
       const fm = mode.flight_mode;
-      set(0, fm === undefined ? '—' : (MODE_NAMES[fm] ?? `#${fm}`),
+      const modeName = replay && 'armed' in mode ? null : MODE_NAMES[fm];
+      set(0, fm === undefined ? '—' : (modeName ?? `#${fm}`),
         fm === undefined ? '' : (fm === 0 ? '' : 'ok'));
-      set(1, armed ? '已解锁' : '锁定', armed ? 'warn' : 'ok');
+      set(1, typeof armed !== 'boolean' ? '—' : armed ? '已解锁' : '锁定',
+        typeof armed !== 'boolean' ? '' : armed ? 'warn' : 'ok');
       set(2, att.fusion_sta === undefined ? '—'
         : (att.deta100_online ? 'DETA100' : `sta ${att.fusion_sta}`),
         att.fusion_sta === undefined ? '' : 'ok');
@@ -60,7 +73,8 @@ export default {
       hide(8, !t['245']); hide(9, !t['245']);
     };
     const off = ctx.onTick(render);
+    window.addEventListener('linkavailability', render);
     render();
-    return () => off();
+    return () => { off(); window.removeEventListener('linkavailability', render); };
   },
 };

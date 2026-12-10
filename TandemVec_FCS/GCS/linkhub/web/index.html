@@ -6,6 +6,8 @@
 <title>UniGNC LinkHub</title>
 <link rel="stylesheet" href="css/app.css">
 <link rel="stylesheet" href="css/widgets.css">
+<!-- 移除此链接可回退本次工作台视觉覆盖。 -->
+<link rel="stylesheet" href="css/workbench-polish.css?v=1">
 </head>
 <body class="shell">
 <div class="app" id="app">
@@ -30,35 +32,45 @@
   <!-- 主区 -->
   <div class="main">
     <header class="top">
-      <button class="icon-btn" id="btnMenu" aria-label="菜单">
+      <button class="icon-btn" id="btnMenu" aria-label="菜单" aria-controls="side" aria-expanded="false">
         <svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 6h16M4 12h16M4 18h16"
           stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
       </button>
-      <span class="pill clickable" id="pLink" role="button" tabindex="0"
-        title="点按查看链路诊断"><span class="dot"></span><span id="pLinkTxt">未连接</span></span>
-      <span class="pill">帧率 <b id="pFps">—</b></span>
-      <span class="pill">延迟 <b id="pAge">—</b></span>
-      <span class="pill" id="pMode">模式 —</span>
-      <div class="spacer"></div>
+      <button class="top-link" id="pLink" aria-haspopup="dialog" title="查看链路诊断">
+        <span class="dot" aria-hidden="true"></span><span id="pLinkTxt">等待服务</span><span id="pDevice"></span>
+        <span class="top-chevron" aria-hidden="true">›</span>
+      </button>
+      <div class="top-stats">
+        <span>帧率 <b id="pFps">—</b></span>
+        <span title="LinkHub 最后一次读到串口字节距今的时间">数据龄 <b id="pAge">—</b></span>
+        <span id="pMode"></span>
+      </div>
+      <button class="top-session" id="pSession" hidden></button>
+      <button class="top-command" id="btnPalette" aria-label="搜索命令" aria-haspopup="dialog" title="搜索命令（Ctrl+K）">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+        <span>搜索命令</span><kbd>Ctrl K</kbd>
+      </button>
       <div class="seg" id="themeSeg" title="界面主题">
         <button data-mode="dark">深色</button>
         <button data-mode="light">浅色</button>
         <button data-mode="auto">自动</button>
       </div>
-      <select id="portSel" title="串口"><option value="">检测中…</option></select>
-      <select id="baudSel" title="波特率">
+      <div class="top-connect" aria-label="串口连接">
+      <select id="portSel" aria-label="串口"><option value="">检测中…</option></select>
+      <select id="baudSel" aria-label="波特率">
         <option>921600</option><option>460800</option><option>230400</option>
         <option>115200</option><option>57600</option>
       </select>
       <button class="ghost" id="btnProbe">探测</button>
-      <button class="primary" id="btnConnect">连接</button>
+      <button class="primary" id="btnConnect" disabled>连接</button>
+      </div>
     </header>
 
     <main class="content" id="content"></main>
   </div>
 </div>
 
-<div class="toast-wrap" id="toasts"></div>
+<div class="toast-wrap" id="toasts" aria-live="polite"></div>
 <div class="scrim" id="scrim"></div>
 
 <script type="module" src="js/core.js"></script>

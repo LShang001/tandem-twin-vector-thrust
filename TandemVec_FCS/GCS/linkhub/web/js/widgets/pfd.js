@@ -1,28 +1,48 @@
-// 面板：主飞行显示器（人工地平仪 + 航向带 + 速度带 + 高度带）
-// 这是飞行中最常看的仪表：一眼判断姿态、航向、速度、高度是否正常。
-import { num } from '../core.js';
+/**
+ * @file pfd.js
+ * @module LinkHub/遥测面板
+ * @brief 将姿态和速度高度读数绘制到主飞行显示器。
+ * @details 从实时快照或回放取样，姿态缺测时显示等待状态，其他读数独立判断缺测。
+ * @theory N/A
+ * @frame 使用解码后的欧拉角和北向、东向、向上速度；Canvas Y 轴向下。
+ * @units 角度 deg，速度 m/s，高度 m。
+ */
+import { hasCurrentTelemetry } from '../core.js';
 import { fitCanvas } from '../charts.js';
 
 export default {
   id: 'pfd', name: '主飞行显示器', group: '监控', need: 'monitor', w: 6, h: 3,
   mount(el, ctx) {
-    el.innerHTML = '<canvas style="width:100%;height:100%;display:block"></canvas>';
+    el.classList.add('pfd-body');
+    el.innerHTML = '<canvas style="width:100%;height:100%;display:block"></canvas>'
+      + '<div class="pfd-empty" role="status" hidden><b>等待姿态数据</b><span>收到有效姿态帧后显示飞行仪表</span></div>';
     const cv = el.querySelector('canvas');
+    const empty = el.querySelector('.pfd-empty');
 
     function draw() {
+      const t = ctx.state.tele || {};
+      const replay = ctx.state.status?.replay?.on;
+      const sample = t.replay || {};
+      const att = replay ? sample : t['3'] || {};
+      const alt = replay ? sample : t['5'] || {};
+      const vel = replay ? sample : t['7'] || {};
+      const { roll_deg: roll, pitch_deg: pitch } = att;
+      const yaw = att.heading_deg ?? att.yaw_deg;
+      empty.hidden = hasCurrentTelemetry() && Number.isFinite(roll) && Number.isFinite(pitch);
+      cv.style.visibility = empty.hidden ? 'visible' : 'hidden';
+      if (!empty.hidden) return;
       const { c, w, h } = fitCanvas(cv);
+      if (w < 140 || h < 60) return;
       const cs = getComputedStyle(document.documentElement);
       const col = (n, fb) => cs.getPropertyValue(n).trim() || fb;
       const light = document.documentElement.dataset.theme === 'light';
-      const t = ctx.state.tele || {};
-      const att = t['3'] || {}, alt = t['5'] || {}, vel = t['7'] || {};
-      const roll = att.roll_deg || 0, pitch = att.pitch_deg || 0, yaw = att.heading_deg || 0;
-      const vspd = vel.vel_up_ms || 0;
-      const altM = (alt.alt_fu_m && Math.abs(alt.alt_fu_m) > 1e-6) ? alt.alt_fu_m : (alt.alt_bar_m || 0);
-      const gs = Math.hypot(vel.vel_n_ms || 0, vel.vel_e_ms || 0);
+      const vspd = vel.vel_up_ms;
+      const altM = Number.isFinite(alt.alt_fu_m) ? alt.alt_fu_m : alt.alt_bar_m;
+      const gs = Number.isFinite(vel.vel_n_ms) && Number.isFinite(vel.vel_e_ms)
+        ? Math.hypot(vel.vel_n_ms, vel.vel_e_ms) : null;
 
       c.clearRect(0, 0, w, h);
-      const tapeW = Math.max(58, w * 0.13);
+      const tapeW = Math.max(46, w * 0.13);
       const hdgH = Math.max(30, h * 0.15);
       const cx = w / 2, cy = hdgH + (h - hdgH) / 2;
       const R = Math.min(w - tapeW * 2 - 16, h - hdgH - 12) * 0.48;
@@ -121,6 +141,7 @@ export default {
       c.textAlign = 'center';
       const bw = Math.max(58, hdgH * 2.2);   // 读数框宽度，刻度要避开它
       for (let d = -180; d <= 540; d += 5) {
+        if (!Number.isFinite(yaw)) break;
         const x = cx + (d - yaw) * hpp;
         if (x < tapeW + 6 || x > w - tapeW - 6) continue;
         if (Math.abs(x - cx) < bw / 2 + 14) continue;   // 避开读数框
@@ -153,7 +174,8 @@ export default {
       c.fillStyle = col('--cyan', '#22d3ee');
       c.font = `600 ${Math.max(11, hdgH * 0.46)}px "Cascadia Mono",Consolas,monospace`;
       c.textAlign = 'center';
-      c.fillText(`${(((yaw % 360) + 360) % 360).toFixed(0)}°`, cx, hdgH - bh * 0.26 - 2);
+      const heading = Number.isFinite(yaw) ? (((yaw % 360) + 360) % 360).toFixed(0) + '°' : '—';
+      c.fillText(heading, cx, hdgH - bh * 0.26 - 2);
       void hdY;
 
       // ---------- 速度带（左）/ 高度带（右） ----------
@@ -171,7 +193,7 @@ export default {
         c.font = `${Math.min(13, Math.max(9, w2 * 0.24))}px "Cascadia Mono",Consolas,monospace`;
         c.textAlign = 'right';
         const bh2 = Math.max(20, hh * 0.12);
-        const start = Math.floor((val - step * 6) / step) * step;
+        const start = Number.isFinite(val) ? Math.floor((val - step * 6) / step) * step : Infinity;
         for (let v = start; v <= val + step * 6; v += step) {
           const y = mid - (v - val) * ppx;
           const isMajor = Math.abs(v / major - Math.round(v / major)) < 1e-6;
@@ -195,7 +217,7 @@ export default {
         c.fillStyle = color;
         c.font = `600 ${Math.min(18, Math.max(10, w2 * 0.28))}px "Cascadia Mono",Consolas,monospace`;
         c.textAlign = 'center';
-        c.fillText(val.toFixed(1), x + w2 / 2, mid + 4);
+        c.fillText(Number.isFinite(val) ? val.toFixed(1) : '—', x + w2 / 2, mid + 4);
         c.fillStyle = light ? 'rgba(20,40,70,.7)' : 'rgba(233,238,251,.62)';
         c.font = `${Math.min(12, Math.max(9, w2 * 0.22))}px "Segoe UI",sans-serif`;
         c.textAlign = 'center';
@@ -203,6 +225,7 @@ export default {
       };
       tape(0, tapeW, gs, 0.5, 2, '地速 m/s', col('--cyan', '#22d3ee'));
       tape(w - tapeW, tapeW, altM, 1, 5, '高度 m', col('--ok', '#22c55e'));
+      if (!Number.isFinite(vspd) || w < 320) return;
 
       // 升降速度指示（高度带旁的小箭头条）
       const vx = w - tapeW - 10, vy0 = hdgH + 10, vh = h - hdgH - 20;
@@ -221,9 +244,15 @@ export default {
     }
 
     const off = ctx.onTick(draw);
-    const onResize = () => draw();
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', draw);
+    window.addEventListener('theme', draw);
+    window.addEventListener('linkavailability', draw);
     draw();
-    return () => { off(); window.removeEventListener('resize', onResize); };
+    return () => {
+      off();
+      window.removeEventListener('resize', draw);
+      window.removeEventListener('theme', draw);
+      window.removeEventListener('linkavailability', draw);
+    };
   },
 };
