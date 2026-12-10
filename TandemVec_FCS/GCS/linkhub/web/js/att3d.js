@@ -251,7 +251,9 @@ export function createAttitude(canvas, onViewChange = () => {}) {
   const move = (ev) => {
     if (drag?.id !== ev.pointerId) return;
     const sensitivity = 0.42 / getUiScale();
-    const dx = (ev.clientX - drag.x) * sensitivity;
+    // 触屏是抓住模型转动，屏幕位移与相机方位角的增量方向相反。
+    const horizontal = ev.pointerType === 'touch' ? -sensitivity : sensitivity;
+    const dx = (ev.clientX - drag.x) * horizontal;
     const dy = (ev.clientY - drag.y) * sensitivity;
     camera.targetAz += dx;
     camera.targetEl = Math.max(-5, Math.min(90, camera.targetEl + dy));
