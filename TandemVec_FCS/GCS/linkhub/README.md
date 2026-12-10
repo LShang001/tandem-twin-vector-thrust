@@ -217,6 +217,8 @@ MANIFEST 字段：`id / name / version / description / needs（依赖的模块 i
 
 只读镜像：客户端发来的心跳/参数请求/命令只用于学习地址与响应 TIMESYNC、PING，**不转发任何控制指令到串口**——固件里 MAVLink 与 AnoCom 在 Serial6 互斥，控制通路仍只走 AnoCom/DBG。
 
+接进 QGC 后能看到什么：姿态、位置、GPS、电量、遥控通道、HUD 全套；**看不到**参数页（193 条参数只走 AnoCom）、飞行动作指令、任务上传——这三类链路本就不转发。链路断开 2 秒后心跳会转 CRITICAL 且姿态/位置停发（避免显示过时假数据），恢复后自动继续。
+
 - 端口默认 14550，被占时自动顺延到 14559 并把实际端口写回配置；
 - `GET /api/mavlink` 看端口、客户端、各消息发送计数；`POST /api/mavlink/config {port,targets}` 改端口或加固定发送目标；`POST /api/mavlink/restart` 手动重启；
 - CLI：`py -3.12 -m linkhub.cli mavlink [--port N] [--targets ip:port,...] [--restart]`；

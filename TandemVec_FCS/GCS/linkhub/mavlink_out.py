@@ -247,14 +247,17 @@ class MavlinkOut:
             return
         tname = msg.get_type()
         if tname == 'TIMESYNC':
-            now_ns = int(time.time() * 1e9)
-            self.mav.timesync_send(now_ns, 0)
+            # 规范：tc1 原样回传（请求方的发送时刻），ts1 填本端回包时刻。
+            # 原来把 now 当 tc1、0 当 ts1，QGC 会把时钟偏差算成两倍传输时延。
+            self.mav.timesync_send(msg.tc1, int(time.time() * 1e9))
         elif tname == 'PING':
-            self.mav.ping_send(int(time.time() * 1e6), 0, self.sysid, self.compid)
+            # 回给发问方，不是自己
+            self.mav.ping_send(int(time.time() * 1e6), msg.seq,
+                               msg.get_srcSystem(), msg.get_srcComponent())
         elif tname == 'REQUEST_DATA_STREAM':
-            # 旧客户端用这个请求流；v2 下我们本来就持续发，答复 ENCODER 即可
+            # 旧客户端用这个请求流；v2 下我们本来就持续发，无需额外处理
             pass
-        self._flush()
+        self._flush(keep=True)
 
     def _targets(self) -> list:
         now = time.time()
@@ -265,12 +268,22 @@ class MavlinkOut:
                 self._clients.pop(a, None)
             return list(self._clients.keys()) + self.extra_targets
 
-    def _flush(self) -> None:
+    def _flush(self, keep: bool = False) -> None:
+        """把 sink 里已编码的字节发给所有对端。
+
+        @param keep 无对端时是否保留（握手回包用）：周期性遥测没有对端就该丢，
+                    回包丢了客户端会一直等；保留上限 8KB 防极端堆积。
+        """
         if not self.sink.buf:
+            return
+        targets = self._targets()
+        if not targets:
+            if keep and len(self.sink.buf) < 8192:
+                return
+            self.sink.buf.clear()
             return
         payload = bytes(self.sink.buf)
         self.sink.buf.clear()
-        targets = self._targets()
         for addr in targets:
             try:
                 self._sock.sendto(payload, addr)

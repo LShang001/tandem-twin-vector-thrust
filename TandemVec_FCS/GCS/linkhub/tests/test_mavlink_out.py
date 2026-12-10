@@ -262,5 +262,61 @@ class EdgeCases(unittest.TestCase):
             blocker.close()
 
 
+class FakeSock:
+    """收集 sendto 的替身：测完整「编码 → 发送」路径，不需要真占端口。"""
+
+    def __init__(self):
+        self.sent = []
+
+    def sendto(self, data, addr):
+        self.sent.append((data, addr))
+        return len(data)
+
+
+class Handshake(unittest.TestCase):
+    """客户端握手的回包字段：TIMESYNC 必须回显 tc1，PING 必须回给发问方。"""
+
+    def _out(self):
+        out = MO.MavlinkOut(FakeCore(TELE), port=14690)
+        out._sock = FakeSock()
+        # 假装客户端已学：回包才能真的进发送路径
+        out._clients[('127.0.0.1', 5555)] = time.time()
+        return out
+
+    def _parse(self, out):
+        parser = m2.MAVLink(io.BytesIO())
+        msgs = []
+        for data, _ in out._sock.sent:
+            msgs.extend(parser.parse_buffer(data) or [])
+        return msgs
+
+    def test_timesync_echoes_tc1(self):
+        out = self._out()
+        sink = io.BytesIO()
+        cli = m2.MAVLink(sink)
+        cli.srcSystem = 255
+        cli.srcComponent = 190
+        cli.timesync_send(123456789, 0)
+        out._handle_incoming(sink.getvalue(), ('127.0.0.1', 5555))
+        msgs = [m for m in self._parse(out) if m.get_type() == 'TIMESYNC']
+        self.assertTrue(msgs, '未回 TIMESYNC')
+        self.assertEqual(msgs[0].tc1, 123456789, 'tc1 未原样回显')
+        self.assertGreater(msgs[0].ts1, 0, 'ts1 未填回包时刻')
+
+    def test_ping_replies_to_asker(self):
+        out = self._out()
+        sink = io.BytesIO()
+        cli = m2.MAVLink(sink)
+        cli.srcSystem = 255
+        cli.srcComponent = 190
+        cli.ping_send(1000, 42, 1, 1)
+        out._handle_incoming(sink.getvalue(), ('127.0.0.1', 5555))
+        msgs = [m for m in self._parse(out) if m.get_type() == 'PING']
+        self.assertTrue(msgs, '未回 PING')
+        self.assertEqual(msgs[0].seq, 42)
+        self.assertEqual(msgs[0].target_system, 255, 'PING 回给了自己')
+        self.assertEqual(msgs[0].target_component, 190)
+
+
 if __name__ == '__main__':
     unittest.main()
