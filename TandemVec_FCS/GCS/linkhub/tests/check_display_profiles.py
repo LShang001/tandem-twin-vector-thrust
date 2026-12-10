@@ -43,13 +43,18 @@ def check_auto_layout(browser, url):
         page.route_web_socket('**/ws', lambda ws: None)
         page.goto(url + '/#/telemetry')
         cards = page.locator('#content > .widget')
-        arrange = page.get_by_role('button', name='自动布局')
+        tools = page.locator('#workbenchTools')
+        arrange = tools.get_by_role('button', name='自动布局')
         expect(arrange).to_be_enabled()
+        expect(page.locator('#content > .wb-bar')).to_have_count(0)
         # 由面板菜单选择相同的集合。不同设备原有的默认布局各不相同。
-        page.locator('.wb-bar [data-act=menu]').click()
+        if touch:
+            page.locator('#btnMenu').click()
+        tools.get_by_role('button', name='面板', exact=True).click()
         checkboxes = page.locator('.wb-menu input[data-w]')
         for box in checkboxes.all():
             box.set_checked(box.get_attribute('data-w') in selected)
+        page.get_by_role('button', name='完成').click()
         expect(cards).to_have_count(len(selected))
         # 下方卡片在首次添加时会滚进视野。点击工具条后应回到顶部。
         trend = page.locator('.widget[data-id=trend] canvas')
@@ -60,31 +65,29 @@ def check_auto_layout(browser, url):
         expect(page.get_by_text('已自动排列当前面板')).to_be_visible()
         assert trend.evaluate('(e,old) => e === old', original_canvas)
         assert cards.evaluate_all('cards => cards.map(e => e.dataset.id).sort()') == sorted(selected)
-        rows = cards.evaluate_all("""cards => {
-          const rows = new Map();
-          for (const e of cards) {
-            const box = e.getBoundingClientRect();
-            const row = rows.get(box.top) ?? [];
-            row.push({left: box.left, right: box.right, bottom: box.bottom});
-            rows.set(box.top, row);
-          }
-          return [...rows.values()];
-        }""")
-        for row in rows:
-            assert max(box['bottom'] for box in row) - min(box['bottom'] for box in row) < 2, rows
-            assert all(a['right'] <= b['left'] for a, b in zip(row, row[1:])), rows
-            assert abs(row[-1]['right'] - rows[0][-1]['right']) < 2, rows
-        if profile == 'phone':
-            assert all(len(row) == 1 for row in rows), rows
-        elif profile in ('desktop', 'landscape'):
-            assert any(len(row) > 1 for row in rows), rows
+        bounds = cards.evaluate_all('cards => cards.map(card => card.getBoundingClientRect().toJSON())')
+        row_sizes = [sum(abs(box['top'] - peer['top']) < 2 for peer in bounds) for box in bounds]
+        assert max(row_sizes) == 1 if profile == 'phone' else max(row_sizes) >= 2, bounds
+        for i, a in enumerate(bounds):
+            for b in bounds[i + 1:]:
+                assert a['right'] <= b['left'] or b['right'] <= a['left'] or a['bottom'] <= b['top'] or b['bottom'] <= a['top'], bounds
+        content = page.locator('#content')
+        assert abs(min(box['top'] for box in bounds) - content.bounding_box()['y']) < 15, bounds
+        rc = page.locator('.widget[data-id=rc]')
+        unused = rc.evaluate("""card => card.querySelector('.bd').clientHeight
+            - card.querySelector('.intrinsic-content').offsetHeight""")
+        assert 0 <= unused <= 16, unused
         expect(page.locator('#content')).to_have_js_property('scrollTop', 0)
 
         page.get_by_role('button', name='撤销').click()
         assert cards.evaluate_all(snapshot) == previous
+        if touch:
+            page.locator('#btnMenu').click()
         arrange.click()
         with page.expect_response(lambda res: res.url.endswith('/api/layout') and res.request.method == 'POST'):
-            page.locator('.wb-bar [data-act=lock]').click()
+            if touch:
+                page.locator('#btnMenu').click()
+            tools.locator('[data-act=lock]').click()
         assert responses[-1]['page'] == 'telemetry.' + profile
         assert len(responses[-1]['items']) == len(selected)
         expect(arrange).to_be_disabled()
@@ -93,6 +96,14 @@ def check_auto_layout(browser, url):
         expect(cards).to_have_count(len(selected))
         expect(arrange).to_be_disabled()
         assert cards.evaluate_all(snapshot) == saved
+        if profile in ('desktop', 'portrait'):
+            if touch:
+                page.locator('#btnMenu').click()
+            page.locator('#sideTop').click()
+            page.locator('#sideClose').click()
+            page.locator('#workspaceMenu').click()
+            expect(tools.get_by_role('button', name='面板', exact=True)).to_be_in_viewport()
+            expect(page.locator('#workspaceMenu')).to_have_attribute('aria-expanded', 'true')
         page.close()
 
 
@@ -170,15 +181,20 @@ def main():
             trend = page.locator(".widget[data-id=trend]")
             expect(ratio).to_have_text("90%")
             canvas = trend.locator("canvas").element_handle()
+            expect(page.locator('#workbenchTools [data-act=arrange]')).to_be_enabled()
+            page.locator('#btnMenu').click()
             zoom.get_by_role("button", name="放大页面").click()
+            page.locator('#sideClose').click()
             expect(ratio).to_have_text("95%")
             trend.locator(".rz-se").press("ArrowDown")
             height = trend.evaluate("el=>el.offsetHeight")
             page.set_viewport_size({"width": 720, "height": 1152})
             expect(ratio).to_have_text("95%")
             assert trend.locator("canvas").evaluate("(el,old)=>el===old", canvas)
+            page.locator('#btnMenu').click()
             assert zoom.locator("button").first.bounding_box()["width"] >= 43
             zoom.get_by_role("button", name="放大页面").click()
+            page.locator('#sideClose').click()
             expect(ratio).to_have_text("100%")
             trend.locator(".rz-se").press("ArrowDown")
             page.wait_for_timeout(750)
@@ -192,9 +208,13 @@ def main():
             page.reload()
             expect(ratio).to_have_text("95%")
             assert trend.evaluate("el=>el.offsetHeight") == height
+            expect(page.locator('#workbenchTools [data-act=arrange]')).to_be_enabled()
+            page.locator('#btnMenu').click()
             ratio.click()
             expect(ratio).to_have_text("90%")
-            page.locator(".wb-bar [data-act=reset]").click()
+            page.locator('#workbenchTools [data-act=menu]').click()
+            page.locator('.wb-menu [data-act=reset]').click()
+            page.locator('#sideClose').click()
             page.wait_for_timeout(750)
             assert layouts["telemetry.landscape"]["v"] == 0
             assert layouts["telemetry.portrait"]["items"]

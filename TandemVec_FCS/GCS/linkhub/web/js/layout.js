@@ -17,9 +17,9 @@
 // 桌面、平板、手机上按可用宽度重新排布。
 
 import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
-  getUiScale, displayProfile, setupZoomControls, openExternal } from './core.js';
+  getUiScale, displayProfile, openExternal } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
-import { arrangeRows, distributeHeights } from './auto-layout.js';
+import { arrangeRows } from './auto-layout.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
@@ -30,7 +30,8 @@ const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适
 const automatic = new WeakSet();
 // 文本和表单按实际内容定高。画布、示波器和滚动控制台保留明确的绘图区。
 const contentSized = new Set(['flightstate', 'gnss', 'position', 'power', 'actuator', 'rc',
-  'link', 'record', 'device', 'calib', 'stats', 'params', 'modules', 'wiring', 'raw']);
+  'link', 'record', 'device', 'calib', 'stats', 'params', 'modules', 'wiring', 'raw',
+  'funcs', 'alarm', 'mavlink']);
 
 // 当前网格档位（列数）：桌面存档与平板存档不能互相套用，否则面板会被挤成一团
 // 保留旧存档的屏宽分档；实际渲染的轨道密度可独立调整。
@@ -47,9 +48,11 @@ const MIN_H = {
 };
 
 const AUTO_MIN_WIDTH = {
-  pfd: 325, attitude: 320, trend: 470, imu: 350, params: 520, modules: 470,
-  spectrum: 380, step: 365, trail3d: 350, map: 340, dbg: 385,
+  pfd: 290, attitude: 300, trend: 340, imu: 270, params: 440, modules: 390,
+  spectrum: 305, step: 305, trail3d: 295, map: 275, dbg: 325,
 };
+const AUTO_CHART_HEIGHT = { trend: 265, imu: 340, attitude: 240, pfd: 220,
+  trail3d: 265, map: 230, spectrum: 235, step: 230, velvec: 185, target: 230 };
 
 export function gridFor(width) {
   // 每轨约 2 CSS px。列数取 12 的倍数，常用的等分布局能精确贴齐。
@@ -158,7 +161,7 @@ function fitToScreen(items, width, height) {
   const contentEl = document.getElementById('content');
   const inner = contentEl ? contentEl.clientHeight
     : height - (document.querySelector('.top')?.offsetHeight || 0);
-  const avail = Math.max(240, inner - ((contentEl?.querySelector('.wb-bar')?.offsetHeight || 44) + 18));
+  const avail = Math.max(240, inner - 18);
   let k = avail / (totalRows * BASE_ROW);
   k = Math.max(0.82, Math.min(1.35, k));
   return items.map(it => ({ ...it, h: Math.max(it.h * k, MIN_H[it.id] || 1.2) }));
@@ -173,52 +176,32 @@ function naturalHeight(card, host) {
 }
 
 /** @brief 按当前工作区宽高重排已挂载卡片，保留面板状态与存档中暂未挂载的条目。 */
-function arrangeVisible(container, bar, items, applyGrid, profile) {
+function arrangeVisible(container, items, applyGrid, profile) {
   const visible = new Map([...container.querySelectorAll(':scope > .widget')]
     .map(card => [card.dataset.id, card]));
   const css = getComputedStyle(container);
   const padding = (a, b) => parseFloat(css[a]) + parseFloat(css[b]);
   const width = Math.max(1, container.clientWidth - padding('paddingLeft', 'paddingRight'));
-  const height = Math.max(1, container.clientHeight - padding('paddingTop', 'paddingBottom')
-    - bar.offsetHeight - parseFloat(getComputedStyle(bar).marginBottom));
+  const height = Math.max(1, container.clientHeight - padding('paddingTop', 'paddingBottom'));
   const count = profile === 'phone' ? 1 : width < height ? 2 : Math.min(4, Math.max(2, Math.floor(width / 280)));
   const cards = items.filter(it => visible.has(it.id)).map(it => {
     const def = widgetDef(it.id);
-    const minWidth = AUTO_MIN_WIDTH[it.id] || 215 + Math.max(0, def.w - 3) * 24;
-    const minHeight = (MIN_H[it.id] || 1.2) * BASE_ROW;
-    return { id: it.id, minWidth, preferredWidth: minWidth * 1.28,
-      minHeight, preferredHeight: Math.max(minHeight, def.h * BASE_ROW) };
+    const card = visible.get(it.id);
+    const host = card.querySelector('.intrinsic-content');
+    const minWidth = AUTO_MIN_WIDTH[it.id] || 205 + Math.max(0, def.w - 3) * 16;
+    const chartHeight = AUTO_CHART_HEIGHT[it.id] || (MIN_H[it.id] || 1.2) * BASE_ROW;
+    return { id: it.id, minWidth, preferredWidth: minWidth * 1.15,
+      chartHeight, estimatedHeight: host ? naturalHeight(card, host) : chartHeight };
   });
   const rows = arrangeRows(cards, width, height, BASE, count);
   const byId = new Map(items.map(it => [it.id, it]));
   const sizes = new Map(cards.map(card => [card.id, card]));
-  for (const row of rows) for (const { id, span } of row) byId.get(id).w = span;
-  applyGrid();
-  const heights = rows.map(row => {
-    let min = 0, preferred = 0, growth = 0;
-    for (const { id } of row) {
-      const card = visible.get(id);
-      const host = card.querySelector('.intrinsic-content');
-      const size = sizes.get(id);
-      if (host?.childElementCount) {
-        const measured = Math.min(naturalHeight(card, host), Math.max(230, height * 0.7));
-        min = Math.max(min, measured);
-        preferred = Math.max(preferred, measured);
-      } else {
-        min = Math.max(min, size.minHeight);
-        preferred = Math.max(preferred, size.preferredHeight);
-        growth = Math.max(growth, size.preferredHeight * 0.35);
-      }
-    }
-    return { min, preferred, growth };
-  });
-  const fitted = distributeHeights(heights, height);
-  const { rowH } = gridFor(container.clientWidth);
-  rows.forEach((row, i) => {
-    // 同排同高，避免 dense 网格将下一排卡片填入上一排的空隙。
-    const h = Math.min(6 * BASE_ROW, Math.ceil(fitted[i] / rowH) * rowH) / BASE_ROW;
-    for (const { id } of row) byId.get(id).h = h;
-  });
+  for (const row of rows) for (const { id, span } of row) {
+    const it = byId.get(id);
+    it.w = span;
+    it.fit = contentSized.has(id) || undefined;
+    if (!it.fit) it.h = sizes.get(id).chartHeight / BASE_ROW;
+  }
   applyGrid();
 }
 
@@ -330,31 +313,17 @@ export async function renderWorkbench(container, page, opts = {}) {
     container.querySelectorAll('.widget').forEach((card) => {
       applySpan(card, items.find((x) => x.id === card.dataset.id), g);
     });
-    if (automatic.has(items)) container.querySelectorAll('.widget').forEach(card => card._fitContent?.());
+    container.querySelectorAll('.widget').forEach(card => card._fitContent?.());
   };
 
-  // 工具条：标题 + 面板菜单 + 恢复默认
-  const bar = document.createElement('div');
-  bar.className = 'wb-bar';
-  bar.innerHTML = `
-    <div class="page-title">
-      <h2>${esc(opts.title || page)}</h2>
-      <span>${esc(opts.subtitle || '')}</span>
-    </div>
-    <div class="spacer"></div>
-    <div class="zoom-slot"></div>
-    <button class="ghost" data-act="side" title="展开侧栏">侧栏</button>
-    <button class="ghost" data-act="top" title="展开顶栏">顶栏</button>
-    <button class="ghost" data-act="lock" aria-pressed="false"></button>
-    <button class="ghost wb-menu-btn" data-act="menu" title="显示 / 隐藏面板与界面控件">▦ 面板 ▾</button>
-    <button class="ghost" data-act="arrange" title="以当前工作区大小排列已显示的面板" disabled>自动布局</button>
-    <button class="ghost" data-act="reset" title="恢复本页默认布局">恢复默认</button>`;
-  container.innerHTML = '';
-  container.appendChild(bar);
-
-  const releaseZoom = setupZoomControls(bar.querySelector('.zoom-slot'));
-  const lockButton = bar.querySelector('[data-act=lock]');
-  const arrangeButton = bar.querySelector('[data-act=arrange]');
+  container.replaceChildren();
+  container.setAttribute('aria-label', opts.title || page);
+  const tools = document.getElementById('workbenchTools');
+  const lockButton = tools.querySelector('[data-act=lock]');
+  const arrangeButton = tools.querySelector('[data-act=arrange]');
+  const menuButton = tools.querySelector('[data-act=menu]');
+  let menu;
+  let done = false;
   let ready = false;
   const updateLock = () => {
     const locked = document.body.classList.contains('ui-layout-locked');
@@ -362,37 +331,19 @@ export async function renderWorkbench(container, page, opts = {}) {
     lockButton.setAttribute('aria-pressed', String(locked));
     lockButton.title = locked ? '解锁后可移动或调整面板' : '锁定面板位置、尺寸和侧栏宽度';
     arrangeButton.disabled = locked || !ready;
+    menuButton.disabled = !ready;
   };
   updateLock();
-  const closeMenu = () => {
-    bar.querySelector('.wb-menu')?.remove();
-    bar.querySelector('[data-act=menu]')?.classList.remove('on');
-    document.removeEventListener('pointerdown', onMenuDown, true);
-    document.removeEventListener('keydown', onMenuKey);
-  };
-  const onMenuDown = (e) => {
-    const menu = bar.querySelector('.wb-menu');
-    if (!menu) return;
-    if (menu.contains(e.target) || e.target.closest('[data-act=menu]')) return;
-    closeMenu();
-  };
-  const onMenuKey = (e) => { if (e.key === 'Escape') closeMenu(); };
+  const closeMenu = () => menu?.close();
 
-  bar.addEventListener('click', (ev) => {
+  const onToolClick = (ev) => {
     const b = ev.target.closest('button[data-act]');
     if (!b) return;
     if (b.dataset.act === 'lock') {
       toggleUiPref('layoutLocked');
       updateLock();
-    } else if (b.dataset.act === 'top') {
-      toggleUiPref('topHidden');
-      window.dispatchEvent(new Event('resize'));
-    } else if (b.dataset.act === 'side') {
-      document.getElementById('btnMenu').click();
     } else if (b.dataset.act === 'menu') {
-      if (bar.querySelector('.wb-menu')) { closeMenu(); return; }
-      openMenu(bar, container, page, items, opts, closeMenu,
-        onMenuDown, onMenuKey);
+      if (!menu?.open) menu = openMenu(container, page, items, opts);
     } else if (b.dataset.act === 'arrange') {
       if (!ready || document.body.classList.contains('ui-layout-locked')) return;
       if (!container.querySelector(':scope > .widget')) {
@@ -403,16 +354,17 @@ export async function renderWorkbench(container, page, opts = {}) {
       const previous = items.map(it => ({ ...it }));
       const previousProfile = profile;
       const wasDefault = automatic.delete(items);
-      arrangeVisible(container, bar, items, applyGrid, profile);
+      arrangeVisible(container, items, applyGrid, profile);
       save(page, items);
       const arranged = JSON.stringify(items);
       container.scrollTop = 0;
+      if (document.getElementById('side').classList.contains('open')) document.getElementById('sideClose').click();
       toast('已自动排列当前面板', '', {
         label: '撤销',
         fn: () => {
-          if (!bar.isConnected || profile !== previousProfile || JSON.stringify(items) !== arranged
+          if (done || profile !== previousProfile || JSON.stringify(items) !== arranged
               || document.body.classList.contains('ui-layout-locked')) return;
-          items.forEach((it, i) => Object.assign(it, previous[i]));
+          items.forEach((it, i) => Object.assign(it, previous[i], { fit: previous[i].fit }));
           if (wasDefault) {
             resetLayout(page);
             automatic.add(items);
@@ -420,15 +372,12 @@ export async function renderWorkbench(container, page, opts = {}) {
           applyGrid();
         },
       });
-    } else if (b.dataset.act === 'reset') {
-      resetLayout(page);
-      toast('已恢复默认布局');
-      renderWorkbench(container, page, opts);
     }
-  });
+  };
+  tools.addEventListener('click', onToolClick);
 
   const onWinResize = () => {
-    if (!bar.isConnected || container.querySelector('.resizing,.dragging')) return;
+    if (done || container.querySelector('.resizing,.dragging')) return;
     const next = displayProfile();
     if (next !== profile) {
       profile = next;
@@ -437,7 +386,7 @@ export async function renderWorkbench(container, page, opts = {}) {
       const updated = saved ?? defaultsFor(page, widthOf(), heightOf());
       const kept = new Map(items.map(it => [it.id, it]));
       const cards = new Map([...container.querySelectorAll('.widget')].map(card => [card.dataset.id, card]));
-      items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it)));
+      items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it, { fit: it.fit })));
       for (const it of items) {
         const card = cards.get(it.id);
         if (card) { container.appendChild(card); cards.delete(it.id); }
@@ -455,12 +404,11 @@ export async function renderWorkbench(container, page, opts = {}) {
     applyGrid();
     closeMenu();
   };
-  let done = false;
   const cleanup = () => {
     if (done) return;
     done = true;
     active.delete(container);
-    releaseZoom();
+    tools.removeEventListener('click', onToolClick);
     closeMenu();
     window.removeEventListener('resize', onWinResize);
     // 每个面板自己的定时器 / 监听
@@ -473,10 +421,10 @@ export async function renderWorkbench(container, page, opts = {}) {
   active.set(container, cleanup);
   applyGrid();
   for (const it of items) {
-    if (!bar.isConnected || done) break;
+    if (done) break;
     await mountItem(container, page, items, it);
   }
-  if (!done && bar.isConnected) {
+  if (!done) {
     ready = true;
     updateLock();
     window.addEventListener('resize', onWinResize);
@@ -499,13 +447,13 @@ function removeItem(container, page, items, id, silent = false) {
     card.remove();
   }
   if (!silent) {
-    const previousBar = container.querySelector('.wb-bar');
+    const previousWorkbench = active.get(container);
     const previousProfile = displayProfile();
     const def = widgetDef(id);
     toast(`已隐藏「${def ? def.name : id}」`, '', {
       label: '撤销',
       fn: () => {
-        if (previousBar.isConnected && previousProfile === displayProfile()) addItem(container, page, items, it);
+        if (active.get(container) === previousWorkbench && previousProfile === displayProfile()) addItem(container, page, items, it);
       },
     });
   }
@@ -578,12 +526,13 @@ async function mountItem(container, page, items, item) {
   if (natural && card.isConnected) {
     const header = card.querySelector('.hd');
     const fit = () => {
-      if (!automatic.has(items) || !card.isConnected || document.fullscreenElement === card
+      if ((!automatic.has(items) && !item.fit) || !card.isConnected || document.fullscreenElement === card
           || container.querySelector('.dragging,.resizing')) return;
       const height = naturalHeight(card, host);
       // 长列表留在卡片内滚动，避免某个模块独占整个工作台。
-      item.h = Math.min(height, Math.max(230, container.clientHeight * 0.7)) / BASE_ROW;
-      const span = `span ${Math.ceil(item.h * BASE_ROW / gridFor(container.clientWidth).rowH)}`;
+      const fitted = Math.min(height, Math.max(230, container.clientHeight * 0.65));
+      if (automatic.has(items)) item.h = fitted / BASE_ROW;
+      const span = `span ${Math.ceil(fitted / gridFor(container.clientWidth).rowH)}`;
       if (card.style.gridRow !== span) card.style.gridRow = span;
     };
     card._fitContent = fit;
@@ -759,6 +708,7 @@ function enableResize(card, page, items, item) {
       }
       if (dir.includes('s')) {
         const height = start.height + edge(start.bottom + dy, targets.y) - start.bottom;
+        delete item.fit;
         item.h = Math.max(0.5, Math.min(6, height / BASE_ROW));
       }
       applySpan(card, item, gridFor(container.clientWidth));
@@ -788,7 +738,7 @@ function enableResize(card, page, items, item) {
       const left = start.right - start.width;
       for (const fraction of [0.25, 1/3, 0.5, 2/3, 0.75, 1]) targets.x.push(left + fraction * start.grid);
       let moved = false;
-      const original = { w: item.w, h: item.h };
+      const original = { w: item.w, h: item.h, fit: item.fit };
       handle.setPointerCapture(ev.pointerId);
       card.classList.add('resizing');
       handle.classList.add('on');
@@ -821,10 +771,10 @@ const UI_ROWS = [
   { key: 'noStats', name: '帧率 / 延迟 / 模式', tip: '' },
 ];
 
-function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMenuKey) {
+function openMenu(container, page, items, opts) {
   const groups = groupedWidgets(state.modules);
   const have = new Set(items.map((x) => x.id));
-  let html = '<div class="wb-mh">面板 <small>勾选显示，取消隐藏</small></div>';
+  let html = '<div class="wb-mh"><h2 id="panelMenuTitle">面板</h2><button type="button" class="ghost" data-act="close">完成</button></div><div class="wb-menu-body">';
   for (const [g, list] of Object.entries(groups)) {
     html += `<div class="wb-mg">${esc(g)}</div>`;
     for (const d of list) {
@@ -845,13 +795,15 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
     <button class="wb-mact" data-act="browser">用系统浏览器打开本页</button>
     <button class="wb-mact" data-act="allwin">全部面板 → 独立窗口</button>
     <button class="wb-mact" data-act="reset">恢复本页默认布局</button>
-    <div class="wb-mtip">拖标题栏移动 · 拖右边缘 / 下边缘 / 右下角缩放 · ✕ 隐藏</div>`;
+    </div>`;
 
-  const menu = document.createElement('div');
-  menu.className = 'wb-menu' + (window.innerWidth <= 640 ? ' sheet' : '');
+  const menu = document.createElement('dialog');
+  menu.className = 'wb-menu';
+  menu.setAttribute('aria-labelledby', 'panelMenuTitle');
   menu.innerHTML = html;
-  bar.appendChild(menu);
-  bar.querySelector('[data-act=menu]')?.classList.add('on');
+  document.body.appendChild(menu);
+  menu.addEventListener('close', () => menu.remove(), { once: true });
+  menu.showModal();
 
   // 面板勾选：增删当前页的面板；界面控件：开关顶栏控件
   menu.addEventListener('change', async (ev) => {
@@ -872,9 +824,13 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
   });
 
   menu.addEventListener('click', (ev) => {
+    if (ev.target.closest('button[data-act=close]')) {
+      menu.close();
+      return;
+    }
     if (ev.target.closest('button[data-act=browser]')) {
       openExternal(location.href);
-      closeMenu();
+      menu.close();
       return;
     }
     if (ev.target.closest('button[data-act=allwin]')) {
@@ -886,16 +842,15 @@ function openMenu(bar, container, page, items, opts, closeMenu, onMenuDown, onMe
         n++;
       }
       toast(`已开 ${n} 个独立窗口`);
-      closeMenu();
+      menu.close();
       return;
     }
     if (!ev.target.closest('button[data-act=reset]')) return;
     resetLayout(page);
-    closeMenu();
+    menu.close();
     toast('已恢复默认布局');
     renderWorkbench(container, page, opts);
   });
 
-  document.addEventListener('pointerdown', onMenuDown, true);
-  document.addEventListener('keydown', onMenuKey);
+  return menu;
 }

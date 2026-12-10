@@ -474,6 +474,7 @@ function syncShellButtons() {
   $('sideTop').setAttribute('aria-expanded', String(!topHidden));
   $('btnMenu').setAttribute('aria-expanded', String(sideOpen));
   $('btnMenu').setAttribute('aria-label', sideOpen ? '收起侧栏' : '展开侧栏');
+  $('workspaceMenu').setAttribute('aria-expanded', String(sideOpen));
 }
 function openDrawer() {
   $('side').classList.add('open');
@@ -1006,6 +1007,8 @@ async function boot() {
   syncShellButtons();
   narrowSidebar.addEventListener('change', closeDrawer);
   $('btnMenu').addEventListener('click', toggleSide);
+  $('workspaceMenu').addEventListener('click', toggleSide);
+  setupZoomControls($('sideZoom'));
   $('sideClose').addEventListener('click', toggleSide);
   $('sideSearch').addEventListener('click', () => { closeDrawer(); openPalette(); });
   $('sideLink').addEventListener('click', () => { closeDrawer(); $('pLink').click(); });

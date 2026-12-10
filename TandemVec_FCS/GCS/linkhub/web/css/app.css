@@ -276,18 +276,11 @@ tr.prow:hover{background:color-mix(in srgb,var(--cyan) 7%,transparent);cursor:po
    网格自身不留间隙——细网格下 gap 会把每 30px 的行都撑开 14px，
    间隙改做在每张卡片的外边距上；容器右边距 -10px 把最后一列的
    右外边距抵消回内容区原来的留白。 */
-.workbench{grid-auto-flow:row dense;align-content:start;margin-right:-10px;
-  /* 第一行放工具条，高度跟内容走；否则 24~30px 的细行装不下工具条，
-     它会溢出压在第一排面板的标题上 */
-  grid-template-rows:auto}
+.workbench{grid-auto-flow:row dense;align-content:start;margin-right:-10px;grid-template-rows:none}
 /* 用双类名压过各档媒体查询里 .content 的 gap（14/18/10px）：
    细网格下 gap 会加在每 30px 的行之间，把卡片整体撑高一半 */
 .content.workbench{gap:0}
 .workbench>.widget,.workbench>.wb-placeholder{margin:0 10px 12px 0}
-.wb-bar{grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  min-height:40px;margin:0 10px 6px 0;position:relative}
-.wb-bar .page-title{margin:0;min-width:0}
-.wb-menu-btn.on{border-color:var(--cyan);color:var(--text)}
 /* 网格项：带外边距、放手柄；内层 .wcard 负责圆角与裁切 */
 .widget{position:relative;display:flex;min-width:0;min-height:0;
   container-type:inline-size}
@@ -356,14 +349,15 @@ body.wb-dragging .widget .hd,body.wb-dragging .rz{pointer-events:none}
 .widget.tier-3 .kv{font-size:12px;padding:4.5px 0}
 
 /* ============ 面板菜单 ============ */
-.wb-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:50;width:296px;
-  max-height:min(72vh,600px);overflow:auto;background:var(--card);
-  border:1px solid var(--line-2);border-radius:12px;box-shadow:var(--shadow);padding:6px}
-.wb-menu.sheet{position:fixed;left:10px;right:10px;top:auto;bottom:10px;width:auto;
-  max-height:72vh}
-.wb-mh{display:flex;align-items:baseline;gap:8px;padding:8px 10px 4px;
-  font-size:13px;font-weight:600}
-.wb-mh small,.wb-mtip{font-weight:400;color:var(--dim);font-size:11.5px}
+.wb-menu{width:min(420px,calc(100% - 24px));max-height:85dvh;overflow:hidden;
+  color:var(--text);background:var(--card);border:1px solid var(--line-2);
+  border-radius:12px;box-shadow:var(--shadow);padding:0}
+.wb-menu[open]{display:flex;flex-direction:column}
+.wb-menu::backdrop{background:rgba(0,0,0,.52)}
+.wb-menu-body{overflow:auto;overscroll-behavior:contain;padding:0 8px 8px}
+.wb-mh{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 10px;border-bottom:1px solid var(--line)}
+.wb-mh h2{margin:0;font-size:15px}
 .wb-mg{font-size:10.5px;letter-spacing:1.1px;text-transform:uppercase;
   color:var(--dim);padding:9px 10px 3px}
 .wb-mi{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:8px;
@@ -376,7 +370,6 @@ body.wb-dragging .widget .hd,body.wb-dragging .rz{pointer-events:none}
 .wb-mact{display:block;width:100%;text-align:left;background:transparent;border:0;
   color:var(--muted);font:inherit;font-size:12.5px;padding:7px 10px;border-radius:8px}
 .wb-mact:hover{background:var(--chip);color:var(--text)}
-.wb-mtip{padding:8px 10px 4px;line-height:1.6}
 
 /* ============ 顶栏控件显隐（「面板」菜单里开关） ============ */
 body.ui-no-linkctrl:not(.link-off) #portSel,
@@ -604,10 +597,6 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
   .content{grid-template-columns:minmax(0,1fr);padding:14px 16px 36px}
   .content.duo{grid-template-columns:minmax(0,1fr)}
   /* 列数由 layout.js 按容器宽度算（桌面 36 / 平板 24~12 / 手机 6） */
-  .wb-bar{gap:6px;min-height:0;margin-bottom:2px}
-  .wb-bar .page-title{width:100%}
-  .wb-bar .page-title span{display:none}
-  .wb-bar button{flex:1 1 auto}
   /* 窄屏顶栏寸土寸金：连上以后串口 / 波特率 / 探测本来就禁用，直接收起
      （没连接时保留，否则没法选口）；需要常显用「面板」菜单里的开关 */
   body:not(.link-off) #portSel,
@@ -655,8 +644,6 @@ body{font-size:14px;line-height:1.45}
 .widget .hd .mini{font-size:12px;line-height:1.2}
 .page-title h2{font-size:19px;line-height:1.25}
 .page-title span{font-size:13px}
-.wb-bar{min-height:42px}
-.wb-bar button{font-size:13px}
 select,input,button,textarea{font-size:13px;line-height:1.35}
 .toolbar{gap:7px;margin-bottom:8px}
 .toolbar>*{min-height:34px}
@@ -691,7 +678,6 @@ th,td{padding:6px 9px}
   .card>.hd h3{font-size:12px;letter-spacing:.45px}
   .card>.bd{padding:10px 11px}
   .page-title h2{font-size:17px}
-  .wb-bar button{font-size:12.5px}
   .toolbar>*{min-height:38px}
   .kv{font-size:12.5px}
   table{font-size:12.5px}

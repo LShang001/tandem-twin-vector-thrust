@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="css/app.css">
 <link rel="stylesheet" href="css/widgets.css">
 <!-- 移除此链接可回退本次工作台视觉覆盖。 -->
-<link rel="stylesheet" href="css/workbench-polish.css?v=3">
+<link rel="stylesheet" href="css/workbench-polish.css?v=4">
 </head>
 <body class="shell">
 <div class="app" id="app">
@@ -18,6 +18,14 @@
       <span class="btxt"><b>UniGNC</b><i>LinkHub</i></span>
     </div>
     <nav class="nav" id="nav"></nav>
+    <div class="side-workbench" id="workbenchTools" aria-label="布局工具">
+      <div class="side-tools">
+        <button class="ghost" data-act="menu" aria-haspopup="dialog">面板</button>
+        <button class="ghost" data-act="arrange" disabled>自动布局</button>
+        <button class="ghost" data-act="lock" aria-pressed="false">锁定布局</button>
+        <div id="sideZoom"></div>
+      </div>
+    </div>
     <div class="side-foot">
       <div class="side-tools" aria-label="工作台工具">
         <button id="sideSearch" class="ghost">搜索命令</button>
@@ -79,6 +87,7 @@
       </div>
     </header>
 
+    <button class="ghost" id="workspaceMenu" aria-controls="side" aria-label="展开侧栏">菜单</button>
     <main class="content" id="content"></main>
   </div>
 </div>
