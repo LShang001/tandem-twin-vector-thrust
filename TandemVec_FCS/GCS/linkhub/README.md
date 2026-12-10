@@ -200,9 +200,32 @@ MANIFEST 字段：`id / name / version / description / needs（依赖的模块 i
 
 约束与信任边界：插件在进程内执行，用户目录插件等同信任本机代码，所以清单必须公开 source 与路径；`needs` 缺依赖时启用被 403 拒绝并说明缺谁；模块关闭时依赖它的插件联动禁用、模块恢复时自动回启；坏插件加载失败只登记错误态，不炸宿主。示例见 `plugins/hello/`（echo/sum 接口 + 一个面板），契约测试在 `tests/test_plugins.py`。
 
+## MAVLink 出口
+
+模块「MAVLink 输出」打开后，LinkHub 以**飞控身份**（sysid=1 / compid=1）把 AnoCom 遥测翻译成 MAVLink v2，UDP 单播给发过包的地面站，QGC / Mission Planner 直接连即可。
+
+| 消息 | 频率 | 来源 | 关键换算 |
+|---|---|---|---|
+| HEARTBEAT | 1 Hz | 0x06 模式帧 | 机型双旋翼 VTOL、bit7 解锁、custom_mode=飞行模式 |
+| SYS_STATUS | 1 Hz | 0x0D | 电压 mV、电流 cA；未接采样给 -1 |
+| GPS_RAW_INT | 1 Hz | 0x30 | fix 0–6 与 MAVLink 同构直通、精度 m→cm |
+| VFR_HUD | 2 Hz | 0x07+0x05+0xF1 | 地速/高度/爬升；油门取前后电机均值 |
+| GLOBAL_POSITION_INT | 5 Hz | 0x08+0x30+0x07+0x03 | 度→1e7、m→mm、m/s→cm/s、航向→cdeg |
+| RC_CHANNELS | 5 Hz | 0x40 | 10 路实通道 + 8 路填 UINT16_MAX |
+| ATTITUDE / RAW_IMU | 10 Hz | 0x03 / 0x01 | 度→rad、°/s→rad/s；加速度 mG、角速度 mrad/s |
+| HOME_POSITION | 10 Hz | 首个 3D 定位 | 起飞点经纬高 + 姿态四元数 |
+
+只读镜像：客户端发来的心跳/参数请求/命令只用于学习地址与响应 TIMESYNC、PING，**不转发任何控制指令到串口**——固件里 MAVLink 与 AnoCom 在 Serial6 互斥，控制通路仍只走 AnoCom/DBG。
+
+- 端口默认 14550，被占时自动顺延到 14559 并把实际端口写回配置；
+- `GET /api/mavlink` 看端口、客户端、各消息发送计数；`POST /api/mavlink/config {port,targets}` 改端口或加固定发送目标；`POST /api/mavlink/restart` 手动重启；
+- CLI：`py -3.12 -m linkhub.cli mavlink [--port N] [--targets ip:port,...] [--restart]`；
+- 面板「MAVLink 出口」显示客户端与逐消息计数，可一键复制 `udp:<本机IP>:<端口>` 粘进 QGC；
+- 端口占用排查：`/api/link/doc` 的 `owners` 会列出本机 UDP 端口占用进程。
+
 ## 已知边界
 
 - 串口只能有一个读者：LinkHub 运行时，匿名助手和 GCS 都不能直接开 COM。
-- MAVLink 输出模块还没实现（当前只有 AnoCom 解析）。固件里 MAVLink 与 AnoCom 互斥，所以即使做也只能是只读镜像，不能用来控制飞控。
+- MAVLink 出口是只读镜像，不接受 QGC 的控制指令改写飞控（固件 Serial6 上 MAVLink 与 AnoCom 互斥）。
 - 固件未开 `BFS_IMU_PROF` 时 0xF4 帧的六个耗时字段恒为 0；0xF5 链路诊断帧当前固件未发送，界面显示「未上报」。
 - 电池电压为 0 表示没接采样，不是欠压（界面显示「未接」）。

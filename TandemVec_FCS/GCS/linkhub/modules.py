@@ -29,7 +29,9 @@ DEPS: dict[str, list[str]] = {
     'alarm': ['monitor'],
     'diag': ['relay'],
     'calib': ['diag'],
-    'mavlink': ['relay'],
+    # MAVLink 出口编码的是「解码后的遥测」，没有 monitor 就没有数据可翻译；
+    # 依赖写成 monitor 而不是 relay，避免开了 MAVLink 却一直发空镜像。
+    'mavlink': ['monitor'],
 }
 
 MODULES: dict[str, dict] = {

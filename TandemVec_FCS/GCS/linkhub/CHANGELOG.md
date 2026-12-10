@@ -1,5 +1,19 @@
 # LinkHub CHANGELOG
 
+## 0.5.0（2026-12-10）
+
+### MAVLink 出口（新）
+- `mavlink_out.py`：以飞控身份（sysid=1/compid=1）把 AnoCom 解码遥测翻译成 MAVLink v2，UDP 单播给学到的地面站；QGC/Mission Planner 连 `udp:<本机IP>:14550` 即见飞控。
+- 消息：HEARTBEAT 1Hz、SYS_STATUS 1Hz、GPS_RAW_INT 1Hz、VFR_HUD 2Hz、GLOBAL_POSITION_INT 5Hz、RC_CHANNELS 5Hz、ATTITUDE/RAW_IMU 10Hz、HOME_POSITION（首个 3D 定位后）。
+- 单位按 MAVLink 原生口径：度→rad、m→mm、m/s→cm/s、航向→cdeg、加速度→mG、角速度→mrad/s、电压→mV、电流→cA；AnoCom fix 0–6 与 GPS_FIX_TYPE 同构直通。
+- 端口占用自动顺延（14550→14559）并写回配置；客户端 30s 无包自动剔除；逐消息编码失败只记错不哑整拍。
+- 端点 `GET /api/mavlink`、`POST /api/mavlink/config`、`POST /api/mavlink/restart`；CLI `mavlink`；面板「MAVLink 出口」带客户端列表、逐消息计数、一键复制连接串。
+- 只读镜像：不转发任何控制指令到串口；只响应 TIMESYNC/PING。
+- 模块依赖修正：`mavlink` 依赖 `monitor`（原来写 relay，会开了却没数据可译）。
+
+### 测试
+- `tests/test_mavlink_out.py` 11 项：用 pymavlink 反向解析实发字节，逐消息核对机型/解锁位、rad 换算、位置 mm/cdeg、电压 mV/cA、fix_type 直通、RC 通道、VFR_HUD 油门均值、HOME 锁定、发送频率与客户端学习。全套 31/31 绿。
+
 ## 0.4.0（2026-12-10）
 
 ### 架构

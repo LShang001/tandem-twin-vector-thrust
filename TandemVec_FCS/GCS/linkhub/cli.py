@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -32,7 +33,24 @@ from urllib import error, request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 from . import discovery  # noqa: E402
 
-DEFAULT_URL = 'http://127.0.0.1:8092'
+
+def _default_url() -> str:
+    """默认服务地址：优先读本机配置的 http_port（Tauri 壳用 8093），读不到才用 8092。
+
+    @note 以前写死 8092，壳起在 8093 时 CLI 全部命令都连不上，属于实测踩过的坑。
+    """
+    try:
+        p = Path(os.environ.get('APPDATA', '')) / 'UniGNC' / 'linkhub' / 'config.json'
+        cfg = json.loads(p.read_text(encoding='utf-8'))
+        port = int(cfg.get('http_port') or 0)
+        if port:
+            return f'http://127.0.0.1:{port}'
+    except Exception:
+        pass
+    return 'http://127.0.0.1:8092'
+
+
+DEFAULT_URL = _default_url()
 
 # 远端写保护配对码（--code）；回环不需要
 _CODE = ''
@@ -399,6 +417,43 @@ def cmd_dbg(a) -> int:
     return 0
 
 
+def cmd_mavlink(a) -> int:
+    """@brief MAVLink 出口：状态 / 改端口 / 重启"""
+    if a.port is not None or a.targets is not None:
+        body = {}
+        if a.port is not None:
+            body['port'] = a.port
+        if a.targets is not None:
+            body['targets'] = a.targets
+        d = _post(a.url, '/api/mavlink/config', body)
+        _print(d if a.json else {'ok': d.get('ok'), 'port': d.get('status', {}).get('port')}, a.json)
+        return 0 if d.get('ok') else 1
+    if a.restart:
+        d = _post(a.url, '/api/mavlink/restart')
+        print('已重启' if d.get('ok') else f"失败：{d.get('error')}")
+        return 0 if d.get('ok') else 1
+    d = _get(a.url, '/api/mavlink')
+    if a.json:
+        _print(d, True)
+        return 0
+    flag = '运行中' if d.get('running') else '未启动'
+    print(f"MAVLink 出口 {flag}  udp 0.0.0.0:{d.get('port')}  "
+          f"sysid={d.get('sysid')} compid={d.get('compid')}  "
+          f"客户端 {len(d.get('clients') or [])} 个  "
+          f"发 {d.get('tx_pkts')} 包 / 收 {d.get('rx_pkts')} 包")
+    for c in (d.get('clients') or [])[:5]:
+        print(f"  ← {c['addr']}  {c['age_s']}s 前")
+    for name, n in sorted((d.get('sent') or {}).items()):
+        age = (d.get('sent_age_s') or {}).get(name)
+        print(f"  {name:<20} {n:>6} 条" + (f"  最近 {age}s 前" if age is not None else ''))
+    if d.get('home'):
+        h = d['home']
+        print(f"  home {h['lat']:.7f}, {h['lon']:.7f}, {h['alt_m']:.1f} m")
+    if d.get('error'):
+        print(f"  ✗ {d['error']}")
+    return 0
+
+
 def cmd_alarms(a) -> int:
     d = _get(a.url, '/api/alarms')
     if a.clear:
@@ -550,6 +605,12 @@ def main() -> int:
     p = sub.add_parser('alarms', help='报警与事件')
     p.add_argument('--clear', action='store_true')
     p.set_defaults(fn=cmd_alarms)
+
+    p = sub.add_parser('mavlink', help='MAVLink 出口状态与控制')
+    p.add_argument('--port', type=int, help='改监听端口并重启出口')
+    p.add_argument('--targets', help='固定发送目标 ip:port,ip:port')
+    p.add_argument('--restart', action='store_true', help='重启出口')
+    p.set_defaults(fn=cmd_mavlink)
 
     p = sub.add_parser('plugins', help='插件清单与启停')
     p.add_argument('--enable', metavar='ID')

@@ -32,6 +32,7 @@ const defs = [
   { id: 'flash', name: '黑匣子', group: '维护', need: 'diag', w: 6, h: 3, mod: './widgets/flash.js' },
   { id: 'hex', name: '原始字节监听', group: '维护', need: 'diag', w: 6, h: 2, mod: './widgets/hex.js' },
   { id: 'device', name: '设备信息', group: '维护', need: 'diag', w: 3, h: 2, mod: './widgets/device.js' },
+  { id: 'mavlink', name: 'MAVLink 出口', group: '系统', need: 'mavlink', w: 5, h: 2.6, mod: './widgets/mavlink.js' },
   { id: 'modules', name: '功能模块开关', group: '系统', need: null, w: 12, h: 3, mod: './widgets/modules.js' },
   { id: 'wiring', name: '外部接入方式', group: '系统', need: null, w: 6, h: 2, mod: './widgets/wiring.js' },
   { id: 'raw', name: '原始帧发送', group: '系统', need: null, w: 6, h: 2, mod: './widgets/raw.js' },

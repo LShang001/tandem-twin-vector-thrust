@@ -67,7 +67,7 @@ class ServerContract(unittest.TestCase):
     def test_caps_lists_new_endpoints(self):
         paths = {e['path'] for e in _get('/api/caps')['http']}
         for p in ('/api/layout', '/api/link/doc', '/api/pairing',
-                  '/api/plugins', '/api/widgets'):
+                  '/api/plugins', '/api/widgets', '/api/mavlink'):
             self.assertIn(p, paths)
 
     def test_layout_roundtrip(self):

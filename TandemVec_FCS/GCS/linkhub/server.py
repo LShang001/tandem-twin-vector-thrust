@@ -44,11 +44,12 @@ from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
 from . import modules as M  # noqa: E402
 from . import plugins as PL  # noqa: E402
+from . import mavlink_out as MAV  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent / 'web'
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(exist_ok=True)
-APP_VERSION = '0.4.0'
+APP_VERSION = '0.5.0'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
@@ -139,6 +140,94 @@ def _linked():
     if core is None or not core.running:
         return _err('链路未连接（顶栏选串口后点连接）', 503)
     return None
+
+
+# ---------- MAVLink 出口 ----------
+# 模块开 → 起出口；模块关 → 停。GCS/QGC 连 udp:<本机IP>:14550 即可看到飞控。
+mavout: MAV.MavlinkOut | None = None
+
+
+def _mav_targets(raw) -> list:
+    """解析配置里的固定发送目标 'ip:port,ip:port'"""
+    out = []
+    for item in str(raw or '').split(','):
+        item = item.strip()
+        if not item or ':' not in item:
+            continue
+        ip, _, port = item.rpartition(':')
+        try:
+            out.append((ip, int(port)))
+        except ValueError:
+            continue
+    return out
+
+
+def sync_mavlink() -> dict:
+    """@brief 按模块开关与配置启停 MAVLink 出口（幂等）"""
+    global mavout
+    want = bool(core and 'mavlink' in core.modules)
+    if want and (mavout is None or not mavout.running):
+        cfg = load_config()
+        port = int(cfg.get('mavlink_port') or 14550)
+        try:
+            mavout = MAV.MavlinkOut(core, port=port,
+                                    extra_targets=_mav_targets(cfg.get('mavlink_targets')))
+            mavout.start()
+            if mavout.port != port:
+                save_config({**cfg, 'mavlink_port': mavout.port})
+            print(f'MAVLink 出口已启动：udp 0.0.0.0:{mavout.port}', flush=True)
+        except Exception as exc:
+            mavout = None
+            print(f'MAVLink 出口启动失败：{exc}', flush=True)
+            return {'ok': False, 'error': str(exc)}
+    elif not want and mavout is not None:
+        mavout.stop()
+        mavout = None
+        print('MAVLink 出口已停止（模块关闭）', flush=True)
+    return {'ok': True}
+
+
+@app.get('/api/mavlink')
+def api_mavlink():
+    """@brief MAVLink 出口状态：端口、已学到的客户端、各消息发送计数"""
+    st = mavout.status() if mavout else {
+        'running': False, 'port': int(load_config().get('mavlink_port') or 14550),
+        'clients': [], 'sent': {}, 'sent_age_s': {}, 'rx_pkts': 0,
+        'tx_pkts': 0, 'tx_bytes': 0, 'home': None, 'error': '',
+        'sysid': 1, 'compid': 1, 'rate_hz': 20, 'uptime_s': 0,
+        'extra_targets': [], 'enabled': False}
+    st['enabled'] = bool(core and 'mavlink' in core.modules)
+    st['udp_hint'] = f'QGC 连 udp:{runtime.get("http_port") and "本机IP"}:{st["port"]}'
+    return {'ok': True, **st}
+
+
+@app.post('/api/mavlink/config')
+def api_mavlink_config(req: dict):
+    """@brief 改 MAVLink 端口 / 固定发送目标，并重启出口"""
+    global mavout
+    cfg = load_config()
+    upd = dict(cfg)
+    if req.get('port') is not None:
+        upd['mavlink_port'] = int(req['port'])
+    if req.get('targets') is not None:
+        upd['mavlink_targets'] = str(req['targets'])
+    save_config(upd)
+    if mavout is not None:
+        mavout.stop()
+        mavout = None
+    r = sync_mavlink()
+    return {'ok': r.get('ok', False), 'error': r.get('error', ''),
+            'status': (mavout.status() if mavout else {'running': False})}
+
+
+@app.post('/api/mavlink/restart')
+def api_mavlink_restart():
+    """@brief 重启出口（换网/客户端全掉时手动救一下）"""
+    global mavout
+    if mavout is not None:
+        mavout.stop()
+        mavout = None
+    return {'ok': True, **sync_mavlink()}
 
 
 def _param_value(frames, pid: int):
@@ -233,9 +322,12 @@ async def api_config_set(cfg: dict):
 @app.post('/api/link/connect')
 def api_link_connect(req: ConnectReq):
     """@brief 切换串口并重连（切换后沿用原 UDP 端口与模块开关）"""
-    global core
+    global core, mavout
     cfg = load_config()
     old = core
+    if mavout is not None:
+        mavout.stop()
+        mavout = None
     try:
         new_core = LinkCore(
             port=req.port, baud=req.baud,
@@ -253,6 +345,7 @@ def api_link_connect(req: ConnectReq):
             new_core.set_modules(mods)
         new_core.start()
         core = new_core
+        sync_mavlink()          # 出口指向新 core（旧对象已停）
     except Exception as exc:
         return _err(f'连接 {req.port} 失败: {exc}', 500)
     save_config({**cfg, 'port': req.port, 'baud': req.baud,
@@ -293,6 +386,7 @@ def api_modules_set(req: ModulesReq):
     save_config({**load_config(), 'modules': result['modules'],
                  'profile': req.profile or ''})
     PL.HOST.sync_modules(set(result['modules']))
+    sync_mavlink()
     return {'ok': True, **result, 'state': core.modules_state()}
 
 
@@ -1216,6 +1310,7 @@ def main() -> int:
             core.start()
         except Exception as exc:
             print(f'链路启动失败（界面仍可用，可稍后在网页里切换串口）: {exc}', flush=True)
+    sync_mavlink()
 
     save_config({**cfg, 'port': port or cfg.get('port', ''), 'baud': args.baud,
                  'http_port': ports['http_port'],
