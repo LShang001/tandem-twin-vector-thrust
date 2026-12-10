@@ -330,9 +330,6 @@ def api_link_connect(req: ConnectReq):
     global core, mavout
     cfg = load_config()
     old = core
-    if mavout is not None:
-        mavout.stop()
-        mavout = None
     try:
         new_core = LinkCore(
             port=req.port, baud=req.baud,
@@ -350,7 +347,14 @@ def api_link_connect(req: ConnectReq):
             new_core.set_modules(mods)
         new_core.start()
         core = new_core
-        sync_mavlink()          # 出口指向新 core（旧对象已停）
+        # 出口只换数据源：客户端表/端口/计数保留，QGC 不会因为换串口掉线
+        if mavout is not None:
+            if 'mavlink' in new_core.modules:
+                mavout.set_core(new_core)
+            else:
+                mavout.stop()
+                mavout = None
+        sync_mavlink()
     except Exception as exc:
         return _err(f'连接 {req.port} 失败: {exc}', 500)
     save_config({**cfg, 'port': req.port, 'baud': req.baud,

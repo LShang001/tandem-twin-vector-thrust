@@ -204,6 +204,14 @@ class MavlinkOut:
                 pass
         self._sock = None
 
+    def set_core(self, core) -> None:
+        """串口重连后只换数据源，保留客户端表/计数/端口——地面站不必重连。
+
+        @note 原来走 stop+start，换口会把已学到的客户端全部丢掉，
+               QGC 要等下一次心跳（最多 1s）才恢复，期间界面会断一下。
+        """
+        self.core = core
+
     @property
     def running(self) -> bool:
         return self._sock is not None and not self._stop.is_set()
