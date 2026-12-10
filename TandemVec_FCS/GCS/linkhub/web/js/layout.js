@@ -18,6 +18,9 @@ const KEY = (page) => `linkhub.layout.${page}`;
 const UI_KEY = 'linkhub.ui';
 const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适应铺满
 
+// 当前网格档位（列数）：桌面存档与平板存档不能互相套用，否则面板会被挤成一团
+const COLS = () => gridFor(window.innerWidth).cols;
+
 // 面板的最小高度（132px 为 1）：压缩时不能低于这个值，否则内容被裁。
 // 数值来自实测——各面板内容塞满时实际需要的高度。
 const MIN_H = {
@@ -223,8 +226,10 @@ function load(page, width, height) {
     const raw = localStorage.getItem(KEY(page));
     if (raw) {
       const d = JSON.parse(raw);
-      // 版本不符（网格体系改过）就丢弃旧布局，用新的默认
-      if (d && d.v === LAYOUT_VERSION && Array.isArray(d.items) && d.items.length) {
+      // 版本不符（网格体系改过）就丢弃旧布局，用新的默认；
+      // 存档带了 cols 但与当前档位不同（旋屏/换设备残留）也丢弃
+      if (d && d.v === LAYOUT_VERSION && Array.isArray(d.items) && d.items.length
+          && (d.cols === undefined || d.cols === COLS())) {
         return d.items.filter((it) => it && widgetDef(it.id)
           && Number.isFinite(it.w) && Number.isFinite(it.h));
       }
@@ -235,7 +240,7 @@ function load(page, width, height) {
 
 function save(page, items) {
   try {
-    localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, items }));
+    localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, cols: COLS(), items }));
   } catch (e) { /* 隐私模式下不持久化，不影响使用 */ }
   pushLayout(page, items);
 }
@@ -248,7 +253,7 @@ export function pushLayout(page, items) {
   syncTimer = setTimeout(() => {
     fetch('/api/layout', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ page, v: LAYOUT_VERSION, items }),
+      body: JSON.stringify({ page, v: LAYOUT_VERSION, cols: COLS(), items }),
     }).catch(() => { /* 服务不可达时本地仍可用 */ });
   }, 600);
 }
@@ -256,11 +261,17 @@ export async function pullLayouts() {
   try {
     const r = await fetch('/api/layout');
     const d = await r.json();
-    for (const [page, rec] of Object.entries(d.layouts || {})) {
+    const cols = COLS();
+    // 服务端键形如 overview@72；只取与当前档位一致的那一份，桌面摆法不会推到平板
+    for (const [key, rec] of Object.entries(d.layouts || {})) {
+      if (!rec || !Array.isArray(rec.items)) continue;
+      const [page, keyCols] = key.split('@');
+      const recCols = rec.cols ?? (keyCols ? Number(keyCols) : undefined);
+      if (recCols !== cols) continue;
       const k = KEY(page);
-      if (!localStorage.getItem(k) && rec && Array.isArray(rec.items)) {
-        localStorage.setItem(k, JSON.stringify({ v: rec.v ?? LAYOUT_VERSION, items: rec.items }));
-      }
+      if (localStorage.getItem(k)) continue;
+      localStorage.setItem(k, JSON.stringify(
+        { v: rec.v ?? LAYOUT_VERSION, cols, items: rec.items }));
     }
   } catch (e) { /* 离线时用本地/默认 */ }
 }

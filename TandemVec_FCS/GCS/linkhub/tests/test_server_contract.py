@@ -72,12 +72,21 @@ class ServerContract(unittest.TestCase):
 
     def test_layout_roundtrip(self):
         items = [{'id': 'pfd', 'w': 6, 'h': 2.3}]
-        st, d = _post('/api/layout', {'page': 'unittest', 'v': 5, 'items': items})
+        st, d = _post('/api/layout', {'page': 'unittest', 'v': 5,
+                                      'cols': 72, 'items': items})
         self.assertEqual(st, 200)
-        got = _get('/api/layout')['layouts']['unittest']
+        # 键带网格档位：桌面 72 列与平板 24 列各存一份，互不覆盖
+        self.assertEqual(d.get('key'), 'unittest@72')
+        got = _get('/api/layout')['layouts']['unittest@72']
         self.assertEqual(got['items'], items)
         self.assertEqual(got['v'], 5)
+        self.assertEqual(got['cols'], 72)
         self.assertGreater(got['ts'], 0)
+        # 另一个档位写同一 page 不应覆盖 72 列那份
+        _post('/api/layout', {'page': 'unittest', 'v': 5, 'cols': 24, 'items': items[:1]})
+        lays = _get('/api/layout')['layouts']
+        self.assertEqual(lays['unittest@72']['items'], items)
+        self.assertEqual(len(lays['unittest@24']['items']), 1)
 
     def test_pairing_loopback_only_and_six_digits(self):
         d = _get('/api/pairing')

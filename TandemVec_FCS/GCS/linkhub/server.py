@@ -50,7 +50,7 @@ from . import mavlink_out as MAV  # noqa: E402
 WEB_DIR = Path(__file__).resolve().parent / 'web'
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(exist_ok=True)
-APP_VERSION = '0.5.1'
+APP_VERSION = '0.5.2'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
@@ -996,9 +996,13 @@ def api_layout_set(req: dict):
         return _err('需要 page 与 items')
     cfg = load_config()
     ls = cfg.get('layouts', {})
-    ls[page] = {'v': req.get('v', 1), 'items': items, 'ts': round(time.time(), 3)}
+    # 键带网格档位（overview@72 / overview@24）：桌面和平板各存一份，互相不覆盖
+    cols = req.get('cols')
+    key = f'{page}@{cols}' if cols else page
+    ls[key] = {'v': req.get('v', 1), 'cols': cols,
+               'items': items, 'ts': round(time.time(), 3)}
     save_config({**cfg, 'layouts': ls})
-    return {'ok': True, 'page': page}
+    return {'ok': True, 'page': page, 'key': key}
 
 
 # ---------- 接入自检 ----------
