@@ -13,7 +13,7 @@
       {
         "label": "main",
         "title": "UniGNC LinkHub · 飞行监控",
-        "url": "http://127.0.0.1:8093/",
+        "url": "about:blank",
         "width": 1520,
         "height": 960,
         "minWidth": 1080,
@@ -34,6 +34,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": ["resources/linkhub-service"],
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "windows": {
       "nsis": {

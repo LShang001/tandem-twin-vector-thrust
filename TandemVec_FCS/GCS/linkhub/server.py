@@ -48,8 +48,20 @@ from . import plugins as PL  # noqa: E402
 from . import mavlink_out as MAV  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent / 'web'
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
-OUTPUT_DIR.mkdir(exist_ok=True)
+
+
+def _app_data_dir() -> Path:
+    """@brief 返回 LinkHub 用户可写数据目录。"""
+    base = (os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME')
+            or str(Path.home() / '.config'))
+    return Path(base) / 'UniGNC' / 'linkhub'
+
+
+if getattr(sys, 'frozen', False):
+    OUTPUT_DIR = _app_data_dir() / 'output'
+else:
+    OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 APP_VERSION = '0.5.2'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
@@ -58,9 +70,7 @@ runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
 
 # ---------- 配置 ----------
 def _config_path() -> Path:
-    base = (os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME')
-            or str(Path.home() / '.config'))
-    return Path(base) / 'UniGNC' / 'linkhub' / 'config.json'
+    return _app_data_dir() / 'config.json'
 
 
 def load_config() -> dict:
@@ -1247,6 +1257,8 @@ def resolve_ports(args, cfg: dict) -> dict:
 
 def resolve_serial(args, cfg: dict) -> tuple[str, dict]:
     """@brief 串口解析：auto 时探测选口，返回 (端口, 探测证据)"""
+    if args.port is None:
+        return '', {'reason': '以离线模式启动'}
     if str(args.port).lower() != 'auto':
         return args.port, {'reason': '命令行指定'}
     last = cfg.get('port')
@@ -1264,6 +1276,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description='UniGNC LinkHub（AnoCom 链路中枢）')
     ap.add_argument('--port', default='auto',
                     help="串口名或 auto（自动探测帧率选口，默认 auto）")
+    ap.add_argument('--offline', dest='port', action='store_const', const=None,
+                    help='启动时跳过串口探测，仍可在界面手动连接')
     ap.add_argument('--baud', type=int, default=921600)
     ap.add_argument('--host', default='127.0.0.1',
                     help='HTTP 监听地址；0.0.0.0 允许局域网访问界面')

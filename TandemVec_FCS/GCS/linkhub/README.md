@@ -18,6 +18,20 @@
 
 ## 快速开始
 
+Windows 桌面主线为 **Tauri 版**。安装版运行 `desktop/release/*-setup.exe`，安装后从开始菜单打开 **UniGNC LinkHub**。便携版双击 `desktop/release/UniGNC-LinkHub-Portable/linkhub-desktop.exe`，移动时请保留整个便携目录。两个发行包均内置 LinkHub 服务、Python 运行时和前端资源。Go 版作为历史备份保留。
+
+构建机安装 Python 3.12、Rust、Node.js 和 pnpm 后，可从 `TandemVec_FCS/GCS/linkhub/desktop` 运行以下命令。
+
+```powershell
+py -3.12 -m pip install -r ../../requirements.txt pyinstaller
+pnpm install --frozen-lockfile
+.\build-windows.ps1
+```
+
+为 EXE 添加 `--offline` 可跳过启动时的串口探测，并仅在本机开放界面。主窗口关闭时停止内置服务。发行版配置、日志和录制文件位于 `%APPDATA%\UniGNC\linkhub`。
+
+源码启动入口如下。
+
 ```powershell
 cd TandemVec_FCS/GCS
 py -3.12 -m linkhub.server                      # 自动选串口、自动分配端口、打开全功能
@@ -27,7 +41,7 @@ py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停
 
 双击 `linkhub/启动LinkHub.vbs` 是无控制台启动：只有监控窗口，没有黑色 Python 控制台。窗口里「视图 → 刷新页面 / 切换全屏」，右键有复制菜单，F12 开发者工具。
 
-**Tauri 桌面壳**（`linkhub/desktop/`）：`pnpm install && pnpm build` 出 `src-tauri/target/release/linkhub-desktop.exe`，`pnpm bundle` 出 NSIS 安装包。壳把 Python 服务当子进程管理：启动时拉起、端口就绪后才显示窗口、关窗杀子进程释放串口；单实例（第二次启动只把已有窗口带前台）。前端一行不改，仍由 Python 服务提供。服务日志在 `%APPDATA%\UniGNC\linkhub\desktop-service.log`。pywebview 入口（`linkhub.app` / 启动LinkHub.vbs）保留作无 Rust 环境时的回退。
+Tauri 版在服务就绪后显示窗口。重复启动会将已有窗口带到前台。启动日志位于 `%APPDATA%\UniGNC\linkhub\desktop-service.log`。
 
 文字复制：数据区可鼠标框选 + Ctrl+C；数值（指标格/键值/姿态角/状态格/图例）**单击即复制**并弹提示；正在框选时单击不会误触发复制。
 
