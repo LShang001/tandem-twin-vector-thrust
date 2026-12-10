@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-Windows 桌面主线为 **Tauri 版**。安装版运行 `desktop/release/*-setup.exe`，安装后从开始菜单打开 **UniGNC LinkHub**。便携版双击 `desktop/release/UniGNC-LinkHub-Portable/linkhub-desktop.exe`，移动时请保留整个便携目录。两个发行包均内置 LinkHub 服务、Python 运行时和前端资源。Go 版作为历史备份保留。
+Windows 桌面主线为 **Tauri 版**。安装版运行 `desktop/release/*-setup.exe`，安装后从开始菜单打开 **UniGNC LinkHub**。便携版双击 `desktop/release/UniGNC-LinkHub-Portable-<版本>/linkhub-desktop.exe`，移动时请保留整个便携目录。两个发行包均内置 LinkHub 服务、Python 运行时和前端资源。Go 版作为历史备份保留。
 
 构建机安装 Python 3.12、Rust、Node.js 和 pnpm 后，可从 `TandemVec_FCS/GCS/linkhub/desktop` 运行以下命令。
 
@@ -87,6 +87,7 @@ Tauri 版在服务就绪后显示窗口。重复启动会将已有窗口带到�
 - **弹出独立窗口**：点面板右上角 ⧉，面板变成单独一个窗口，可以拖到另一块屏幕
 - **命令面板**：顶栏「搜索命令」或 Ctrl+K 打开，可按中文、英文关键词和分组搜索。Ctrl+1…8 切页，? 查看快捷键。
 - **链路诊断**：点击顶栏链路状态，实时查看串口接收、AnoCom 解码、UDP 分路发送与回程计数。可查询本机绑定进程、复制匿名助手配置，或重新连接当前串口。UDP 计数以 LinkHub 的发送结果为准，接收端交付需要用接收端计数核实。
+- **侧栏和全屏**：桌面可拖动侧栏右缘调整宽度，双击恢复默认。顶栏和各面板标题栏提供全屏按钮，在浏览器中全屏会隐藏标签栏和地址栏。
 - **数据来源**：顶栏标出录制与回放，点击可进入记录页。主飞行显示器和飞行状态卡会区分缺测与有效零值。纯中转和 DBG 分别显示对应状态。
 
 布局按页面存在浏览器里，改过就一直记住；「恢复默认」回到预设；挂载后按实测溢出自动收一屏。深色、浅色、跟随系统三档主题；桌面、平板横竖屏（含 iQOO Pad Pro 8.8" 2304×1440）、手机都有专门默认布局。
@@ -237,7 +238,7 @@ MANIFEST 字段：`id / name / version / description / needs（依赖的模块 i
 - 端口默认 14550，被占时自动顺延到 14559 并把实际端口写回配置；
 - `GET /api/mavlink` 看端口、客户端、各消息发送计数；`POST /api/mavlink/config {port,targets}` 改端口或加固定发送目标；`POST /api/mavlink/restart` 手动重启；
 - CLI：`py -3.12 -m linkhub.cli mavlink [--port N] [--targets ip:port,...] [--restart]`；
-- 面板「MAVLink 出口」显示客户端与逐消息计数，可一键复制 `udp:<本机IP>:<端口>` 粘进 QGC；
+- 设置页「外部接入方式」显示当前 UDP 端口和可复制的本机、局域网目标。QGC 添加 UDP 通信链路后，在远端主机中填写对应的 `IP:端口`。面板「MAVLink 出口」显示客户端和逐消息计数，也可为仅监听的接收端设置固定目标；
 - 端口占用排查：`/api/link/doc` 的 `owners` 会列出本机 UDP 端口占用进程。
 
 ## 已知边界

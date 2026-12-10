@@ -358,8 +358,6 @@ export async function renderWorkbench(container, page, opts = {}) {
   });
 
   applyGrid();
-  const onWinResize = () => { applyGrid(); closeMenu(); scheduleFit(); };
-  window.addEventListener('resize', onWinResize);
 
   for (const it of items) {
     await mountItem(container, page, items, it);
@@ -393,6 +391,8 @@ export async function renderWorkbench(container, page, opts = {}) {
     applyGrid();
   };
   const scheduleFit = () => requestAnimationFrame(() => requestAnimationFrame(autoFit));
+  const onWinResize = () => { applyGrid(); closeMenu(); scheduleFit(); };
+  window.addEventListener('resize', onWinResize);
   scheduleFit();
 
   let done = false;
@@ -464,6 +464,8 @@ async function mountItem(container, page, items, item) {
         <span class="grip" title="拖动移动">⠿</span>
         <h3>${esc(def.name)}</h3>
         <div class="spacer"></div>
+        <button class="mini fs-toggle" data-fullscreen="${esc(def.name)}"
+          aria-label="全屏显示${esc(def.name)}" aria-pressed="false" title="全屏显示${esc(def.name)}"></button>
         <button class="mini" data-act="pop" title="弹出独立窗口">⧉</button>
         <button class="mini" data-act="del" title="隐藏（可在「面板」菜单里重新开启）">✕</button>
       </div>
@@ -514,7 +516,7 @@ function enableDrag(card, container, page, items) {
   let st = null;
 
   hd.addEventListener('pointerdown', (ev) => {
-    if (ev.target.closest('button,input,select,a')) return;
+    if (document.fullscreenElement === card || ev.target.closest('button,input,select,a')) return;
     // 触屏只从抓手起拖，标题栏其余位置留给页面滚动；触屏起拖阈值放大，防手抖误拖
     const touch = ev.pointerType === 'touch';
     if (touch && !ev.target.closest('.grip')) return;

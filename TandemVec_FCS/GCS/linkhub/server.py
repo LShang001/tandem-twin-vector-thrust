@@ -211,8 +211,9 @@ def api_mavlink():
         'extra_targets': [], 'enabled': False, 'errors': [],
         'stale': True, 'link_age_ms': None}
     st['enabled'] = bool(core and 'mavlink' in core.modules)
-    # 连接串给完整形状，QGC 里直接粘：udp:<飞控所在机器IP>:<端口>
     st['udp_hint'] = f'udp:<本机IP>:{st["port"]}'
+    # MAVLink 的 UDP 监听独立于 HTTP，即使桌面 HTTP 只开放回环也可列出候选 IP。
+    st['lan_ips'] = [item['ip'] for item in discovery.local_ipv4s()] if st['running'] else []
     return {'ok': True, **st}
 
 

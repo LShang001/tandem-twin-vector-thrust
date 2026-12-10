@@ -42,8 +42,8 @@ function unit(v) {
   return v.map((x) => x / n);
 }
 
-const NOZZLE_X = -1.09;
-const NOZZLE_RADIUS = 0.153;
+const NOZZLE_X = -1.47;
+const NOZZLE_RADIUS = 0.145;
 
 function shell(profile, offsetY = 0, offsetZ = 0, sides = 48) {
   const faces = [];
@@ -81,38 +81,80 @@ function strut(a, b, radius, material) {
   return faces;
 }
 
+function surfacePanel(top, bottom, radius, angle, halfWidth, material, taper = 1) {
+  // 面板沿外壳圆周细分，斜边与外壳共享深度排序。
+  const faces = [];
+  const at = (x, a) => [x, radius * Math.cos(a), radius * Math.sin(a)];
+  const segments = 6;
+  for (let i = 0; i < segments; i++) {
+    const start = (2 * i / segments - 1) * halfWidth;
+    const end = (2 * (i + 1) / segments - 1) * halfWidth;
+    const a = angle + (start + end) / 2;
+    faces.push({
+      pts: [at(top, angle + start * taper), at(top, angle + end * taper),
+        at(bottom, angle + end), at(bottom, angle + start)],
+      n: [0, Math.cos(a), Math.sin(a)],
+      material,
+    });
+  }
+  return faces;
+}
+
 function makeLander() {
   const faces = shell([
-    [1.19, 0, 'cap'], [1.18, 0.12, 'cap'], [1.13, 0.24, 'ceramic'],
-    [1.03, 0.36, 'ceramic'], [0.89, 0.43, 'ceramic'],
-    [0.78, 0.454, i => i % 12 < 5 ? 'glass' : 'ceramic'],
-    [0.62, 0.464, 'trim'], [0.59, 0.467, 'accent'],
-    [0.56, 0.466, 'ceramic'], [-0.39, 0.47, 'trim'],
-    [-0.42, 0.483, 'skirt'], [-0.59, 0.50, 'skirt'],
-    [-0.77, 0.48, 'trim'], [-0.83, 0.43, 'skirt'],
-    [-0.86, 0.18, 'skirt'],
-    [-0.91, 0.112, 'bell'], [-1.055, NOZZLE_RADIUS, 'trim'],
-    [NOZZLE_X, NOZZLE_RADIUS, 'mouth'], [NOZZLE_X, 0, 'mouth'],
-  ]);
+    [1.55, 0, 'cap'], [1.54, 0.11, 'cap'], [1.50, 0.19, 'trim'],
+    [1.47, 0.224, 'ceramic'], [1.37, 0.325, 'ceramic'], [1.23, 0.409, 'ceramic'],
+    [1.13, 0.441, 'ceramic'], [1.06, 0.458, 'trim'], [1.03, 0.462, 'windowBand'],
+    [0.78, 0.462, 'trim'], [0.75, 0.468, 'titanium'], [0.715, 0.471, 'ceramic'],
+    [0.65, 0.48, 'seam'], [0.629, 0.48, 'ceramic'], [0.05, 0.48, 'seam'],
+    [0.026, 0.48, 'ceramic'], [-0.49, 0.48, 'trim'], [-0.52, 0.487, 'accent'],
+    [-0.548, 0.487, 'trim'], [-0.58, 0.49, 'skirt'], [-0.99, 0.49, 'trim'],
+    [-1.022, 0.491, 'titanium'], [-1.067, 0.47, 'skirt'], [-1.16, 0.38, 'trim'],
+    [-1.20, 0.184, 'seam'], [-1.23, 0.154, 'titanium'], [-1.27, 0.108, 'bell'],
+    [-1.36, 0.113, 'bell'], [-1.436, NOZZLE_RADIUS, 'titanium'],
+    [NOZZLE_X, NOZZLE_RADIUS, 'rim'], [NOZZLE_X, 0.109, 'mouth'],
+    [-1.405, 0.075, 'mouth'], [-1.395, 0, 'mouth'],
+  ], 0, 0, 64);
   for (let i = 0; i < 4; i++) {
     const angle = i * Math.PI / 2 + Math.PI / 4;
     const y = Math.cos(angle), z = Math.sin(angle);
-    const foot = [-1.19, y * 0.72, z * 0.72];
+    const at = (x, radius) => [x, y * radius, z * radius];
+    const mount = at(-0.78, 0.482);
+    const knee = at(-1.07, 0.62);
+    const foot = at(-1.52, 0.79);
     faces.push(
-      ...strut([-0.53, y * 0.46, z * 0.46], foot, 0.043, 'gear'),
-      ...strut([-0.79, y * 0.42, z * 0.42], foot, 0.024, 'trim'),
-      ...shell([[-1.16, 0, 'gear'], [-1.18, 0.095, 'gear'], [-1.23, 0.095, 'trim'],
-        [-1.24, 0, 'trim']], foot[1], foot[2], 16),
+      ...surfacePanel(1.002, 0.8, 0.468, angle, 0.48, 'seam', 0.72),
+      ...surfacePanel(0.973, 0.833, 0.474, angle, 0.415, 'glass', 0.76),
+      ...surfacePanel(0.967, 0.939, 0.477, angle, 0.28, 'reflection', 0.92),
+      ...surfacePanel(0.56, 0.112, 0.487, angle + 0.37, 0.20, 'seam', 0.38),
+      ...surfacePanel(0.535, 0.145, 0.493, angle + 0.37, 0.16, 'armor', 0.44),
+      ...surfacePanel(0.485, 0.21, 0.498, angle + 0.30, 0.033, 'accent', 0.4),
+      ...surfacePanel(-0.08, -0.38, 0.488, angle + 0.45, 0.23, 'armor', 1.15),
+      ...surfacePanel(-0.65, -0.925, 0.5, angle + 0.48, 0.25, 'seam', 1.1),
+      ...strut(mount, knee, 0.057, 'trim'),
+      ...strut(at(-0.83, 0.511), knee, 0.032, 'titanium'),
+      ...strut(knee, foot, 0.043, 'gear'),
+      ...strut(at(-1.13, 0.38), at(-1.40, 0.75), 0.027, 'trim'),
+      ...shell([[-1.015, 0, 'gear'], [-1.04, 0.059, 'titanium'],
+        [-1.101, 0.057, 'trim'], [-1.122, 0, 'trim']], knee[1], knee[2], 12),
+      ...shell([[-1.48, 0, 'gear'], [-1.515, 0.079, 'gear'], [-1.531, 0.102, 'rim'],
+        [-1.565, 0.102, 'seam'], [-1.575, 0, 'seam']], foot[1], foot[2], 16),
     );
+    for (let slot = 0; slot < 4; slot++) {
+      const top = -0.675 - slot * 0.06;
+      faces.push(...surfacePanel(top, top - 0.017, 0.505, angle + 0.48, 0.19, 'titanium'));
+    }
   }
   return faces;
 }
 
 const LANDER = makeLander();
 const MATERIALS = {
-  cap: [221, 232, 241], ceramic: [199, 216, 232], glass: [40, 79, 111],
-  accent: [56, 193, 202], trim: [69, 91, 113], skirt: [92, 113, 134],
-  bell: [88, 99, 113], mouth: [20, 27, 36], gear: [170, 193, 211],
+  cap: [234, 241, 248], ceramic: [190, 208, 224], windowBand: [35, 51, 67],
+  glass: [44, 125, 169], reflection: [110, 191, 219], accent: [60, 229, 214],
+  trim: [73, 92, 115], seam: [39, 53, 69], titanium: [139, 154, 176],
+  armor: [113, 143, 168], skirt: [87, 108, 132], bell: [105, 103, 118],
+  rim: [164, 144, 130], mouth: [22, 24, 34], gear: [161, 180, 197],
 };
 
 function palette() {
@@ -253,8 +295,9 @@ export function createAttitude(canvas, onViewChange = () => {}) {
     c.fillStyle = glow;
     c.fillRect(0, 0, w, h);
 
-    const cx = w * 0.5, cy = h * 0.46;
-    const scale = Math.min(w * 0.34, h * 0.29) * camera.zoom;
+    const cx = w * 0.5, cy = h * 0.47;
+    // 默认取景包含全姿态的落架轮廓与最大尾焰，用户缩放仍可查看局部。
+    const scale = Math.min(w / 4.3, h / 4.0) * camera.zoom;
     const az = camera.az * DEG, el = camera.el * DEG;
     const ca = Math.cos(az), sa = Math.sin(az), ce = Math.cos(el), se = Math.sin(el);
     const project = (point) => {
@@ -289,7 +332,9 @@ export function createAttitude(canvas, onViewChange = () => {}) {
       const down = depthAxis * se + normal[2] * ce;
       const keyLight = Math.max(0, -0.53 * right - 0.60 * down + 0.60 * facing);
       const rimLight = Math.max(0, 0.87 * right - 0.40 * down + 0.21 * facing);
-      const shade = 0.52 + 0.54 * keyLight + 0.24 * rimLight;
+      const shade = face.material === 'accent'
+        ? 0.84 + 0.28 * keyLight
+        : 0.44 + 0.64 * keyLight + 0.32 * rimLight;
       const points = face.pts.map((point) => project(toWorld(point)));
       const depth = points.reduce((sum, point) => sum + point[2], 0) / points.length;
       projected.push({ points, depth, rgb: MATERIALS[face.material].map((v) => Math.min(255, Math.round(v * shade))) });
@@ -321,7 +366,7 @@ export function createAttitude(canvas, onViewChange = () => {}) {
     }
 
     // 落架和喷口参与相同的深度排序，转动时由箭体自然遮挡。
-    c.lineWidth = 0.7;
+    c.lineWidth = 0.42;
     for (const { points, rgb } of projected.sort((a, b) => a.depth - b.depth)) {
       c.beginPath();
       points.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));

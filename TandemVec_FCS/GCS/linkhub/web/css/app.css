@@ -41,11 +41,20 @@ body{
    旧版整页一个滚动容器，且 body 的 overflow-x:hidden 会让 position:sticky
    失效（body 变成不滚动的滚动容器），一滚就把导航和顶栏一起带走。 */
 body.shell{height:100%;overflow:hidden}
-.app{display:grid;grid-template-columns:var(--nav-w) minmax(0,1fr);height:100%}
+.app{display:grid;grid-template-columns:var(--sidebar-width,var(--nav-w)) minmax(0,1fr);height:100%}
 .side{
   background:var(--side);border-right:1px solid var(--line);
-  display:flex;flex-direction:column;height:100%;min-height:0;z-index:30;
+  display:flex;flex-direction:column;height:100%;min-height:0;z-index:30;position:relative;
 }
+.side-resize{position:absolute;inset:0 -7px 0 auto;width:13px;z-index:1;
+  cursor:col-resize;touch-action:none;outline:none}
+.side-resize::before,.side-resize::after{content:'';position:absolute;pointer-events:none}
+.side-resize::before{inset:0 6px;background:var(--cyan);opacity:0;transition:opacity .15s}
+.side-resize::after{inset:calc(50% - 13px) 4px auto;height:26px;border-radius:4px;
+  background:var(--line-2);box-shadow:0 0 0 1px var(--side)}
+.side-resize:is(:hover,:focus-visible,.on)::before{opacity:.62}
+.side-resize:is(:hover,:focus-visible,.on)::after{background:var(--cyan)}
+body.side-resizing,body.side-resizing *{cursor:col-resize!important;user-select:none}
 .brand{display:flex;align-items:center;gap:10px;padding:16px 18px 14px}
 .brand .mark{width:24px;height:24px;border-radius:7px;flex:none;
   background:linear-gradient(135deg,var(--cyan),var(--blue));
@@ -294,6 +303,19 @@ tr.prow:hover{background:color-mix(in srgb,var(--cyan) 7%,transparent);cursor:po
   -webkit-touch-callout:none}
 .widget .grip:hover{background:var(--hover);color:var(--text)}
 .widget .hd .mini{min-height:26px;min-width:26px;padding:2px 6px;flex:none}
+.fs-toggle{display:inline-flex;align-items:center;justify-content:center;flex:none;
+  padding:5px;color:var(--muted);background:transparent}
+.top .fs-toggle{min-width:36px;min-height:36px}
+.fs-toggle::before{content:"";width:16px;height:16px;background:currentColor;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.fs-toggle[aria-pressed="true"]::before{
+  mask-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.fs-toggle:hover{color:var(--text)}
+.fs-toggle:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root:fullscreen,.widget:fullscreen{background:var(--bg);color:var(--text)}
+.widget:fullscreen{--chart-h:clamp(118px,22vh,320px);padding:clamp(0px,1vw,16px);margin:0}
+.widget:fullscreen .hd{cursor:default;touch-action:auto}
+.widget:fullscreen :is(.grip,.rz,[data-act="pop"],[data-act="del"]){display:none}
 .widget.dragging{cursor:grabbing;user-select:none;margin:0;
   box-shadow:0 24px 60px rgba(0,0,0,.5);transition:transform .04s linear;
   will-change:transform}
@@ -573,6 +595,7 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
 }
 @media (max-width:1000px){
   .app{grid-template-columns:minmax(0,1fr)}
+  .side-resize{display:none}
   .side{position:fixed;left:0;top:0;bottom:0;width:240px;transform:translateX(-102%);
     transition:transform .2s ease-out;box-shadow:var(--shadow)}
   .side.open{transform:none}

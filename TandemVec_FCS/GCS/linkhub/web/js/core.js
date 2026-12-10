@@ -107,6 +107,118 @@ export function setUiScale(v) {
   return s;
 }
 
+function setupSidebarResize() {
+  const app = $('app'), side = $('side'), handle = $('sideResize');
+  const key = 'linkhub.ui.sidebarWidth';
+  const min = 168;
+  let preferred = null;
+  let drag = null;
+  let frame = 0;
+  try {
+    const stored = Number(localStorage.getItem(key));
+    if (Number.isFinite(stored) && stored > 0) preferred = stored;
+  } catch (e) { /* 存储不可用时仍可拖动 */ }
+
+  const defaultWidth = () => parseFloat(getComputedStyle(app).getPropertyValue('--nav-w'));
+  const maxWidth = () => Math.max(min, Math.min(360, Math.floor(app.clientWidth * 0.33)));
+  const clamp = (width) => Math.min(maxWidth(), Math.max(min, Math.round(width)));
+  const apply = () => {
+    const width = clamp(preferred ?? defaultWidth());
+    if (preferred === null) app.style.removeProperty('--sidebar-width');
+    else app.style.setProperty('--sidebar-width', `${width}px`);
+    handle.setAttribute('aria-valuemin', min);
+    handle.setAttribute('aria-valuemax', maxWidth());
+    handle.setAttribute('aria-valuenow', width);
+  };
+  const reflow = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      window.dispatchEvent(new Event('resize'));
+    });
+  };
+  const save = () => {
+    try {
+      if (preferred === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, String(preferred));
+    } catch (e) { /* 存储不可用 */ }
+  };
+  handle.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || drag) return;
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture(ev.pointerId);
+    drag = { id: ev.pointerId, x: ev.clientX, width: side.offsetWidth };
+    handle.classList.add('on');
+    document.body.classList.add('side-resizing');
+    ev.preventDefault();
+  });
+  handle.addEventListener('pointermove', (ev) => {
+    if (drag?.id !== ev.pointerId) return;
+    const width = clamp(drag.width + (ev.clientX - drag.x) / getUiScale());
+    if (width === side.offsetWidth) return;
+    preferred = width;
+    apply();
+    reflow();
+  });
+  const finish = (ev) => {
+    if (drag?.id !== ev.pointerId) return;
+    drag = null;
+    handle.classList.remove('on');
+    document.body.classList.remove('side-resizing');
+    save();
+  };
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    handle.addEventListener(name, finish);
+  }
+  const commit = (width) => {
+    preferred = width === null ? null : clamp(width);
+    apply();
+    save();
+    reflow();
+  };
+  handle.addEventListener('dblclick', () => commit(null));
+  handle.addEventListener('keydown', (ev) => {
+    const step = ev.shiftKey ? 32 : 8;
+    const widths = { ArrowLeft: side.offsetWidth - step, ArrowRight: side.offsetWidth + step,
+      Home: min, End: maxWidth(), Enter: null };
+    if (!Object.hasOwn(widths, ev.key)) return;
+    ev.preventDefault();
+    commit(widths[ev.key]);
+  });
+  window.addEventListener('resize', apply);
+  apply();
+}
+
+export function setupFullscreen() {
+  const selector = 'button[data-fullscreen]';
+  const targetOf = (button) => button.closest('.widget') || document.documentElement;
+  const toasts = $('toasts');
+  const sync = () => {
+    const activeElement = document.fullscreenElement;
+    if (toasts) (activeElement?.closest('.widget') || document.body).append(toasts);
+    for (const button of document.querySelectorAll(selector)) {
+      const active = activeElement === targetOf(button);
+      const label = active ? '退出全屏' : `全屏显示${button.dataset.fullscreen}`;
+      button.setAttribute('aria-pressed', String(active));
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    }
+    window.dispatchEvent(new Event('resize'));
+  };
+  document.addEventListener('fullscreenchange', sync);
+  document.addEventListener('click', async (ev) => {
+    const button = ev.target.closest(selector);
+    if (!button) return;
+    const target = targetOf(button);
+    try {
+      if (document.fullscreenElement === target) await document.exitFullscreen();
+      else await target.requestFullscreen();
+    } catch (e) {
+      toast('当前窗口无法进入全屏', 'err');
+    }
+  });
+}
+
 // ---------- 交给系统浏览器 ----------
 // 壳内 window.open 只能开壳窗；要浏览器标签页/开发者工具/扩展就走原生命令。
 // 浏览器里直接新标签。多窗口自由组合是浏览器宿主的一等能力。
@@ -213,9 +325,7 @@ export async function showView(id) {
   state.view = id;
   content.className = 'content';
   content.innerHTML = '<div class="empty">加载中…</div>';
-  document.querySelectorAll('.nav-item').forEach((n) => {
-    n.classList.toggle('on', n.dataset.id === id);
-  });
+  markCurrentView();
   try { history.replaceState(null, '', `#/${id}`); } catch (e) { /* file:// */ }
   try {
     const mod = await loadView(id);
@@ -229,8 +339,18 @@ export async function showView(id) {
   closeDrawer();
 }
 
+function markCurrentView() {
+  for (const link of document.querySelectorAll('#nav .nav-item')) {
+    const current = link.dataset.id === state.view;
+    link.classList.toggle('on', current);
+    if (current) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+}
+
 function buildNav() {
   const nav = $('nav');
+  if (!nav) return;
   const enabled = new Set(state.modules);
   let html = '';
   let group = '';
@@ -246,13 +366,8 @@ function buildNav() {
         <path d="${v.icon}"/></svg>
       <span>${v.name}</span></a>`;
   }
-  nav.innerHTML = html;
-  nav.querySelectorAll('.nav-item').forEach((n) => {
-    n.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      showView(n.dataset.id);
-    });
-  });
+  put(nav, html);
+  markCurrentView();
 }
 
 export function refreshNav() {
@@ -278,7 +393,7 @@ function closeDrawer() {
 // ---------- 模块状态 ----------
 export async function loadModules() {
   const d = await api('/api/modules');
-  state.modules = d.enabled || [];
+  state.modules = (d.enabled || []).slice().sort();
   state.allModules = d.all?.modules || [];
   state.profiles = d.all?.profiles || [];
   const chip = $('modeChip');
@@ -442,10 +557,10 @@ function renderTop() {
   renderConnectBtn();
   paintDiagnostic?.();
   // 模块在运行中被切换（别的页面或 CLI 改的），同步导航
-  if (Array.isArray(s.modules)) {
-    const key = s.modules.join(',');
-    if (key !== state.modules.join(',')) {
-      state.modules = s.modules.slice();
+  if (live && Array.isArray(s.modules)) {
+    const enabled = s.modules.slice().sort();
+    if (enabled.join(',') !== state.modules.join(',')) {
+      state.modules = enabled;
       loadModules().catch(() => {});
     }
   }
@@ -766,6 +881,8 @@ async function boot() {
   else { try { saved = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ } }
   applyTheme(saved);
   loadUiPrefs();
+  setupSidebarResize();
+  setupFullscreen();
 
   const onThemeClick = (ev) => {
     const b = ev.target.closest('button[data-mode]');
@@ -780,6 +897,13 @@ async function boot() {
   });
   $('btnMenu').addEventListener('click', openDrawer);
   $('scrim').addEventListener('click', closeDrawer);
+  $('nav').addEventListener('click', (ev) => {
+    const link = ev.target.closest('.nav-item');
+    if (!link || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    if (link.dataset.id === state.view) closeDrawer();
+    else showView(link.dataset.id);
+  });
   $('btnProbe').addEventListener('click', () => loadPorts(true));
   $('btnConnect').addEventListener('click', () => doConnect());
   $('btnPalette').addEventListener('click', openPalette);

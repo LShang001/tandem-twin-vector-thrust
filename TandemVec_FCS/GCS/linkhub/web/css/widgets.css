@@ -143,7 +143,7 @@
 
 /* ---------- 姿态 3D：轻量工具栏、稳定画布与高辨识度读数 ---------- */
 .att-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.widget[data-id="attitude"] .bd { display: flex; flex-direction: column; }
+.bd:has(> .att-wrap) { display: flex; flex-direction: column; }
 .widget[data-id="attitude"] .att-angles { flex: none; }
 .widget[data-id="attitude"] .att-angles .ang { min-height: 46px; }
 .widget[data-id="attitude"] .att-angles .ang small { display: block; line-height: 1.35; }
@@ -198,3 +198,12 @@
 }
 .pfd-empty b { color: var(--text); font-size: 14px; }
 .pfd-empty[hidden] { display: none; }
+.wiring-mav{padding:9px 10px;margin-bottom:8px;border:1px solid var(--line-2);
+  border-radius:9px;background:var(--metric)}
+.wiring-heading,.wiring-endpoint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.wiring-heading{justify-content:space-between}
+.wiring-endpoint{margin-top:6px}
+.wiring-endpoint span{color:var(--muted);font-size:12px}
+.wiring-endpoint code{font:600 12px var(--mono);overflow-wrap:anywhere}
+.wiring-endpoint button{margin-left:auto}
+.wiring-mav p{margin:6px 0 0;line-height:1.5}

@@ -27,6 +27,9 @@
       <div class="mode-chip" id="modeChip" title="当前运行模式">—</div>
       <div class="ver"><span id="ver">v—</span> · <span class="author" title="作者">LShang001</span></div>
     </div>
+    <div id="sideResize" class="side-resize" role="separator" tabindex="0"
+      aria-label="侧栏宽度" aria-controls="side" aria-orientation="vertical"
+      title="拖动调宽 · ← / → 微调 · 双击恢复默认"></div>
   </aside>
 
   <!-- 主区 -->
@@ -50,6 +53,7 @@
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
         <span>搜索命令</span><kbd>Ctrl K</kbd>
       </button>
+      <button class="fs-toggle" data-fullscreen="页面" aria-label="全屏显示页面" aria-pressed="false" title="全屏显示页面"></button>
       <div class="seg" id="themeSeg" title="界面主题">
         <button data-mode="dark">深色</button>
         <button data-mode="light">浅色</button>
