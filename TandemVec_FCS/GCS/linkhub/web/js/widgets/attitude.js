@@ -1,5 +1,4 @@
-// 面板：姿态（3D 火箭 + 三轴角度 + 视角预设）
-// 3D 视图吃真实油门/差速/高度：羽流长度、喷管亮度差、接触阴影都随遥测动。
+// 面板：姿态 3D 模型、三轴读数与标准视角预设。
 import { num, put } from '../core.js';
 import { createAttitude } from '../att3d.js';
 
@@ -8,13 +7,16 @@ export default {
   mount(el, ctx) {
     el.innerHTML = `
       <div class="att-wrap">
-        <div class="att-views">
-          <button class="mini" data-view="iso">等轴</button>
-          <button class="mini" data-view="front">前</button>
-          <button class="mini" data-view="side">侧</button>
-          <button class="mini" data-view="top">顶</button>
+        <div class="att-toolbar">
+          <span class="att-model-label">VTVL · 火箭姿态</span>
+          <div class="att-views" role="group" aria-label="三维模型视角">
+            <button class="mini on" data-view="iso" aria-pressed="true" title="恢复等轴视角">等轴</button>
+            <button class="mini" data-view="front" aria-pressed="false" title="正面观察">前视</button>
+            <button class="mini" data-view="side" aria-pressed="false" title="侧向观察">侧视</button>
+            <button class="mini" data-view="top" aria-pressed="false" title="俯视机体">顶视</button>
+          </div>
         </div>
-        <canvas class="att3d" style="width:100%;flex:1;min-height:120px;display:block"></canvas>
+        <canvas class="att3d" role="img" aria-label="可拖动旋转与滚轮缩放的垂直起降火箭三维姿态模型"></canvas>
       </div>
       <div class="att-angles">
         <div class="ang"><small>ROLL 横滚</small><b data-k="roll">—</b></div>
@@ -22,34 +24,44 @@ export default {
         <div class="ang"><small>YAW 航向</small><b data-k="yaw">—</b></div>
       </div>`;
     const cv = el.querySelector('canvas');
-    const view = createAttitude(cv);
+    const buttons = [...el.querySelectorAll('button[data-view]')];
+    const view = createAttitude(cv, (name) => {
+      buttons.forEach((button) => {
+        const selected = button.dataset.view === name;
+        button.classList.toggle('on', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
+    });
     const set = (k, v) => { put(el.querySelector(`[data-k=${k}]`), v); };
     const render = () => {
       const t = ctx.state.tele || {};
       const att = t['3'] || {};
       const mode = t['6'] || {};
-      // 油门 = 执行器百分比通道均值；差速 = 最大最小差（归一）
+      // 油门取执行器百分比通道均值，只用于渲染尾焰。
       const act = t['241'] || {};
       const pcts = Object.entries(act)
         .filter(([k, v]) => /_pct$/.test(k) && typeof v === 'number')
         .map(([, v]) => v);
       const thr = pcts.length ? pcts.reduce((a, b) => a + b, 0) / pcts.length / 100 : 0;
-      const diff = pcts.length > 1 ? (Math.max(...pcts) - Math.min(...pcts)) / 100 : 0;
-      const altF = t['5'] || {};
-      const alt = Number(altF.alt_fu_m ?? altF.alt_bar_m ?? 0) || 0;
-      view.draw(att, !!mode.unlocked, { thr, diff, alt });
+      view.draw(att, !!mode.unlocked, { thr });
       set('roll', num(att.roll_deg, 2) + '<i>°</i>');
       set('pitch', num(att.pitch_deg, 2) + '<i>°</i>');
       set('yaw', num(att.heading_deg, 2) + '<i>°</i>');
     };
-    el.addEventListener('click', (ev) => {
-      const b = ev.target.closest('button[data-view]');
-      if (b) view.setView(b.dataset.view);
-    });
+    const onViewClick = (ev) => {
+      const button = ev.target.closest('button[data-view]');
+      if (button) view.setView(button.dataset.view);
+    };
+    el.addEventListener('click', onViewClick);
     const off = ctx.onTick(render);
     const onResize = () => view.resize();
     window.addEventListener('resize', onResize);
     render();
-    return () => { off(); window.removeEventListener('resize', onResize); };
+    return () => {
+      off();
+      el.removeEventListener('click', onViewClick);
+      window.removeEventListener('resize', onResize);
+      view.destroy();
+    };
   },
 };
