@@ -18,6 +18,16 @@ $tauriDir = [System.IO.Path]::GetFullPath($tauriDir)
 $serviceDir = [System.IO.Path]::GetFullPath($serviceDir)
 $distDir = [System.IO.Path]::GetFullPath($distDir)
 $workDir = [System.IO.Path]::GetFullPath($workDir)
+$tauriConfig = Get-Content -LiteralPath (Join-Path $tauriDir 'tauri.conf.json') -Raw | ConvertFrom-Json
+$portableDir = Join-Path $distDir "UniGNC-LinkHub-Portable-$($tauriConfig.version)"
+$appExe = Join-Path $tauriDir 'target/release/linkhub-desktop.exe'
+
+# Keep the previous release available while its desktop and service are running.
+$portableExe = Join-Path $portableDir 'linkhub-desktop.exe'
+if (Get-Process -Name linkhub-desktop -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $portableExe -or $_.Path -eq $appExe }) {
+    throw "Close the running copy of this build before replacing it: $portableExe"
+}
 
 if (-not (Test-Path -LiteralPath (Join-Path $gcsDir 'server/anocom.py'))) {
     throw "GCS source directory is incomplete: $gcsDir"
@@ -112,8 +122,6 @@ try {
 }
 
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-$appExe = Join-Path $tauriDir 'target/release/linkhub-desktop.exe'
-$portableDir = Join-Path $distDir 'UniGNC-LinkHub-Portable'
 if (-not (Test-Path -LiteralPath $appExe)) {
     throw "Tauri executable was not produced: $appExe"
 }
