@@ -52,12 +52,10 @@ const ROCKET = (() => {
     [0.80, 0.320, 'stage2'],
     [1.34, 0.320, 'stage2'],
     [1.34, 0.312, 'tail'],
-    [1.62, 0.250, 'tail'],
-    [1.62, 0.200, 'nozzle'],
-    [1.92, 0.265, 'nozzle'],
-    [1.92, 0.225, 'mouthIn'],
-    [1.70, 0.170, 'mouthIn'],
-    [1.70, 0.000, 'throat'],
+    [1.62, 0.286, 'tail'],
+    // 尾部收口成平板：双喷管单独成几何，纵列双发要一眼看出是两个发动机
+    [1.63, 0.286, 'tailplate'],
+    [1.63, 0.000, 'tailplate'],
   ];
   const faces = [];
   for (let k = 0; k < profile.length - 1; k++) {
@@ -101,6 +99,36 @@ const ROCKET = (() => {
   return { faces, fins, gridFins, legs, tipZ: -2.05, nozZ: 1.92 };
 })();
 
+// 纵列双发的两个喷管：沿机身纵轴（世界 Y）前后各一个，锥形收口 + 唇口外翻
+const NOZZLES = [
+  { cy: -0.185, r0: 0.105, r1: 0.150 },
+  { cy: 0.185, r0: 0.105, r1: 0.150 },
+].map((n) => {
+  const seg = 12, TAU = Math.PI * 2;
+  const faces = [];
+  const z0 = 1.60, z1 = 1.90;             // 喉部 → 出口
+  for (let i = 0; i < seg; i++) {
+    const a0 = i / seg * TAU, a1 = (i + 1) / seg * TAU, am = (a0 + a1) / 2;
+    const at = (a, r) => [Math.cos(a) * r, n.cy + Math.sin(a) * r, 0];
+    const p0 = at(a0, n.r0), p1 = at(a1, n.r0);
+    const q0 = at(a0, n.r1), q1 = at(a1, n.r1);
+    faces.push({
+      pts: [[p0[0], p0[1], z0], [p1[0], p1[1], z0], [q1[0], q1[1], z1], [q0[0], q0[1], z1]],
+      n: norm3([Math.cos(am), Math.sin(am), 0.55]), seg: i,
+    });
+  }
+  // 出口内腔（暗色，透视能看到一点）
+  const ring = [];
+  for (let i = 0; i < seg; i++) {
+    const a = i / seg * TAU;
+    ring.push([Math.cos(a) * n.r1, n.cy + Math.sin(a) * n.r1, z1]);
+  }
+  return { ...n, faces, ring, z0, z1 };
+});
+
+// 级间分离环：纵列两级的分界，用一圈亮环点出来
+const STAGE_RING = { z: 0.71, r: 0.334 };
+
 // 预设视角：等轴 / 前 / 侧 / 顶（az 方位角、el 仰角，度）
 const VIEWS = {
   iso: { az: -38, el: 22 },
@@ -122,22 +150,27 @@ function pal() {
     shadow: 'rgba(20,40,70,.20)', compass: 'rgba(20,40,70,.30)',
     fg: 'rgba(22,35,58,.68)', accent: '#b45309', rim: 'rgba(14,116,144,.35)',
     ladder: 'rgba(22,35,58,.52)', tape: 'rgba(255,255,255,.66)',
+    // 级间亮环 / 地面主环加亮 / 高光条：小面板里 .1 alpha 的线圈几乎看不见
+    stageRing: 'rgba(14,116,144,.82)', gridStrong: 'rgba(14,116,144,.26)',
+    specular: 'rgba(255,255,255,.55)',
     // 浅色暗角用蓝灰低 alpha：黑色 .28 会在白底上抹出一块脏灰弧
     vignette: 'rgba(30,50,80,.10)',
     hi: 1.28, lo: 0.62,
   } : {
     bg0: '#05080f', bg1: '#0a1220', bg2: '#0c1728',
-    star: 0.45, grid: 'rgba(120,150,190,.10)', gridAxis: 'rgba(34,211,238,.30)',
-    bodyBase: [196, 208, 226], darkBase: [38, 46, 62],
+    star: 0.55, grid: 'rgba(120,150,190,.13)', gridAxis: 'rgba(34,211,238,.38)',
+    bodyBase: [206, 217, 233], darkBase: [40, 48, 66],
     glowRGB: [34, 211, 238], glowRGBCss: 'rgba(34,211,238,.9)',
-    seam: 'rgba(255,255,255,.16)', legStroke: 'rgba(186,202,224,.92)',
+    seam: 'rgba(255,255,255,.18)', legStroke: 'rgba(198,212,232,.95)',
     readoutBg: 'rgba(8,14,24,.78)',
-    edge: 'rgba(10,16,28,.6)', shade: [0.34, 0.66],
-    shadow: 'rgba(0,0,0,.55)', compass: 'rgba(255,255,255,.20)',
-    fg: 'rgba(233,238,251,.62)', accent: '#f59e0b', rim: 'rgba(34,211,238,.28)',
-    ladder: 'rgba(233,238,251,.42)', tape: 'rgba(8,14,24,.66)',
-    vignette: 'rgba(0,0,0,.28)',
-    hi: 1.42, lo: 0.42,
+    edge: 'rgba(10,16,28,.62)', shade: [0.30, 0.70],
+    shadow: 'rgba(0,0,0,.60)', compass: 'rgba(255,255,255,.24)',
+    fg: 'rgba(233,238,251,.66)', accent: '#f59e0b', rim: 'rgba(34,211,238,.34)',
+    ladder: 'rgba(233,238,251,.46)', tape: 'rgba(8,14,24,.66)',
+    stageRing: 'rgba(170,244,255,.92)', gridStrong: 'rgba(34,211,238,.30)',
+    specular: 'rgba(255,255,255,.70)',
+    vignette: 'rgba(0,0,0,.30)',
+    hi: 1.46, lo: 0.40,
   };
 }
 
@@ -145,11 +178,27 @@ function drawStars(c, w, h, alpha) {
   if (alpha <= 0) return;
   let s = 20261209;
   const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  for (let i = 0; i < 110; i++) {
-    const x = rnd() * w, y = rnd() * h * 0.6, r = rnd() * 1.1 + 0.22;
-    const a = rnd() * alpha + 0.08;
+  // 少而精：原来 110 颗在小面板里糊成噪点；改成 62 颗底星 + 6 颗带十字光芒的亮星
+  for (let i = 0; i < 62; i++) {
+    const x = rnd() * w, y = rnd() * h * 0.62, r = rnd() * 0.85 + 0.2;
+    const a = rnd() * alpha + 0.06;
     c.fillStyle = `rgba(176,205,255,${a.toFixed(3)})`;
     c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+  for (let i = 0; i < 6; i++) {
+    const x = rnd() * w, y = rnd() * h * 0.5, r = 1.1 + rnd() * 0.7;
+    const a = (alpha * 0.9).toFixed(3);
+    const g = c.createRadialGradient(x, y, 0, x, y, r * 4.2);
+    g.addColorStop(0, `rgba(216,234,255,${a})`);
+    g.addColorStop(1, 'rgba(160,200,255,0)');
+    c.fillStyle = g;
+    c.beginPath(); c.arc(x, y, r * 4.2, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = `rgba(216,234,255,${(alpha * 0.5).toFixed(3)})`;
+    c.lineWidth = 0.8;
+    c.beginPath();
+    c.moveTo(x - r * 3.2, y); c.lineTo(x + r * 3.2, y);
+    c.moveTo(x, y - r * 3.2); c.lineTo(x, y + r * 3.2);
+    c.stroke();
   }
 }
 
@@ -233,8 +282,11 @@ export function createAttitude(canvas) {
     c.fillStyle = vig; c.fillRect(0, 0, w, h);
 
     const Rm = rotBody(last.roll, last.pitch, last.yaw);
-    const cx = w / 2, cy = h * 0.48;
-    const scale = Math.min(w * 0.30, h * 0.20) * cam.zoom;
+    const cx = w / 2, cy = h * 0.47;
+    // 按箭体全长反算缩放：-2.05…+1.94 共约 4 单位，必须整段落在画布内，
+    // 否则喷管会被顶出画面、和底部读数条挤在一起（之前 h*0.265 就溢出 5%）。
+    const MODEL_LEN = 4.0;
+    const scale = Math.min(w * 0.34, (h * 0.88) / MODEL_LEN) * 0.97 * cam.zoom;
     const az = cam.az * Math.PI / 180, el = cam.el * Math.PI / 180;
     const ca = Math.cos(az), sa = Math.sin(az), ce = Math.cos(el), se = Math.sin(el);
 
@@ -264,6 +316,10 @@ export function createAttitude(canvas) {
       if (dash) c.setLineDash([]);
     }
 
+    // 紧凑档：面板矮（<150px）时砍掉一半辅助元素，把画面让给箭体。
+    // 原来 4 圈全息环 + 12 根辐条 + 七道俯仰梯 + 底栏在这个高度里把主体遮成一条。
+    const compact = h < 150;
+
     // 俯仰梯 + 地平线（屏幕空间，随 roll 旋转 / pitch 平移）
     c.save();
     c.translate(cx, cy);
@@ -272,15 +328,18 @@ export function createAttitude(canvas) {
     c.strokeStyle = p.ladder; c.lineWidth = 1;
     c.font = '9px "Cascadia Mono",Consolas,monospace';
     c.fillStyle = p.ladder;
-    for (const deg of [-30, -20, -10, 0, 10, 20, 30]) {
+    const ladderDegs = compact ? [-10, 0, 10] : [-30, -20, -10, 0, 10, 20, 30];
+    for (const deg of ladderDegs) {
       const y = pitchPx - deg * scale * 0.012;
       if (Math.abs(y) > h * 0.42) continue;
-      const half = deg === 0 ? w * 0.34 : w * 0.10;
+      const half = deg === 0
+        ? (compact ? w * 0.24 : w * 0.34)
+        : (compact ? w * 0.065 : w * 0.10);
       c.beginPath();
       c.moveTo(-half, y); c.lineTo(-half * 0.35, y);
       c.moveTo(half * 0.35, y); c.lineTo(half, y);
       c.stroke();
-      if (deg !== 0) {
+      if (deg !== 0 && !compact) {
         c.fillText(String(Math.abs(deg)), -half - 16, y + 3);
         c.fillText(String(Math.abs(deg)), half + 5, y + 3);
       }
@@ -288,7 +347,7 @@ export function createAttitude(canvas) {
     c.restore();
 
     // 全息底座 + 接触软阴影（随高度变淡变大）
-    const R0 = 2.55;
+    const R0 = 2.2;
     const sh = project([0, 0, 0]);
     const altK = Math.max(0, Math.min(1, last.alt / 12));
     const shR = R0 * scale * (1 + altK * 0.5);
@@ -303,19 +362,24 @@ export function createAttitude(canvas) {
     c.fillStyle = sg;
     c.beginPath(); c.arc(0, 0, shR * 1.25, 0, Math.PI * 2); c.fill();
     c.restore();
-    for (const r of [0.75, 1.5, 2.25]) ring(r, 0, p.grid, 1);
-    ring(R0, 0, p.gridAxis, 1.4);
-    ring(R0 + 0.16, 0, p.grid, 1, [3, 5]);
-    for (let k = 0; k < 12; k++) {
-      const a = k / 12 * Math.PI * 2;
-      const p0 = project([Math.cos(a) * 0.75, Math.sin(a) * 0.75, 0]);
+    // 紧凑档定义在上面（俯仰梯也用），这里不再重复
+    for (const r of compact ? [1.15] : [0.75, 1.5, 2.25]) ring(r, 0, p.grid, 1);
+    ring(R0, 0, p.gridAxis, compact ? 1.2 : 1.4);
+    if (!compact) ring(R0 + 0.16, 0, p.grid, 1, [3, 5]);
+    const spokes = compact ? 4 : 12;
+    for (let k = 0; k < spokes; k++) {
+      const a = k / spokes * Math.PI * 2;
+      const rIn = compact ? 1.15 : 0.75;
+      const p0 = project([Math.cos(a) * rIn, Math.sin(a) * rIn, 0]);
       const p1 = project([Math.cos(a) * R0, Math.sin(a) * R0, 0]);
       const p2 = project([Math.cos(a) * (R0 + 0.2), Math.sin(a) * (R0 + 0.2), 0]);
       c.strokeStyle = k % 3 === 0 ? p.gridAxis : p.grid;
       c.lineWidth = k % 3 === 0 ? 1.2 : 1;
       c.beginPath(); c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]); c.stroke();
-      c.strokeStyle = p.gridAxis; c.lineWidth = 1.6;
-      c.beginPath(); c.moveTo(p1[0], p1[1]); c.lineTo(p2[0], p2[1]); c.stroke();
+      if (!compact) {
+        c.strokeStyle = p.gridAxis; c.lineWidth = 1.6;
+        c.beginPath(); c.moveTo(p1[0], p1[1]); c.lineTo(p2[0], p2[1]); c.stroke();
+      }
     }
     c.font = '10px "Cascadia Mono",Consolas,monospace';
     c.fillStyle = p.fg;
@@ -328,39 +392,45 @@ export function createAttitude(canvas) {
     const light = norm3([-0.40, -0.50, -0.77]);
     const viewDir = norm3([-Math.sin(az) * Math.cos(el), -Math.cos(az) * Math.cos(el), Math.sin(el)]);
 
-    // 羽流：长度/亮度随油门，双喷管亮度差随差速
+    // 羽流：两个喷管各一条，亮度随油门、前后差随差速（纵列双发要能看出两股）
     const now = performance.now() / 1000;
     const flick = 0.92 + 0.08 * Math.sin(now * 31) * Math.sin(now * 17);
-    const power = Math.max(0, Math.min(1, last.thr)) * flick;
-    const noz = project([0, 0, ROCKET.nozZ]);
-    const plumeEnd = project([0, 0, ROCKET.nozZ + 0.5 + power * 2.0]);
-    if (plumeEnd[1] > h - 8) plumeEnd[1] = h - 8;
-    const pw = 0.27 * scale;
-    if (power > 0.02) {
-      const pg = c.createLinearGradient(noz[0], noz[1], plumeEnd[0], plumeEnd[1]);
-      pg.addColorStop(0, `rgba(255,246,214,${(0.95 * power).toFixed(3)})`);
-      pg.addColorStop(0.18, `rgba(255,178,84,${(0.80 * power).toFixed(3)})`);
-      pg.addColorStop(0.55, `rgba(120,190,255,${(0.38 * power).toFixed(3)})`);
-      pg.addColorStop(1, 'rgba(60,120,255,0)');
-      c.beginPath();
-      c.moveTo(noz[0] - pw, noz[1]);
-      c.lineTo(noz[0] + pw, noz[1]);
-      c.lineTo(plumeEnd[0] + pw * 0.15, plumeEnd[1]);
-      c.lineTo(plumeEnd[0] - pw * 0.15, plumeEnd[1]);
-      c.closePath();
-      c.fillStyle = pg; c.fill();
-      // 内芯亮核
-      c.beginPath();
-      c.moveTo(noz[0] - pw * 0.35, noz[1]);
-      c.lineTo(noz[0] + pw * 0.35, noz[1]);
-      c.lineTo(plumeEnd[0], plumeEnd[1] - (plumeEnd[1] - noz[1]) * 0.45);
-      c.closePath();
-      c.fillStyle = `rgba(255,252,240,${(0.75 * power).toFixed(3)})`; c.fill();
-      const hg = c.createRadialGradient(noz[0], noz[1], 1, noz[0], noz[1], pw * 2.6);
-      hg.addColorStop(0, `rgba(255,214,150,${(0.55 * power).toFixed(3)})`);
-      hg.addColorStop(1, 'rgba(255,150,60,0)');
-      c.fillStyle = hg;
-      c.beginPath(); c.arc(noz[0], noz[1], pw * 2.6, 0, Math.PI * 2); c.fill();
+    const basePower = Math.max(0, Math.min(1, last.thr)) * flick;
+    const pw = 0.13 * scale;
+    if (basePower > 0.02) {
+      NOZZLES.forEach((nz, idx) => {
+        // diff > 0 时后喷管更亮，< 0 时前喷管更亮
+        const bias = 1 + (idx === 0 ? -1 : 1) * last.diff * 0.45;
+        const power = Math.max(0, Math.min(1, basePower * bias));
+        if (power <= 0.02) return;
+        const noz = project([0, nz.cy, nz.z1]);
+        const end = project([0, nz.cy, nz.z1 + 0.4 + power * 1.5]);
+        if (end[1] > h - 10) end[1] = h - 10;
+        const pg = c.createLinearGradient(noz[0], noz[1], end[0], end[1]);
+        pg.addColorStop(0, `rgba(255,246,214,${(0.95 * power).toFixed(3)})`);
+        pg.addColorStop(0.18, `rgba(255,178,84,${(0.78 * power).toFixed(3)})`);
+        pg.addColorStop(0.55, `rgba(120,190,255,${(0.34 * power).toFixed(3)})`);
+        pg.addColorStop(1, 'rgba(60,120,255,0)');
+        c.beginPath();
+        c.moveTo(noz[0] - pw, noz[1]);
+        c.lineTo(noz[0] + pw, noz[1]);
+        c.lineTo(end[0] + pw * 0.2, end[1]);
+        c.lineTo(end[0] - pw * 0.2, end[1]);
+        c.closePath();
+        c.fillStyle = pg; c.fill();
+        // 内芯亮核
+        c.beginPath();
+        c.moveTo(noz[0] - pw * 0.34, noz[1]);
+        c.lineTo(noz[0] + pw * 0.34, noz[1]);
+        c.lineTo(end[0], end[1] - (end[1] - noz[1]) * 0.45);
+        c.closePath();
+        c.fillStyle = `rgba(255,252,240,${(0.72 * power).toFixed(3)})`; c.fill();
+        const hg = c.createRadialGradient(noz[0], noz[1], 1, noz[0], noz[1], pw * 2.4);
+        hg.addColorStop(0, `rgba(255,214,150,${(0.5 * power).toFixed(3)})`);
+        hg.addColorStop(1, 'rgba(255,150,60,0)');
+        c.fillStyle = hg;
+        c.beginPath(); c.arc(noz[0], noz[1], pw * 2.4, 0, Math.PI * 2); c.fill();
+      });
     }
 
     // 面片按深度排序
@@ -377,6 +447,8 @@ export function createAttitude(canvas) {
       items.push({ depth: center[2], facing, pts: wp.map(project), kind, lam, ...(extra2 || {}) });
     }
     for (const f of ROCKET.faces) pushFace(f.pts, f.n, f.kind, { seg: f.seg });
+    // 双喷管：纵列双发的前后两台发动机，各一套锥面
+    for (const nz of NOZZLES) for (const f of nz.faces) pushFace(f.pts, f.n, 'nozzle', {});
     for (const f of ROCKET.fins) pushFace(f.pts, [0.001, 0, 1], 'fin', { sx: f.sx, sy: f.sy });
     for (const f of ROCKET.gridFins) pushFace(f.pts, [0.001, 0, 1], 'gridfin');
     items.sort((a, b) => a.depth - b.depth);
@@ -445,16 +517,37 @@ export function createAttitude(canvas) {
       }
     }
 
-    // 着陆腿
+    // 喷管出口内腔：暗色开口 + 燃烧室余晖（余晖随油门，关车时不该发亮）
+    const heat = 0.22 + 0.78 * basePower;
+    for (const nz of NOZZLES) {
+      const pts = nz.ring.map((pt) => project(mul(Rm, pt)));
+      paintPoly(pts, 'rgba(10,13,20,.92)', p.rim, 0.7);
+      const ctr = project(mul(Rm, [0, nz.cy, nz.z1]));
+      const hg2 = c.createRadialGradient(ctr[0], ctr[1], 0.4, ctr[0], ctr[1], 5.5);
+      hg2.addColorStop(0, `rgba(255,186,110,${(0.5 * heat).toFixed(3)})`);
+      hg2.addColorStop(1, 'rgba(255,140,60,0)');
+      c.fillStyle = hg2;
+      c.beginPath(); c.arc(ctr[0], ctr[1], 5.5, 0, Math.PI * 2); c.fill();
+    }
+
+    // 级间分离环：纵列两级的分界，压住接缝、让"两段"看得出来
+    ring(STAGE_RING.r, STAGE_RING.z, p.stageRing, compact ? 1.4 : 2.0);
+
+    // 着陆腿（紧凑档放细放淡：底部本来就挤，粗白线会和喷管糊成一团）
+    c.globalAlpha = compact ? 0.78 : 1;
     for (const L of ROCKET.legs) {
       const pa = project(mul(Rm, L.a)), pb = project(mul(Rm, L.b));
-      c.strokeStyle = p.legStroke; c.lineWidth = L.pad ? 4.2 : 2.4;
+      c.strokeStyle = p.legStroke;
+      c.lineWidth = L.pad ? (compact ? 2.6 : 4.2) : (compact ? 1.5 : 2.4);
       c.lineCap = 'round';
       c.beginPath(); c.moveTo(pa[0], pa[1]); c.lineTo(pb[0], pb[1]); c.stroke();
-      c.strokeStyle = p.rim; c.lineWidth = 0.8;
-      c.beginPath(); c.moveTo(pa[0], pa[1]); c.lineTo(pb[0], pb[1]); c.stroke();
+      if (!compact) {
+        c.strokeStyle = p.rim; c.lineWidth = 0.8;
+        c.beginPath(); c.moveTo(pa[0], pa[1]); c.lineTo(pb[0], pb[1]); c.stroke();
+      }
       c.lineCap = 'butt';
     }
+    c.globalAlpha = 1;
 
     // 导航灯：左红右绿 1Hz + 机顶白 strobe（双闪），克制辉光
     const blink = (now % 1) < 0.12;
@@ -491,58 +584,88 @@ export function createAttitude(canvas) {
     c.fillStyle = p.accent;
     c.beginPath(); c.arc(fwd[0], fwd[1], 2.4, 0, Math.PI * 2); c.fill();
 
-    // 航向刻度带（顶部居中，随 yaw 滚动）
-    const tapeW = Math.min(w * 0.62, 340), tapeH = 22;
-    const tx = cx - tapeW / 2, ty = 8;
+    // 航向刻度带（顶部居中，随 yaw 滚动）；紧凑档收窄压薄，只留 30° 主刻度
+    const tapeW = Math.min(w * (compact ? 0.52 : 0.62), 340);
+    const tapeH = compact ? 15 : 22;
+    const tx = cx - tapeW / 2, ty = compact ? 4 : 8;
+    c.save();
+    c.globalAlpha = compact ? 0.82 : 1;
     c.fillStyle = p.tape;
     c.beginPath();
-    if (c.roundRect) c.roundRect(tx, ty, tapeW, tapeH, 7); else c.rect(tx, ty, tapeW, tapeH);
+    if (c.roundRect) c.roundRect(tx, ty, tapeW, tapeH, compact ? 5 : 7); else c.rect(tx, ty, tapeW, tapeH);
     c.fill();
+    c.restore();
     c.save();
     c.beginPath(); c.rect(tx, ty, tapeW, tapeH); c.clip();
-    c.font = '9px "Cascadia Mono",Consolas,monospace';
-    const pxPerDeg = tapeW / 90;
-    for (let d = -60; d <= 60; d += 5) {
+    c.font = `${compact ? 8 : 9}px "Cascadia Mono",Consolas,monospace`;
+    const pxPerDeg = tapeW / (compact ? 60 : 90);
+    for (let d = -60; d <= 60; d += compact ? 10 : 5) {
       const deg = ((Math.round(last.yaw / 5) * 5 + d) % 360 + 360) % 360;
       const xx = cx + (((deg - last.yaw + 540) % 360) - 180) * pxPerDeg;
       if (xx < tx - 10 || xx > tx + tapeW + 10) continue;
       const major = deg % 30 === 0;
+      if (compact && !major) continue;
       c.strokeStyle = p.fg; c.lineWidth = major ? 1.2 : 0.7;
-      c.beginPath(); c.moveTo(xx, ty + tapeH - (major ? 8 : 4)); c.lineTo(xx, ty + tapeH); c.stroke();
+      c.beginPath();
+      c.moveTo(xx, ty + tapeH - (compact ? 6 : (major ? 8 : 4)));
+      c.lineTo(xx, ty + tapeH); c.stroke();
       if (major) {
         const lbl = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[deg] || String(deg / 10).padStart(2, '0');
         c.fillStyle = p.fg;
-        c.fillText(lbl, xx - 5, ty + 10);
+        c.fillText(lbl, xx - 5, ty + (compact ? 8 : 10));
       }
     }
     c.restore();
     c.strokeStyle = p.accent; c.lineWidth = 1.6;
     c.beginPath(); c.moveTo(cx, ty + tapeH); c.lineTo(cx, ty + tapeH + 5); c.stroke();
 
-    // 航向环（右下保留）
-    const rx = w - 44, ry = h - 42, rr = 22;
-    c.strokeStyle = p.compass; c.lineWidth = 1;
-    c.beginPath(); c.arc(rx, ry, rr, 0, Math.PI * 2); c.stroke();
-    const rAng = last.yaw * Math.PI / 180;
-    c.strokeStyle = p.accent; c.lineWidth = 2;
-    c.beginPath(); c.moveTo(rx, ry);
-    c.lineTo(rx + Math.sin(rAng) * rr * 0.8, ry - Math.cos(rAng) * rr * 0.8);
-    c.stroke();
-    c.fillStyle = p.fg;
-    c.font = '10px "Cascadia Mono",Consolas,monospace';
-    c.fillText('N', rx - 3, ry - rr - 3);
+    // 航向环（右下；紧凑档不画，读数里已有 Y，小面板里它是纯遮挡）
+    if (!compact) {
+      const rx = w - 44, ry = h - 42, rr = 22;
+      c.strokeStyle = p.compass; c.lineWidth = 1;
+      c.beginPath(); c.arc(rx, ry, rr, 0, Math.PI * 2); c.stroke();
+      // 刻度短线：让罗盘不只是一个圈
+      for (let k = 0; k < 12; k++) {
+        const a = k / 12 * Math.PI * 2;
+        const r1 = k % 3 === 0 ? rr * 0.78 : rr * 0.88;
+        c.beginPath();
+        c.moveTo(rx + Math.sin(a) * r1, ry - Math.cos(a) * r1);
+        c.lineTo(rx + Math.sin(a) * rr, ry - Math.cos(a) * rr);
+        c.stroke();
+      }
+      const rAng = last.yaw * Math.PI / 180;
+      c.strokeStyle = p.accent; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(rx, ry);
+      c.lineTo(rx + Math.sin(rAng) * rr * 0.8, ry - Math.cos(rAng) * rr * 0.8);
+      c.stroke();
+      c.fillStyle = p.fg;
+      c.font = '10px "Cascadia Mono",Consolas,monospace';
+      c.fillText('N', rx - 3, ry - rr - 3);
+    }
 
-    // 读数（带底衬）：姿态 + 油门 + 差速
-    c.font = '11px "Cascadia Mono",Consolas,monospace';
+    // 读数：紧凑档折成左下 2×2 小贴块——单行横贯会压在箭体下段（浅色白底尤其醒目）
+    const fs = compact ? 9.5 : 11;
+    c.font = `${fs}px "Cascadia Mono",Consolas,monospace`;
     const rd = [`R ${last.roll.toFixed(1)}°`, `P ${last.pitch.toFixed(1)}°`,
       `Y ${last.yaw.toFixed(1)}°`, `T ${(last.thr * 100).toFixed(0)}%`];
-    const bw = rd.length * 66 + 16, bh = 20, bx = 10, by = h - bh - 8;
-    c.fillStyle = p.readoutBg;
-    c.beginPath();
-    if (c.roundRect) c.roundRect(bx, by, bw, bh, 8); else c.rect(bx, by, bw, bh);
-    c.fill();
-    c.fillStyle = p.fg;
-    rd.forEach((s, i) => c.fillText(s, bx + 10 + i * 66, by + 14));
+    if (compact) {
+      const bw = 116, bh = 30, bx = 6, by = h - bh - 5;
+      c.fillStyle = p.readoutBg;
+      c.beginPath();
+      if (c.roundRect) c.roundRect(bx, by, bw, bh, 6); else c.rect(bx, by, bw, bh);
+      c.fill();
+      c.fillStyle = p.fg;
+      rd.forEach((s, i) => c.fillText(s, bx + 7 + (i % 2) * 56, by + 12 + Math.floor(i / 2) * 12));
+    } else {
+      const step = 66, pad = 10;
+      const bw = rd.length * step + pad * 2, bh = 20, bx = 8, by = h - bh - 6;
+      c.fillStyle = p.readoutBg;
+      c.beginPath();
+      if (c.roundRect) c.roundRect(bx, by, bw, bh, 8); else c.rect(bx, by, bw, bh);
+      c.fill();
+      c.fillStyle = p.fg;
+      rd.forEach((s, i) => c.fillText(s, bx + pad + i * step, by + 14));
+    }
   }
 
   return {
