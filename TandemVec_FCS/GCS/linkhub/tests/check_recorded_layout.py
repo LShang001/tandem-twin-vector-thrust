@@ -137,7 +137,8 @@ def main():
         parser.error('需要至少 20 个样本，包含时刻与姿态')
     baseline = {Path(path).name: subprocess.check_output(['git', 'show',
                 f'{args.baseline}:{LINKHUB.relative_to(ROOT).as_posix()}/web/{path}'], cwd=ROOT)
-                for path in ('js/layout.js', 'js/auto-layout.js', 'css/workbench-polish.css', 'js/widgets/map.js')}
+                for path in ('js/layout.js', 'js/auto-layout.js', 'css/workbench-polish.css',
+                             'js/widgets/map.js', 'js/widgets/funcs.js')}
     if args.artifacts:
         args.artifacts.mkdir(parents=True, exist_ok=True)
     report = {}

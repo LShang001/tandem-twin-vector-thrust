@@ -31,7 +31,7 @@ const automatic = new WeakSet();
 // 文本和表单按实际内容定高。画布、示波器和滚动控制台保留明确的绘图区。
 const contentSized = new Set(['flightstate', 'gnss', 'position', 'power', 'actuator', 'rc',
   'link', 'record', 'device', 'calib', 'stats', 'params', 'modules', 'wiring', 'raw',
-  'alarm', 'mavlink']);
+  'funcs', 'alarm', 'mavlink']);
 
 // 当前网格档位（列数）：桌面存档与平板存档不能互相套用，否则面板会被挤成一团
 // 保留旧存档的屏宽分档；实际渲染的轨道密度可独立调整。
@@ -224,9 +224,6 @@ function measureSizes(container, cards, grid, width, profile) {
         const columns = getComputedStyle(imu).gridTemplateColumns.split(' ').length;
         const rows = Math.ceil(imu.children.length / columns);
         pixels = card.offsetHeight - imu.offsetHeight + rows * 88 + (rows - 1) * 6 + 6;
-      } else if (panel.id === 'funcs') {
-        const bars = Math.min(14, Object.keys(state.funcs || {}).length);
-        pixels = Math.max(96, 54 + bars * 18);
       } else pixels = (MIN_H[panel.id] || 1.35) * BASE_ROW;
       const h = Math.ceil(Math.min(6 * BASE_ROW, pixels) / AUTO_ROW);
       const extraWidth = Math.max(0, measuredWidth / panel.preferredWidth - 1);
