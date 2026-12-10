@@ -18,6 +18,10 @@ const LEGACY_KEY = page => 'linkhub.layout.' + page;
 const KEY = (page, profile = displayProfile()) => LEGACY_KEY(page) + '.' + profile;
 const UI_KEY = 'linkhub.ui';
 const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适应铺满
+const automatic = new WeakSet();
+// 文本和表单按实际内容定高。画布、示波器和滚动控制台保留明确的绘图区。
+const contentSized = new Set(['flightstate', 'gnss', 'position', 'power', 'actuator', 'rc',
+  'link', 'record', 'device', 'calib', 'stats', 'params', 'modules', 'wiring', 'raw']);
 
 // 当前网格档位（列数）：桌面存档与平板存档不能互相套用，否则面板会被挤成一团
 // 保留旧存档的屏宽分档；实际渲染的轨道密度可独立调整。
@@ -26,7 +30,7 @@ const COLS = () => window.innerWidth >= 1200 ? 72 : window.innerWidth >= 820 ? 4
 // 面板的最小高度（132px 为 1）：压缩时不能低于这个值，否则内容被裁。
 // 数值来自实测——各面板内容塞满时实际需要的高度。
 const MIN_H = {
-  pfd: 2.0, attitude: 2.5, flightstate: 2.2, position: 1.5, gnss: 1.4,
+  pfd: 1.85, attitude: 2.15, flightstate: 2.2, position: 1.5, gnss: 1.4,
   power: 1.25, trend: 2.8, actuator: 2.2, link: 1.8, funcs: 1.7, imu: 2.45,
   rc: 1.5, target: 1.7, velvec: 1.5, params: 2.6, calib: 2.2, spectrum: 2,
   stats: 1.5, record: 2, dbg: 2.2, flash: 1.8, hex: 1.5, device: 1.5,
@@ -59,38 +63,36 @@ const TIER = {
   gnss: 3, link: 3, funcs: 3, alarm: 3, hex: 3, device: 3, wiring: 3, raw: 3,
 };
 
-// 桌面（宽 ≥ 1200，36 列 × 30px）。h 以 132px 为 1，可用小数微调高度。
-// 三行：主飞行显示器一排 → 关键数字一排（矮）→ 执行器 / 曲线 / 链路一排，
-// 1050 高的屏幕一屏看完。
+// 主图、中图与读数列复用相同宽度，后续卡片可紧贴上一张的底边。
 export const DEFAULT_LAYOUTS = {
   overview: [
-    ['pfd', 5, 2.65], ['attitude', 4, 2.65], ['flightstate', 3, 2.65],
-    ['position', 5, 1.55], ['gnss', 3, 1.55], ['power', 4, 1.55],
-    ['actuator', 5, 2.4], ['trail3d', 4, 2.4], ['map', 3, 2.4],
+    ['pfd', 5, 2.35], ['attitude', 4, 2.35], ['flightstate', 3, 1.6],
+    ['gnss', 3, 1.4], ['position', 5, 1.5], ['power', 4, 1.4],
+    ['actuator', 3, 1.6], ['trail3d', 5, 2.5], ['map', 4, 2.5],
   ],
   telemetry: [
     ['trend', 7, 3.2], ['imu', 5, 3.2],
     ['funcs', 4, 2.1], ['velvec', 4, 2.1], ['rc', 4, 2.1],
     ['trail3d', 6, 2.2], ['map', 6, 2.2],
   ],
-  params: [['params', 12, 4.5], ['link', 12, 1.5]],
-  calib: [['calib', 8, 3], ['device', 4, 3]],
+  params: [['params', 8, 5], ['link', 4, 2]],
+  calib: [['calib', 7, 3], ['device', 5, 1.5], ['imu', 5, 2.6]],
   analysis: [['spectrum', 7, 3], ['step', 5, 3], ['stats', 12, 1.6]],
-  record: [['record', 12, 3.5]],
-  diag: [['dbg', 7, 3], ['flash', 5, 3], ['hex', 6, 2], ['device', 6, 2]],
-  settings: [['modules', 7, 3.6], ['wiring', 5, 3.6], ['raw', 6, 2.1], ['link', 6, 2.1]],
+  record: [['record', 7, 2], ['link', 5, 2], ['trend', 7, 3.2]],
+  diag: [['dbg', 7, 2.65], ['device', 5, 1.5], ['flash', 5, 1.8], ['hex', 7, 1.8]],
+  settings: [['modules', 7, 3.6], ['wiring', 5, 2.6], ['link', 5, 2], ['raw', 7, 2.1]],
 };
 
 // 横屏把主要仪表并排，次行给快速读数；轨迹与地图保持成对。
 const PAD_LANDSCAPE_LAYOUTS = {
   ...DEFAULT_LAYOUTS,
   overview: [
-    ['pfd', 5, 2.45], ['attitude', 4, 2.45], ['flightstate', 3, 2.45],
-    ['position', 5, 1.55], ['power', 4, 1.55], ['gnss', 3, 1.55],
-    ['trail3d', 6, 2], ['map', 6, 2],
+    ['pfd', 5, 2.25], ['attitude', 4, 2.25], ['flightstate', 3, 1.5],
+    ['gnss', 3, 1.4], ['position', 5, 1.55], ['power', 4, 1.55],
+    ['trail3d', 5, 2.4], ['map', 7, 2.4],
   ],
   telemetry: [['trend', 7, 2.9], ['imu', 5, 2.9], ['funcs', 4, 1.9], ['velvec', 4, 1.9], ['rc', 4, 1.9]],
-  settings: [['modules', 7, 3.3], ['wiring', 5, 3.3], ['link', 6, 2], ['raw', 6, 2]],
+  params: [['params', 12, 3.8], ['link', 12, 1.8]],
 };
 // 竖屏为主要图表保留整行；状态、定位与电源两两组成读数区。
 const PAD_PORTRAIT_LAYOUTS = {
@@ -102,7 +104,7 @@ const PAD_PORTRAIT_LAYOUTS = {
   params: [['params', 12, 4], ['link', 12, 1.8]],
   calib: [['calib', 12, 3.4], ['device', 12, 1.8]],
   analysis: [['spectrum', 12, 2.8], ['step', 7, 2.3], ['stats', 5, 2.3]],
-  record: [['record', 12, 3.6]],
+  record: [['record', 12, 2], ['trend', 12, 2.85], ['link', 12, 1.8]],
   diag: [['dbg', 12, 2.8], ['hex', 7, 2], ['device', 5, 2], ['flash', 12, 2]],
   settings: [['modules', 12, 3.2], ['wiring', 12, 2.4], ['link', 6, 2], ['raw', 6, 2]],
 };
@@ -129,11 +131,7 @@ function packRows(items, cols) {
 }
 
 /**
- * @brief 把默认布局等比缩放到刚好铺满一屏
- *
- * 固定高度的默认布局在不同尺寸的屏幕上不是留一条空白就是要滚一屏。
- * 按实测行数算出总高，与可用高度比一次，整体缩放高度即可两边都贴合。
- * 缩放限制在 0.7~1.3：压太狠会裁内容，放太大面板会显得空。
+ * @brief 根据可用高度压缩默认画布，表单和读数在挂载后按内容测高。
  */
 function fitToScreen(items, width, height) {
   if (!items.length) return items;
@@ -148,11 +146,8 @@ function fitToScreen(items, width, height) {
     : height - (document.querySelector('.top')?.offsetHeight || 0);
   const avail = Math.max(240, inner - ((contentEl?.querySelector('.wb-bar')?.offsetHeight || 44) + 18));
   let k = avail / (totalRows * BASE_ROW);
-  k = Math.max(0.82, Math.min(1.3, k));
-  return rows.flatMap(row => {
-    const h = Math.max(...row.map(it => Math.max(it.h * k, MIN_H[it.id] || 1.2)));
-    return row.map(it => ({ ...it, h }));
-  });
+  k = Math.max(0.82, Math.min(1.35, k));
+  return items.map(it => ({ ...it, h: Math.max(it.h * k, MIN_H[it.id] || 1.2) }));
 }
 
 function defaultsFor(page, width, height) {
@@ -187,6 +182,7 @@ function savedLayout(page) {
 }
 
 function save(page, items) {
+  automatic.delete(items);
   const record = { v: LAYOUT_VERSION, items };
   try { localStorage.setItem(KEY(page), JSON.stringify(record)); } catch { /* 存储不可用 */ }
   pushLayout(page, items);
@@ -248,7 +244,9 @@ export async function renderWorkbench(container, page, opts = {}) {
   const widthOf = () => container.clientWidth || window.innerWidth;
   const heightOf = () => container.clientHeight || window.innerHeight / getUiScale();
   let profile = displayProfile();
-  const items = savedLayout(page) ?? defaultsFor(page, widthOf(), heightOf());
+  const saved = savedLayout(page);
+  const items = saved ?? defaultsFor(page, widthOf(), heightOf());
+  if (saved === null) automatic.add(items);
   container.classList.add('workbench');
 
   const applyGrid = () => {
@@ -259,6 +257,7 @@ export async function renderWorkbench(container, page, opts = {}) {
     container.querySelectorAll('.widget').forEach((card) => {
       applySpan(card, items.find((x) => x.id === card.dataset.id), g);
     });
+    if (automatic.has(items)) container.querySelectorAll('.widget').forEach(card => card._fitContent?.());
   };
 
   // 工具条：标题 + 面板菜单 + 恢复默认
@@ -329,7 +328,9 @@ export async function renderWorkbench(container, page, opts = {}) {
     const next = displayProfile();
     if (next !== profile) {
       profile = next;
-      const updated = savedLayout(page) ?? defaultsFor(page, widthOf(), heightOf());
+      const saved = savedLayout(page);
+      if (saved === null) automatic.add(items); else automatic.delete(items);
+      const updated = saved ?? defaultsFor(page, widthOf(), heightOf());
       const kept = new Map(items.map(it => [it.id, it]));
       const cards = new Map([...container.querySelectorAll('.widget')].map(card => [card.dataset.id, card]));
       items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it)));
@@ -340,7 +341,7 @@ export async function renderWorkbench(container, page, opts = {}) {
       }
       for (const card of cards.values()) { card._cleanup?.(); card.remove(); }
       container.scrollTop = 0;
-    } else if (savedLayout(page) === null) {
+    } else if (automatic.has(items)) {
       const preset = defaultsFor(page, widthOf(), heightOf());
       for (const it of items) {
         const match = preset.find(other => other.id === it.id);
@@ -446,14 +447,18 @@ async function mountItem(container, page, items, item) {
   container.appendChild(card);
 
   const body = card.querySelector('.bd');
+  // 内容层自然排版，外层负责限高和滚动。列表、折叠项或设备详情变化后重新量取。
+  const natural = contentSized.has(item.id);
+  const host = natural ? body.appendChild(document.createElement('div')) : body;
+  if (natural) host.className = 'intrinsic-content';
   const ctx = {
     state, api, toast, onTick, theme: currentTheme,
-    el: body, page, item,
+    el: host, page, item,
   };
   try {
     const w = await loadWidget(item.id);
     if (!card.isConnected) return;
-    const off = await w.mount(body, ctx);
+    const off = await w.mount(host, ctx);
     // 清理函数记在卡片上：单独移除这个面板时也要调用
     if (typeof off === 'function') {
       if (!card.isConnected) { off(); return; }
@@ -462,6 +467,29 @@ async function mountItem(container, page, items, item) {
   } catch (err) {
     console.error(err);
     body.innerHTML = `<div class="alert bad">面板加载失败：${esc(err.message)}</div>`;
+  }
+
+  if (natural && card.isConnected) {
+    const header = card.querySelector('.hd');
+    const fit = () => {
+      if (!automatic.has(items) || !card.isConnected || document.fullscreenElement === card
+          || container.querySelector('.dragging,.resizing')) return;
+      const css = getComputedStyle(body);
+      const inset = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+      const gutter = parseFloat(getComputedStyle(card).marginBottom);
+      const height = Math.ceil(host.offsetHeight + header.offsetHeight + inset + gutter + 2);
+      // 长列表留在卡片内滚动，避免某个模块独占整个工作台。
+      item.h = Math.min(height, Math.max(230, container.clientHeight * 0.7)) / BASE_ROW;
+      const span = `span ${Math.ceil(item.h * BASE_ROW / gridFor(container.clientWidth).rowH)}`;
+      if (card.style.gridRow !== span) card.style.gridRow = span;
+    };
+    card._fitContent = fit;
+    const observer = new ResizeObserver(fit);
+    observer.observe(host);
+    observer.observe(header);
+    const off = card._cleanup;
+    card._cleanup = () => { observer.disconnect(); off?.(); };
+    fit();
   }
 
   // 弹出独立窗口

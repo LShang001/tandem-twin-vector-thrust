@@ -532,7 +532,7 @@ export function mountScope(el, ctx) {
     // 空数据提示
     if (!items.length || items.every((it) => !it.st)) {
       c.fillStyle = pal.dim;
-      c.font = '12px "Segoe UI",sans-serif';
+      c.font = '13px "Segoe UI",sans-serif';
       c.fillText(lastErr || '等待数据…', x0 + 8, y0 + ph / 2);
     }
 
@@ -576,13 +576,13 @@ export function mountScope(el, ctx) {
       c.beginPath(); c.moveTo(tx, y0); c.lineTo(tx, y0 + ph); c.stroke();
       c.setLineDash([]);
       c.fillStyle = pal.trig;
-      c.font = '600 10px "Cascadia Mono",Consolas,monospace';
+      c.font = '600 10.5px "Cascadia Mono",Consolas,monospace';
       c.fillText('T', clamp(tx + 3, x0, x0 + pw - 10), y0 + 10);
     }
 
     // 自由滚动以右端为 0；触发捕获以触发时刻为 0。
     const ref = S.trig.mode !== 'auto' && S.lastTrig !== null ? S.lastTrig : tMax;
-    c.font = '10px Consolas,monospace';
+    c.font = '11px Consolas,monospace';
     c.fillStyle = pal.dim;
     const tickCount = pw >= 350 ? 5 : pw >= 130 ? 2 : 1;
     for (let i = 0; i <= tickCount; i++) {
@@ -593,7 +593,7 @@ export function mountScope(el, ctx) {
     }
     c.textAlign = 'left';
     // 叠加时右轴对应第一条可见通道；分轨时每条曲线有自己的刻度。
-    c.font = '10px Consolas,monospace';
+    c.font = '11px Consolas,monospace';
     for (let i = 0; i < (bands.length || Math.min(1, items.length)); i++) {
       const it = items[i];
       const top = bands[i]?.y ?? y0, height = bands[i]?.h ?? ph;

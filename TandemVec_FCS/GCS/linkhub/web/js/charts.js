@@ -85,7 +85,7 @@ export function drawLines(canvas, series, opts = {}) {
     .map((s) => ({ ...s, color: seriesColor(s.color) }));
   if (!all.length) {
     c.fillStyle = pal.dim;
-    c.font = '12px "Segoe UI",sans-serif';
+    c.font = '13px "Segoe UI",sans-serif';
     c.fillText(opts.empty ?? '等待数据…', x0 + 6, y0 + ph / 2);
     // 无数据帧：几何失效，收起读数框与选区框
     if (xh) { xh.geom = null; xhHideTip(xh); xhHideSel(xh); }
@@ -112,7 +112,7 @@ export function drawLines(canvas, series, opts = {}) {
     : sec >= 10 ? `${Math.round(sec)}s`
     : sec >= 1 ? `${sec.toFixed(1)}s` : `${Math.round(sec * 1000)}ms`);
   c.fillStyle = pal.dim;
-  c.font = '10px "Cascadia Mono",Consolas,monospace';
+  c.font = '11px "Cascadia Mono",Consolas,monospace';
   c.textAlign = 'left';
   if (pw >= 58) c.fillText('-' + tickOf(shown), x0, h - 4);
   c.textAlign = 'center';
@@ -152,11 +152,11 @@ export function drawLines(canvas, series, opts = {}) {
       c.fillText(axisNum(v), x0 + pw + 6, y0 + ph * i / 4 + 3);
     }
     c.fillStyle = pal.dim;
-    c.font = '9.5px "Cascadia Mono",Consolas,monospace';
+    c.font = '10px "Cascadia Mono",Consolas,monospace';
     if (!opts.compact && ph >= 45) c.fillText(all[0].unit || all[0].key, x0 + pw + 6, y0 - 3, padR - 7);
   } else {
     c.fillStyle = pal.dim;
-    c.font = '9.5px "Cascadia Mono",Consolas,monospace';
+    c.font = '10px "Cascadia Mono",Consolas,monospace';
     c.fillText('归一', x0 + pw + 6, y0 + 8);
   }
 
@@ -346,7 +346,7 @@ export function drawSpectrum(canvas, spec, opts = {}) {
   const ps = spec?.psd || [];
   if (fr.length < 2) {
     c.fillStyle = pal.dim;
-    c.font = '12px "Segoe UI",sans-serif';
+    c.font = '13px "Segoe UI",sans-serif';
     c.fillText(opts.empty || '等待数据…', 10, h / 2);
     return;
   }
@@ -384,7 +384,7 @@ export function drawSpectrum(canvas, spec, opts = {}) {
     c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
     c.setLineDash([]);
     c.fillStyle = pal.fg;
-    c.font = '10px "Cascadia Mono",Consolas,monospace';
+    c.font = '11px "Cascadia Mono",Consolas,monospace';
     c.fillText(`${pk.freq_hz.toFixed(1)}Hz`, Math.min(x + 4, w - 46), 12);
   });
   c.fillStyle = pal.dim;
@@ -403,13 +403,13 @@ export function drawBars(canvas, items, opts = {}) {
   c.clearRect(0, 0, w, h);
   if (!items.length) {
     c.fillStyle = pal.dim;
-    c.font = '12px "Segoe UI",sans-serif';
+    c.font = '13px "Segoe UI",sans-serif';
     c.fillText(opts.empty || '等待数据…', 10, h / 2);
     return;
   }
   const max = Math.max(...items.map((x) => x.value), 1);
   const rowH = Math.min(22, h / items.length);
-  c.font = '11px "Segoe UI",sans-serif';
+  c.font = '12px "Segoe UI",sans-serif';
   items.forEach((it, i) => {
     const y = i * rowH + rowH / 2;
     c.fillStyle = pal.fg;
@@ -421,7 +421,7 @@ export function drawBars(canvas, items, opts = {}) {
     c.fillStyle = it.color || cssVar('--cyan', '#22d3ee');
     c.fillRect(x0, y - 4, bw, 8);
     c.fillStyle = pal.dim;
-    c.font = '10px "Cascadia Mono",Consolas,monospace';
+    c.font = '11px "Cascadia Mono",Consolas,monospace';
     c.fillText(String(it.value), x0 + bw + 6, y + 4);
     c.font = '11px "Segoe UI",sans-serif';
   });

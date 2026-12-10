@@ -2,7 +2,7 @@
 // 数据源（键名以 GCS/server/anocom.py 解码表为准）：
 //   位置偏移帧 func 8：rel_n_m / rel_e_m / rel_h_m（米，固件已把向下取反，rel_h 向上为正）
 //   速度帧     func 7：vel_n_ms / vel_e_ms / vel_up_ms（米/秒，向上为正）
-//   姿态帧     func 3：heading_deg（度，北 0 东 90）
+//   姿态帧     func 3：roll_deg / pitch_deg / heading_deg（度，北 0 东 90）
 // 首屏回填：/api/analysis/series 取位置通道历史（/api/history 只采样姿态/高度/速度，
 //   没有位置键，见 linkhub/core.py _hist_loop），/api/history 补 yaw/alt 兜底。
 // 渲染：rAF 与 10Hz tick 解耦（tick 只写数据置脏标记），document.hidden 停绘，
@@ -16,6 +16,7 @@
 
 import { num, setText, getUiScale } from '../core.js';
 import { fitCanvas } from '../charts.js';
+import { drawLander } from '../att3d.js';
 
 const CAP = 2400;          // 轨迹环形缓冲容量（≥2000 点）
 const FADE_S = 60;         // 年龄淡出窗口：距最新点超过 60s 的段淡到最低透明度
@@ -123,7 +124,8 @@ export default {
             <button data-v="side" title="侧视（自东朝西）">侧</button>
             <button data-v="iso" class="on" title="等轴测">等轴</button>
           </div>
-          <button class="mini t3d-fit on" data-act="fit" title="自动把轨迹与 home 收进视野">自动_fit</button>
+          <button class="mini t3d-fit on" data-act="fit" title="自动把轨迹与 home 收进视野">自动取景</button>
+          <button class="mini t3d-model on" data-act="model" aria-pressed="true" title="显示或隐藏当前姿态的 VTVL 火箭模型">6DOF</button>
           <div class="spacer"></div>
           <span class="t3d-hint">拖拽旋转 · 滚轮缩放 · 双击复位</span>
         </div>
@@ -149,6 +151,7 @@ export default {
           <span>高度 <b data-k="alt">—</b></span>
           <span>累计航程 <b data-k="path">—</b></span>
           <span>地速 <b data-k="gs">—</b></span>
+          <span class="t3d-rpy" title="横滚 / 俯仰 / 航向">R/P/Y <b data-k="att">— / — / —</b></span>
           <span>点数 <b data-k="n">0</b></span>
         </div>
       </div>`;
@@ -157,7 +160,9 @@ export default {
     const stage = el.querySelector('.t3d-stage');
     const emptyEl = el.querySelector('.t3d-empty');
     const fitBtn = el.querySelector('[data-act=fit]');
+    const modelBtn = el.querySelector('[data-act=model]');
     const viewBtns = [...el.querySelectorAll('.t3d-views button')];
+    let modelVisible = true;
 
     // ---------- 状态 ----------
     const ring = new Ring(CAP);
@@ -194,19 +199,21 @@ export default {
         t: Date.now() / 1000,
         n: pos.rel_n_m, e: pos.rel_e_m,
         h: Number.isFinite(pos.rel_h_m) ? pos.rel_h_m : 0,
-        hdg: att && Number.isFinite(att.heading_deg) ? att.heading_deg : null,
+        roll: att && Number.isFinite(att.roll_deg) ? att.roll_deg : null,
+        pitch: att && Number.isFinite(att.pitch_deg) ? att.pitch_deg : null,
+        hdg: att && Number.isFinite(att.heading_deg ?? att.yaw_deg) ? (att.heading_deg ?? att.yaw_deg) : null,
       };
       if (!backfillDone) { pendingRealtime.push(p); return; }
       pushPoint(p);
       dirty = true;
     }
 
-    // 首屏回填：位置通道走 /api/analysis/series（monitor 门禁），
-    // /api/history 的 yaw/alt 在 series 缺对应通道时按时间戳兜底。
+    // 首屏回填：位置与姿态通道走 /api/analysis/series（monitor 门禁），
+    // /api/history 的姿态/高度在 series 缺对应通道时按时间戳兜底。
     async function backfill() {
       let series = null, hist = null;
       try {
-        const d = await ctx.api('/api/analysis/series?channels=rel_n_m,rel_e_m,rel_h_m,heading_deg&n=2000');
+        const d = await ctx.api('/api/analysis/series?channels=rel_n_m,rel_e_m,rel_h_m,roll_deg,pitch_deg,heading_deg&n=2000');
         series = d.series || null;
       } catch (e) { /* 端点不可用则只走实时 */ }
       try {
@@ -236,16 +243,21 @@ export default {
       };
       const ns = series && series.rel_n_m;
       if (ns && ns.length) {
-        const es = series.rel_e_m, hs = series.rel_h_m, ys = series.heading_deg;
+        const es = series.rel_e_m, hs = series.rel_h_m;
+        const rs = series.roll_deg, ps = series.pitch_deg, ys = series.heading_deg;
         for (const [t, n] of ns) {
           if (!Number.isFinite(n)) continue;
           const e = near(es, t);
           if (e === null) continue;
           let h = near(hs, t);
           if (h === null) h = histNear('alt', t);
+          let roll = near(rs, t);
+          if (roll === null) roll = histNear('roll', t);
+          let pitch = near(ps, t);
+          if (pitch === null) pitch = histNear('pitch', t);
           let hdg = near(ys, t);
           if (hdg === null) hdg = histNear('yaw', t);
-          pushPoint({ t, n, e, h: Number.isFinite(h) ? h : 0, hdg });
+          pushPoint({ t, n, e, h: Number.isFinite(h) ? h : 0, roll, pitch, hdg });
         }
       }
       // 合并回填期间攒下的实时点（只收晚于回填末尾的，避免时间倒序）
@@ -303,7 +315,7 @@ export default {
 
     function buildTrail(proj, light, c) {
       const n = ring.len;
-      const camKey = [view.az.toFixed(3), view.el.toFixed(3), view.zoom.toFixed(4),
+      const camKey = [cv.width, cv.height, view.az.toFixed(3), view.el.toFixed(3), view.zoom.toFixed(4),
         view.tx.toFixed(3), view.ty.toFixed(3), view.tz.toFixed(3), view.R.toFixed(3)].join('|');
       const camChanged = camKey !== cache.camKey;
       const overwritten = n === CAP && ring.head !== cache.builtHead;
@@ -486,14 +498,17 @@ export default {
       // 当前位置：高度参考虚线 + 地面投影 + 头部辉光点 + 航向锥
       if (last) {
         const s = proj(last.e, last.n, last.h);
+        const hasModel = modelVisible && [last.roll, last.pitch, last.hdg].every(Number.isFinite);
         const g = proj(last.e, last.n, 0);
         c.strokeStyle = p.drop; c.lineWidth = 1; c.setLineDash([3, 4]);
         c.beginPath(); c.moveTo(s[0], s[1]); c.lineTo(g[0], g[1]); c.stroke();
         c.setLineDash([]);
         c.fillStyle = p.drop;
         c.beginPath(); c.ellipse(g[0], g[1], 5, 2.4, 0, 0, Math.PI * 2); c.fill();
-        // 航向锥：沿 hdg 的半透明三角锥 + 中线（工程纪实，不科幻）
-        if (Number.isFinite(last.hdg)) {
+        if (hasModel) {
+          drawRocket(c, s, last, w, h);
+        } else if (Number.isFinite(last.hdg)) {
+          // 模型隐藏时保留航向锥，轨迹方向仍可读。
           const L = Math.max(1.5, R * 0.09);
           const hr2 = last.hdg * Math.PI / 180;
           const tip = proj(last.e + Math.sin(hr2) * L, last.n + Math.cos(hr2) * L, last.h);
@@ -511,14 +526,16 @@ export default {
           c.beginPath(); c.moveTo(s[0], s[1]); c.lineTo(tip[0], tip[1]); c.stroke();
           c.globalAlpha = 1;
         }
-        // 头部辉光：径向渐变晕 + 实心点 + 描边
-        const hg = c.createRadialGradient(s[0], s[1], 0.5, s[0], s[1], 11);
-        hg.addColorStop(0, p.mark); hg.addColorStop(1, 'rgba(0,0,0,0)');
-        c.globalAlpha = 0.35; c.fillStyle = hg;
-        c.beginPath(); c.arc(s[0], s[1], 11, 0, Math.PI * 2); c.fill();
-        c.globalAlpha = 1;
-        c.fillStyle = p.mark; c.strokeStyle = p.markEdge; c.lineWidth = 1.6;
-        c.beginPath(); c.arc(s[0], s[1], 4.2, 0, Math.PI * 2); c.fill(); c.stroke();
+        if (!hasModel) {
+          // 纯轨迹模式使用圆点作为当前点标记。
+          const hg = c.createRadialGradient(s[0], s[1], 0.5, s[0], s[1], 11);
+          hg.addColorStop(0, p.mark); hg.addColorStop(1, 'rgba(0,0,0,0)');
+          c.globalAlpha = 0.35; c.fillStyle = hg;
+          c.beginPath(); c.arc(s[0], s[1], 11, 0, Math.PI * 2); c.fill();
+          c.globalAlpha = 1;
+          c.fillStyle = p.mark; c.strokeStyle = p.markEdge; c.lineWidth = 1.6;
+          c.beginPath(); c.arc(s[0], s[1], 4.2, 0, Math.PI * 2); c.fill(); c.stroke();
+        }
       }
 
       // 角落轴 gizmo：N/E/D 随相机旋转（正交投影单位向量）
@@ -534,7 +551,24 @@ export default {
       setText(q('alt'), last ? num(last.h, 2) + ' m' : '—');
       setText(q('path'), ring.len ? num(pathLen, 1) + ' m' : '—');
       setText(q('gs'), lastVel ? num(Math.hypot(lastVel.vel_n_ms || 0, lastVel.vel_e_ms || 0), 2) + ' m/s' : '—');
+      setText(q('att'), last && [last.roll, last.pitch, last.hdg].every(Number.isFinite)
+        ? `${num(last.roll, 1)}° / ${num(last.pitch, 1)}° / ${num(last.hdg, 1)}°` : last ? '等待姿态' : '—');
       setText(q('n'), String(ring.len));
+    }
+
+    // 轨迹点使用米制透视投影。附在点上的箭体按像素取景，使远近量程下均可辨认。
+    function drawRocket(c, center, pose, w, h) {
+      const scale = Math.min(84, Math.max(40, Math.min(w, h) * 0.14)) / 3.125;
+      const az = (90 - view.az) * Math.PI / 180, el = view.el * Math.PI / 180;
+      const ca = Math.cos(az), sa = Math.sin(az), ce = Math.cos(el), se = Math.sin(el);
+      // NED 单位向量在轨迹相机的右、下、朝观察者三个方向的分量。@ref MOD-002 §0
+      const project = ([north, east, down]) => {
+        const toward = north * sa + east * ca;
+        return [center[0] + scale * (north * ca - east * sa),
+          center[1] + scale * (toward * se + down * ce), toward * ce - down * se];
+      };
+      drawLander(c, { roll: pose.roll, pitch: pose.pitch, yaw: pose.hdg },
+        project, ca, sa, ce, se, scale);
     }
 
     // N/E/D 轴 gizmo（左下角）：与主相机同 az/el 的正交投影，随拖拽旋转
@@ -711,6 +745,13 @@ export default {
       if (ev.target.closest('[data-act=fit]')) {
         view.autoFit = !view.autoFit;
         fitBtn.classList.toggle('on', view.autoFit);
+        dirty = true;
+        return;
+      }
+      if (ev.target.closest('[data-act=model]')) {
+        modelVisible = !modelVisible;
+        modelBtn.classList.toggle('on', modelVisible);
+        modelBtn.setAttribute('aria-pressed', String(modelVisible));
         dirty = true;
       }
     };

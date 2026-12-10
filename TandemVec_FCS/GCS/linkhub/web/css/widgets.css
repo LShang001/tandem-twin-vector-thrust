@@ -12,7 +12,7 @@
 }
 .t3d-bar .spacer, .map-bar .spacer { flex: 1; }
 .t3d-hint, .map-hint {
-  font: 10.5px var(--mono); color: var(--dim); white-space: nowrap;
+  font: 11px var(--mono); color: var(--dim); white-space: nowrap;
 }
 .t3d-stage, .map-stage {
   position: relative; flex: 1; min-height: 140px;
@@ -37,18 +37,20 @@
 .t3d-empty b, .map-empty b {
   font-size: 13px; font-weight: 600; color: var(--text); letter-spacing: .3px;
 }
-.t3d-empty small, .map-empty small { font-size: 11px; color: var(--muted); }
+.t3d-empty small, .map-empty small { font-size: 11.5px; color: var(--muted); }
 .t3d-empty .t3d-empty-sub { color: var(--dim); font-size: 10.5px; }
 
 /* ---------- trail3d HUD ---------- */
 .t3d-hud {
   display: flex; gap: 3px 14px; flex-wrap: wrap; flex: none;
-  font: 11px var(--mono); color: var(--muted);
+  font: 11.5px var(--mono); color: var(--muted);
 }
 .t3d-hud b {
   color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums;
 }
-.t3d-fit.on { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 55%, transparent); }
+.t3d-fit.on, .t3d-model.on { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 55%, transparent); }
+.t3d-model { min-width: 42px; font: 600 10.5px var(--mono); letter-spacing: .25px; }
+.t3d-rpy { white-space: nowrap; }
 
 /* ---------- map 顶栏控件 ---------- */
 .map-zoom { display: inline-flex; align-items: center; gap: 4px; }
@@ -148,11 +150,11 @@
 .widget[data-id="attitude"] .att-angles .ang { min-height: 46px; }
 .widget[data-id="attitude"] .att-angles .ang small { display: block; line-height: 1.35; }
 .att-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 6px; flex: none; }
-.att-model-label { color: var(--dim); font: 10px/1.2 var(--mono); letter-spacing: .55px; white-space: nowrap; }
+.att-model-label { color: var(--dim); font: 10.5px/1.25 var(--mono); letter-spacing: .45px; white-space: nowrap; }
 .att-views {
   display: flex; gap: 3px; justify-content: flex-end; padding: 0; flex: none;
 }
-.att-views .mini { min-height: 28px; min-width: 42px; padding: 2px 8px; font-size: 11px; }
+.att-views .mini { min-height: 30px; min-width: 44px; padding: 2px 8px; font-size: 11.5px; }
 .att-views .mini.on { color: var(--text); border-color: color-mix(in srgb,var(--cyan) 55%,var(--line-2)); background: color-mix(in srgb,var(--cyan) 13%,transparent); }
 .att3d { width: 100%; flex: 1 1 0; height: 0; min-height: 0; display: block; border-radius: 8px; outline: none; }
 .att3d:focus-visible { box-shadow: inset 0 0 0 2px var(--cyan); }
@@ -166,8 +168,8 @@
 .imu-cell { display:flex; flex-direction:column; min-width:0; }
 .imu-cell canvas.chart { flex:1 1 60px; height:0; min-height:60px; }
 .widget[data-id="imu"] .imu-top { padding: 2px 0; }
-.widget[data-id="imu"] .imu-top small { font-size: 10px; }
-.widget[data-id="imu"] .imu-top b { font-size: 12px; }
+.widget[data-id="imu"] .imu-top small { font-size: 10.5px; }
+.widget[data-id="imu"] .imu-top b { font-size: 12.5px; }
 @container (min-width: 520px) {
   .widget[data-id="imu"] .imu-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -175,12 +177,12 @@
 /* ---------- 执行器密度：行高压到 20px 级，宽面板三列 ---------- */
 .widget[data-id="actuator"] .act-body { gap: 6px 12px; }
 .widget[data-id="actuator"] .act-group { gap: 2px; }
-.widget[data-id="actuator"] .act-title { font-size: 10px; padding: 1px 0; }
-.widget[data-id="actuator"] .act-row { padding: 1px 0; font-size: 11px; }
-.widget[data-id="actuator"] .act-row small { font-size: 10px; }
-.widget[data-id="actuator"] .act-row b { font-size: 11px; }
+.widget[data-id="actuator"] .act-title { font-size: 10.5px; padding: 1px 0; }
+.widget[data-id="actuator"] .act-row { padding: 1px 0; font-size: 11.5px; }
+.widget[data-id="actuator"] .act-row small { font-size: 10.5px; }
+.widget[data-id="actuator"] .act-row b { font-size: 11.5px; }
 .widget[data-id="actuator"] .act-bar { height: 8px; }
-.widget[data-id="actuator"] .sat-chip { padding: 2px 7px; font-size: 10px; }
+.widget[data-id="actuator"] .sat-chip { padding: 2px 7px; font-size: 10.5px; }
 @container (min-width: 520px) {
   .act-body.two-col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -205,12 +207,18 @@
 .wiring-heading,.wiring-endpoint{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
 .wiring-heading{justify-content:space-between}
 .wiring-endpoint{margin-top:6px}
-.wiring-endpoint span{color:var(--muted);font-size:12px}
-.wiring-endpoint code{font:600 12px var(--mono);overflow-wrap:anywhere}
+.wiring-endpoint span{color:var(--muted);font-size:12.5px}
+.wiring-endpoint code{font:600 12.5px var(--mono);overflow-wrap:anywhere}
 .wiring-endpoint button{margin-left:auto}
 .wiring-mav p{margin:6px 0 0;line-height:1.5}
 
 .module-sections { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:9px; }
 .module-sections button { background:transparent; color:var(--muted); padding:5px 10px; }
 .module-sections button[aria-pressed=true] { color:var(--cyan); background:var(--metric); border-color:var(--cyan); }
-.module-heading { margin:12px 0 5px; font-size:12px; color:var(--muted); }
+.module-heading { margin:10px 0 5px; font-size:12.5px; color:var(--muted); }
+
+.intrinsic-content { display:flow-root; min-width:0; }
+.intrinsic-content > :last-child { margin-bottom:0; }
+.widget[data-id="record"] .intrinsic-content .table-wrap { max-height:none !important; }
+.widget[data-id="device"] .intrinsic-content .toolbar,
+.widget[data-id="stats"] .intrinsic-content .toolbar { margin-bottom:5px; }

@@ -157,6 +157,68 @@ const MATERIALS = {
   rim: [164, 144, 130], mouth: [22, 24, 34], gear: [161, 180, 197],
 };
 
+// 两个窗口共用网格、模型安装方向、材质、遮挡和光照。
+// @formula p_NED = R(roll,pitch,yaw) S p_model。@ref MOD-002 §0.2
+export function drawLander(c, pose, project, ca, sa, ce, se, scale, throttle = 0) {
+  const bodyRotation = attitudeMatrix(pose.roll, pose.pitch, pose.yaw);
+  const toWorld = (point) => {
+    const installed = [point[2], point[1], -point[0]];
+    return transform(bodyRotation, installed);
+  };
+  const projected = [];
+  for (const face of LANDER) {
+    const normal = toWorld(face.n);
+    const depthAxis = normal[0] * sa + normal[1] * ca;
+    const facing = depthAxis * ce - normal[2] * se;
+    if (facing <= 0) continue;
+    const right = normal[0] * ca - normal[1] * sa;
+    const down = depthAxis * se + normal[2] * ce;
+    const keyLight = Math.max(0, -0.53 * right - 0.60 * down + 0.60 * facing);
+    const rimLight = Math.max(0, 0.87 * right - 0.40 * down + 0.21 * facing);
+    const shade = face.material === 'accent'
+      ? 0.84 + 0.28 * keyLight
+      : 0.44 + 0.64 * keyLight + 0.32 * rimLight;
+    const points = face.pts.map((point) => project(toWorld(point)));
+    const depth = points.reduce((sum, point) => sum + point[2], 0) / points.length;
+    projected.push({ points, depth, rgb: MATERIALS[face.material].map((v) => Math.min(255, Math.round(v * shade))) });
+  }
+
+  // 尾焰是随油门变化的显示效果，尺寸使用画布的示意比例。
+  const exhaust = project(toWorld([NOZZLE_X, 0, 0]));
+  if (throttle > 0.025) {
+    const flameEnd = project(toWorld([NOZZLE_X - (0.14 + throttle * 0.42), 0, 0]));
+    const width = scale * (0.065 + throttle * 0.035);
+    const flame = c.createLinearGradient(exhaust[0], exhaust[1], flameEnd[0], flameEnd[1]);
+    flame.addColorStop(0, `rgba(255,245,205,${(0.94 * throttle).toFixed(3)})`);
+    flame.addColorStop(0.18, `rgba(255,173,82,${(0.76 * throttle).toFixed(3)})`);
+    flame.addColorStop(0.58, `rgba(93,170,255,${(0.38 * throttle).toFixed(3)})`);
+    flame.addColorStop(1, 'rgba(52,124,255,0)');
+    const axisX = flameEnd[0] - exhaust[0], axisY = flameEnd[1] - exhaust[1];
+    const length = Math.hypot(axisX, axisY) || 1;
+    const nx = -axisY / length * width, ny = axisX / length * width;
+    if (length > 1) {
+      c.beginPath();
+      c.moveTo(exhaust[0] + nx, exhaust[1] + ny);
+      c.quadraticCurveTo(flameEnd[0] + nx * 0.78, flameEnd[1] + ny * 0.78, flameEnd[0], flameEnd[1]);
+      c.quadraticCurveTo(flameEnd[0] - nx * 0.78, flameEnd[1] - ny * 0.78, exhaust[0] - nx, exhaust[1] - ny);
+      c.closePath();
+      c.fillStyle = flame;
+      c.fill();
+    }
+  }
+
+  // 落架和喷口参与相同的深度排序，转动时由箭体自然遮挡。
+  c.lineWidth = 0.42;
+  for (const { points, rgb } of projected.sort((a, b) => a.depth - b.depth)) {
+    c.beginPath();
+    points.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+    c.closePath();
+    c.fillStyle = c.strokeStyle = `rgb(${rgb.join(',')})`;
+    c.stroke();
+    c.fill();
+  }
+}
+
 function palette() {
   if (currentTheme() === 'light') {
     return {
@@ -307,11 +369,6 @@ export function createAttitude(canvas, onViewChange = () => {}) {
       return [cx + horizontal * scale, cy + (depthAxis * se + z * ce) * scale,
         depthAxis * ce - z * se];
     };
-    const bodyRotation = attitudeMatrix(last.roll, last.pitch, last.yaw);
-    const toWorld = (point) => {
-      const installed = [point[2], point[1], -point[0]];
-      return transform(bodyRotation, installed);
-    };
     c.strokeStyle = colors.guide;
     c.lineWidth = 1;
     // N/E 平面固定在导航系。只应用相机投影，与箭体姿态解耦。@ref MOD-002 §0
@@ -324,59 +381,7 @@ export function createAttitude(canvas, onViewChange = () => {}) {
       }
     }
 
-    const projected = [];
-    for (const face of LANDER) {
-      const normal = toWorld(face.n);
-      const depthAxis = normal[0] * sa + normal[1] * ca;
-      const facing = depthAxis * ce - normal[2] * se;
-      if (facing <= 0) continue;
-      const right = normal[0] * ca - normal[1] * sa;
-      const down = depthAxis * se + normal[2] * ce;
-      const keyLight = Math.max(0, -0.53 * right - 0.60 * down + 0.60 * facing);
-      const rimLight = Math.max(0, 0.87 * right - 0.40 * down + 0.21 * facing);
-      const shade = face.material === 'accent'
-        ? 0.84 + 0.28 * keyLight
-        : 0.44 + 0.64 * keyLight + 0.32 * rimLight;
-      const points = face.pts.map((point) => project(toWorld(point)));
-      const depth = points.reduce((sum, point) => sum + point[2], 0) / points.length;
-      projected.push({ points, depth, rgb: MATERIALS[face.material].map((v) => Math.min(255, Math.round(v * shade))) });
-    }
-
-    // 尾焰是随油门变化的显示效果，尺寸使用画布的示意比例。
-    const throttle = last.throttle;
-    const exhaust = project(toWorld([NOZZLE_X, 0, 0]));
-    if (throttle > 0.025) {
-      const flameEnd = project(toWorld([NOZZLE_X - (0.14 + throttle * 0.42), 0, 0]));
-      const width = scale * (0.065 + throttle * 0.035);
-      const flame = c.createLinearGradient(exhaust[0], exhaust[1], flameEnd[0], flameEnd[1]);
-      flame.addColorStop(0, `rgba(255,245,205,${(0.94 * throttle).toFixed(3)})`);
-      flame.addColorStop(0.18, `rgba(255,173,82,${(0.76 * throttle).toFixed(3)})`);
-      flame.addColorStop(0.58, `rgba(93,170,255,${(0.38 * throttle).toFixed(3)})`);
-      flame.addColorStop(1, 'rgba(52,124,255,0)');
-      const axisX = flameEnd[0] - exhaust[0], axisY = flameEnd[1] - exhaust[1];
-      const length = Math.hypot(axisX, axisY) || 1;
-      const nx = -axisY / length * width, ny = axisX / length * width;
-      if (length > 1) {
-        c.beginPath();
-        c.moveTo(exhaust[0] + nx, exhaust[1] + ny);
-        c.quadraticCurveTo(flameEnd[0] + nx * 0.78, flameEnd[1] + ny * 0.78, flameEnd[0], flameEnd[1]);
-        c.quadraticCurveTo(flameEnd[0] - nx * 0.78, flameEnd[1] - ny * 0.78, exhaust[0] - nx, exhaust[1] - ny);
-        c.closePath();
-        c.fillStyle = flame;
-        c.fill();
-      }
-    }
-
-    // 落架和喷口参与相同的深度排序，转动时由箭体自然遮挡。
-    c.lineWidth = 0.42;
-    for (const { points, rgb } of projected.sort((a, b) => a.depth - b.depth)) {
-      c.beginPath();
-      points.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
-      c.closePath();
-      c.fillStyle = c.strokeStyle = `rgb(${rgb.join(',')})`;
-      c.stroke();
-      c.fill();
-    }
+    drawLander(c, last, project, ca, sa, ce, se, scale, last.throttle);
     // 角标取同一投影下的世界单位矢量；端视时用点/叉表示朝向与背向观察者。
     const originX = 35, originY = h - 32;
     c.save();
