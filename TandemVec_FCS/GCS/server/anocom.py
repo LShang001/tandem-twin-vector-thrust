@@ -227,6 +227,15 @@ def decode_altitude(p: bytes) -> dict:
             'alt_fu_m': af / 100.0, 'alt_sta': p[12]}
 
 
+def decode_quaternion(p: bytes) -> dict:
+    """0x04: w/x/y/z 4×int16 (÷10000)，融合标志 u8。"""
+    if len(p) < 9:
+        return {}
+    w, x, y, z = struct.unpack_from('<4h', p)
+    return dict(qw=w / 10000, qx=x / 10000, qy=y / 10000, qz=z / 10000,
+                quat_fusion_sta=p[8])
+
+
 def decode_flight_mode(p: bytes) -> dict:
     """0x06: mode u8, sFlag u8, cId/cmd0/cmd1"""
     if len(p) < 5:
@@ -407,6 +416,7 @@ DECODERS = {
     FUNC_IMU_DATA: decode_imu,
     FUNC_MAG_PRESS_TEMP: decode_mag,
     FUNC_ATTITUDE_EULER: decode_euler,
+    FUNC_ATTITUDE_QUAT: decode_quaternion,
     FUNC_ALTITUDE_DATA: decode_altitude,
     FUNC_FLIGHT_MODE: decode_flight_mode,
     FUNC_FLIGHT_SPEED: decode_speed,

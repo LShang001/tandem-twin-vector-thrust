@@ -3,6 +3,13 @@
 
 跑法：py -3.12 -m unittest discover -s TandemVec_FCS/GCS/linkhub/tests -v
 不碰串口、不碰用户服务：假 core 注入固定遥测，端口 14650。
+
+@file test_mavlink_out.py
+@module LinkHub/协议回归
+@brief 核对 MAVLink 出口编码、路由和边界。
+@details 对回环 UDP 的遥测数据报执行反向解码。
+@frame MAVLink 遥测坐标约定见 REF-116。
+@units 按 MAVLink 公共消息定义断言。
 """
 from __future__ import annotations
 
@@ -13,6 +20,7 @@ import socket
 import sys
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # GCS 目录
@@ -178,8 +186,9 @@ class MavlinkOutContract(unittest.TestCase):
         self.assertEqual(st['home']['lat'], 28.2317257)
 
     def test_no_pymavlink_graceful(self):
-        # 模块可导入；pymavlink 缺失时构造应抛明确 RuntimeError（这里只验证常量存在）
-        self.assertTrue(isinstance(MO._PYMAVLINK_ERROR, str))
+        with patch.object(MO, 'mavlink2', None):
+            with self.assertRaisesRegex(RuntimeError, 'pymavlink'):
+                MO.MavlinkOut(None)
 
 
 class EdgeCases(unittest.TestCase):

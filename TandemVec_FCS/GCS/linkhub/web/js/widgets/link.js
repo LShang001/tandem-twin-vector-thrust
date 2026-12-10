@@ -1,3 +1,11 @@
+/**
+ * @file link.js
+ * @module LinkHub/链路状态面板
+ * @brief 显示当前协议、串口状态和各路 UDP 信息。
+ * @details 骨架复用，更新文本和必要的错误提示。
+ * @frame N/A
+ * @units 帧率 fps、数据龄 ms。
+ */
 // 面板：链路状态（串口、帧率、分发端口、接入方式）
 // 骨架只建一次，tick 只写变化节点的文字：10Hz 整块重建 innerHTML 会闪屏、
 // 打断框选、重置面板内滚动，是"页面一直在刷新"观感的来源之一。
@@ -26,7 +34,7 @@ export default {
       const rec = s.record || {};
       const rep = s.replay || {};
       setText(q('port'), `${s.port || '—'} @ ${s.baud || '—'}`);
-      setText(q('mode'), s.mode === 'dbg' ? 'DBG 调试' : '遥测');
+      setText(q('mode'), s.mode === 'dbg' ? 'DBG 调试' : s.protocol === 'mavlink' ? 'MAVLink 遥测' : 'AnoCom 遥测');
       setText(q('state'), `${{ ok: '正常', stalled: '停滞', reconnecting: '重连中', down: '未连' }[s.link_state] || '—'}${s.reconnects ? ` · 重连${s.reconnects}次` : ''}`);
       setText(q('fps'), `${num(s.fps, 1)} / ${num(s.fps_avg, 1)} fps`);
       setText(q('frames'), `${s.frames_total ?? '—'} / ${s.bad_total ?? '—'}`);

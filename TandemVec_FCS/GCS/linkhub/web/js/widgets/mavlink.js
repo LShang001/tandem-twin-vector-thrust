@@ -1,5 +1,11 @@
-// 面板：MAVLink 出口（把 AnoCom 遥测翻译成 MAVLink v2 给 QGC / MP）
-// 显示端口、连上的客户端、各消息发送计数；可改端口、重启出口、复制连接串。
+/**
+ * @file mavlink.js
+ * @module LinkHub/MAVLink 出口面板
+ * @brief 查看 MAVLink 镜像或原帧中转状态并配置出口。
+ * @details 支持更改固定目标和原帧回程开关，显示端口、客户端和消息计数。
+ * @frame N/A
+ * @units 帧率 Hz、数据龄 s、流量 KB。
+ */
 import { esc, setText, put, copyText, toast } from '../core.js';
 
 const MSG_HINT = {
@@ -28,13 +34,14 @@ export default {
         <div class="kv"><span>监听</span><b data-k="port">—</b></div>
         <div class="kv"><span>客户端</span><b data-k="clients">—</b></div>
         <div class="kv"><span>发送 / 接收</span><b data-k="io">—</b></div>
-        <div class="kv"><span>home</span><b data-k="home">—</b></div>
+        <div class="kv"><span>起飞点</span><b data-k="home">—</b></div>
       </div>
       <div data-k="msgs" style="margin-top:6px"></div>
       <div data-k="err"></div>
       <div class="toolbar" style="margin-top:8px">
         <input data-k="newport" placeholder="端口" style="width:80px">
         <input data-k="targets" placeholder="固定目标 ip:port,ip:port" style="flex:1;min-width:120px">
+        <label><input type="checkbox" data-k="uplink"> 允许 MAVLink 原帧回程</label>
         <button class="mini" data-act="save">保存并重启</button>
       </div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
@@ -48,10 +55,14 @@ export default {
         put(q('err'), `<div class="alert bad">${esc(e.message)}</div>`);
         return;
       }
+      const first = last === null;
       last = d;
       const running = d.running;
       const stale = !!d.stale;
-      setText(q('state'), running
+      const nativeMode = d.native_uplink ? '允许本机和固定目标回程' : '只读';
+      setText(q('state'), running && d.native
+        ? '原帧中转 · ' + nativeMode + (stale ? ' · 等待飞控帧' : '')
+        : running
         ? (stale
           ? '运行中 · 链路中断（只发心跳，其余帧停发）'
           : `运行中 · sysid ${d.sysid}/${d.compid} · ${d.rate_hz} Hz 基拍`)
@@ -64,22 +75,22 @@ export default {
       setText(q('io'), `${d.tx_pkts} / ${d.rx_pkts} 包 · ${(d.tx_bytes / 1024).toFixed(1)} KB`);
       setText(q('home'), d.home
         ? `${d.home.lat.toFixed(6)}, ${d.home.lon.toFixed(6)}, ${d.home.alt_m.toFixed(1)} m`
-        : '等待 3D 定位');
+        : (d.native ? '由原飞控上报' : '等待 3D 定位'));
       const sent = d.sent || {};
       const ages = d.sent_age_s || {};
-      const rows = Object.keys(MSG_HINT)
-        .filter((k) => sent[k] !== undefined)
+      const rows = Object.keys(sent)
         .map((k) => `<div class="kv"><span title="${esc(MSG_HINT[k])}">${k}</span>
           <b>${sent[k]} 条${ages[k] !== undefined ? ` · ${ages[k]}s` : ''}</b></div>`)
         .join('');
       put(q('msgs'), rows || '<div class="hint">还没有发出消息</div>');
       put(q('err'), d.error
         ? `<div class="alert bad">${esc(d.error)}</div>`
-        : (stale && running
+        : (stale && running && !d.native
           ? `<div class="alert warn">链路 ${d.link_age_ms == null ? '从未' : Math.round(d.link_age_ms / 1000) + 's 无'}新帧：地面站只会看到心跳（CRITICAL），姿态/位置已停发，避免显示过时的假数据。</div>`
           : ''));
       if (!q('newport').value) q('newport').value = d.port;
       if (!q('targets').value) q('targets').value = (d.extra_targets || []).join(',');
+      if (first) q('uplink').checked = !!d.native_uplink;
     };
 
     el.addEventListener('click', async (ev) => {
@@ -99,6 +110,7 @@ export default {
           const body = {
             port: Number(q('newport').value) || 14550,
             targets: q('targets').value.trim(),
+            native_uplink: q('uplink').checked,
           };
           const d = await ctx.api('/api/mavlink/config', { method: 'POST', body });
           toast(d.ok ? '已保存并重启出口' : `保存失败：${d.error || ''}`, d.ok ? '' : 'err');

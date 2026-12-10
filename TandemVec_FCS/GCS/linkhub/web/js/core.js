@@ -682,7 +682,7 @@ async function loadPorts(probe = false) {
   portScan = true;
   renderTop();
   try {
-    const query = new URLSearchParams({ probe, baud: baud.value });
+    const query = new URLSearchParams({ probe, baud: baud.value, protocol: $('protocolSel').value });
     const d = await api('/api/discover?' + query, { signal: AbortSignal.timeout(30000) });
     const items = d.serial || [];
     portsError = '';
@@ -690,6 +690,7 @@ async function loadPorts(probe = false) {
       baud.add(new Option(String(d.current.baud)));
     }
     if (!portsScanned && d.current?.baud) baud.value = String(d.current.baud);
+    if (!portsScanned && d.current?.protocol) $('protocolSel').value = d.current.protocol;
     portsScanned = true;
     sel.replaceChildren(...items.map((it) => {
       const detail = !probe ? '' : it.fps >= 0 ? it.fps + ' fps' : it.error || '';
@@ -724,6 +725,7 @@ function renderConnectBtn() {
   btn.disabled = !live || busy || (!running && (!sel.value || !!portsError));
   sel.disabled = running || busy;
   baud.disabled = running || busy;
+  $('protocolSel').disabled = running || busy;
   probe.disabled = !live || running || busy;
   setText(probe, portScan ? '探测中…' : '探测');
   document.body.classList.toggle('link-off', !running);
@@ -734,13 +736,14 @@ async function doConnect(reconnect = false) {
   const disconnect = !reconnect && !!state.status?.running;
   const port = reconnect ? state.status?.port : $('portSel').value;
   const baud = reconnect ? state.status?.baud : Number($('baudSel').value);
+  const protocol = reconnect ? state.status?.protocol : $('protocolSel').value;
   const verb = reconnect ? '重新连接' : disconnect ? '断开' : '连接';
   connectionAction = verb + '中…';
   renderTop();
   let message;
   let failed = false;
   try {
-    const body = disconnect ? undefined : { port, baud };
+    const body = disconnect ? undefined : { port, baud, protocol };
     const result = await api('/api/link/' + (disconnect ? 'disconnect' : 'connect'), { method: 'POST', body });
     if (hasLiveStatus()) state.status = { ...state.status, ...result };
     message = disconnect ? '已断开串口' : '串口已打开 · ' + port + ' @ ' + baud;

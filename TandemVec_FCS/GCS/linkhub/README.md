@@ -218,7 +218,22 @@ MANIFEST 字段：`id / name / version / description / needs（依赖的模块 i
 
 约束与信任边界：插件在进程内执行，用户目录插件等同信任本机代码，所以清单必须公开 source 与路径；`needs` 缺依赖时启用被 403 拒绝并说明缺谁；模块关闭时依赖它的插件联动禁用、模块恢复时自动回启；坏插件加载失败只登记错误态，不炸宿主。示例见 `plugins/hello/`（echo/sum 接口 + 一个面板），契约测试在 `tests/test_plugins.py`。
 
-## MAVLink 出口
+## 串口输入与协议转换
+
+在顶栏断开当前串口后，选择 **AnoCom** 或 **MAVLink**、对应波特率，再点「探测」或「连接」。LinkHub 会保存选择。串口对端须使用相同协议。匿名助手和 MAVLink 地面站可以分别接入自己的 UDP 端口。
+
+| 串口输入 | 匿名助手 / AnoCom UDP | MAVLink 输出模块 |
+|---|---|---|
+| AnoCom | 转发匿名帧，保留匿名回程 | 将共有遥测编码成 MAVLink v2，供 QGroundControl / Mission Planner 读取 |
+| MAVLink v1/v2 | 启用监控模块后，把共有遥测编码成匿名帧 | 按原字节转发，包括源系统 ID、组件 ID、序号和 MAVLink v2 签名 |
+
+MAVLink 输入支持姿态、四元数、IMU、相对高度、局部位置、速度、GNSS、电池、解锁状态和遥控通道。匿名输出采用首先发现的自动驾驶仪系统，MAVLink 原帧出口保留其余来源。两边共有字段按目标协议精度量化，缺少等价语义的字段采用目标协议的缺省值或留在原帧中。MAVLink 参数、任务和专有消息走 MAVLink 原帧通道，匿名扩展帧走匿名原通道。
+
+MAVLink 出口的原帧回程默认关闭。启用后，串口收到来自本机或明确设为固定目标的 IPv4 地址与端口的完整 MAVLink 数据报，由飞控验证并决定是否处理。匿名 UDP 回程在 MAVLink 输入模式下暂停。
+
+从 GCS 目录可以用 `py -3.12 -m linkhub.cli discover --probe --protocol mavlink --baud 57600` 探测。`connect COM6 --protocol anocom --baud 921600` 切换至匿名输入。`mavlink --uplink` 与 `mavlink --no-uplink` 设置原帧回程。服务启动也支持 `--protocol anocom|mavlink`。
+
+### AnoCom 输入时的 MAVLink 镜像
 
 模块「MAVLink 输出」打开后，LinkHub 以**飞控身份**（sysid=1 / compid=1）把 AnoCom 遥测翻译成 MAVLink v2，UDP 单播给发过包的地面站，QGC / Mission Planner 直接连即可。
 
@@ -229,16 +244,18 @@ MANIFEST 字段：`id / name / version / description / needs（依赖的模块 i
 | GPS_RAW_INT | 1 Hz | 0x30 | fix 0–6 与 MAVLink 同构直通、精度 m→cm |
 | VFR_HUD | 2 Hz | 0x07+0x05+0xF1 | 地速/高度/爬升；油门取前后电机均值 |
 | GLOBAL_POSITION_INT | 5 Hz | 0x08+0x30+0x07+0x03 | 度→1e7、m→mm、m/s→cm/s、航向→cdeg |
+| LOCAL_POSITION_NED | 5 Hz | 0x08+0x07 | 相对位置 m、速度 m/s，垂向按 NED |
 | RC_CHANNELS | 5 Hz | 0x40 | 10 路实通道 + 8 路填 UINT16_MAX |
 | ATTITUDE / RAW_IMU | 10 Hz | 0x03 / 0x01 | 度→rad、°/s→rad/s；加速度 mG、角速度 mrad/s |
-| HOME_POSITION | 10 Hz | 首个 3D 定位 | 起飞点经纬高 + 姿态四元数 |
+| ATTITUDE_QUATERNION | 10 Hz | 0x04，有数据时 | 四元数按 w/x/y/z 顺序归一化 |
+| HOME_POSITION | 1 Hz | 首个 3D 定位 | 起飞点经纬高 |
 
 只读镜像：客户端发来的心跳/参数请求/命令只用于学习地址与响应 TIMESYNC、PING，**不转发任何控制指令到串口**——固件里 MAVLink 与 AnoCom 在 Serial6 互斥，控制通路仍只走 AnoCom/DBG。
 
 接进 QGC 后能看到什么：姿态、位置、GPS、电量、遥控通道、HUD 全套；**看不到**参数页（193 条参数只走 AnoCom）、飞行动作指令、任务上传——这三类链路本就不转发。链路断开 2 秒后心跳会转 CRITICAL 且姿态/位置停发（避免显示过时假数据），恢复后自动继续。
 
 - 端口默认 14550，被占时自动顺延到 14559 并把实际端口写回配置；
-- `GET /api/mavlink` 看端口、客户端、各消息发送计数；`POST /api/mavlink/config {port,targets}` 改端口或加固定发送目标；`POST /api/mavlink/restart` 手动重启；
+- `GET /api/mavlink` 看端口、客户端、各消息发送计数。`POST /api/mavlink/config {port,targets,native_uplink}` 设置监听、固定目标和原帧回程。`POST /api/mavlink/restart` 可手动重启出口。
 - CLI：`py -3.12 -m linkhub.cli mavlink [--port N] [--targets ip:port,...] [--restart]`；
 - 设置页「外部接入方式」显示当前 UDP 端口和可复制的本机、局域网目标。QGC 添加 UDP 通信链路后，在远端主机中填写对应的 `IP:端口`。面板「MAVLink 出口」显示客户端和逐消息计数，也可为仅监听的接收端设置固定目标；
 - 端口占用排查：`/api/link/doc` 的 `owners` 会列出本机 UDP 端口占用进程。
@@ -246,6 +263,6 @@ MANIFEST 字段：`id / name / version / description / needs（依赖的模块 i
 ## 已知边界
 
 - 串口只能有一个读者：LinkHub 运行时，匿名助手和 GCS 都不能直接开 COM。
-- MAVLink 出口是只读镜像，不接受 QGC 的控制指令改写飞控（固件 Serial6 上 MAVLink 与 AnoCom 互斥）。
+- 固件 Serial6 的两种协议互斥。切换 LinkHub 输入时，对端协议要对应切换。
 - 固件未开 `BFS_IMU_PROF` 时 0xF4 帧的六个耗时字段恒为 0；0xF5 链路诊断帧当前固件未发送，界面显示「未上报」。
 - 电池电压为 0 表示没接采样，不是欠压（界面显示「未接」）。

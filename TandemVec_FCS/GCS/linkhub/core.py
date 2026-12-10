@@ -31,6 +31,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 import anocom  # noqa: E402
 
+from .mavlink_input import AnoTelemetry, MavlinkStream, PROTOCOLS
+
 try:
     import serial
 except ImportError:  # pragma: no cover
@@ -74,6 +76,7 @@ class LinkCore:
         enable_broadcast: bool = True,
         agg_ms: float = 10.0,
         poll_ms: float = 1.0,
+        protocol: str = 'anocom',
     ):
         self.port = port
         self.baud = baud
@@ -84,10 +87,18 @@ class LinkCore:
         self.enable_broadcast = enable_broadcast
         self.agg_ms = agg_ms
         self.poll_ms = poll_ms
+        if protocol not in PROTOCOLS:
+            raise ValueError(f'不支持的串口输入协议: {protocol}')
+        self.protocol = protocol
+        self._mav_input = MavlinkStream() if protocol == 'mavlink' else None
+        self._mav_convert = AnoTelemetry()
+        self._mav_pending: deque[tuple[str, bytes]] = deque(maxlen=1024)
+        self._mav_types: dict[str, int] = {}
 
         self._ser = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._serial_write_lock = threading.Lock()
 
         # 统计
         self._bytes_total = 0
@@ -206,6 +217,8 @@ class LinkCore:
         except Exception:
             pass
         self._ser = None
+        with self._lock:
+            self._mav_pending.clear()
 
     @property
     def running(self) -> bool:
@@ -235,11 +248,21 @@ class LinkCore:
                         'msg': f'串口读异常，开始自动重连: {exc}'})
                 self._reconnect_serial()
                 buf = b''
+                if self._mav_input is not None:
+                    self._mav_input = MavlinkStream()
+                    self._mav_convert = AnoTelemetry()
+                    with self._lock:
+                        self._mav_pending.clear()
+                        self._latest.clear()
                 pending.clear()
                 pending_bytes = 0
                 continue
 
             if not chunk:
+                if pending and time.perf_counter() - last_flush >= agg:
+                    last_flush = self._flush(pending)
+                    pending.clear()
+                    pending_bytes = 0
                 continue
 
             # hex 监听：累积原始字节（诊断用，与解析路径无关）
@@ -250,13 +273,26 @@ class LinkCore:
 
             # ---- DBG 模式：固件发的是文本行，不是 AnoCom 帧，不能切帧也不分发 ----
             if self._mode == 'dbg':
+                if pending:
+                    pending.clear()
+                    pending_bytes = 0
                 with self._lock:
                     self._bytes_total += len(chunk)
                     self._last_rx_ms = time.time() * 1000.0
                 self._dbg_feed(chunk)
                 continue
 
-            # ---- 纯中转（monitor 关）：不切帧不解码，字节直接聚合转发 ----
+            if self._mav_input is not None:
+                frames = self._ingest_mavlink(chunk)
+                pending.extend(frames)
+                pending_bytes += sum(map(len, frames))
+                if pending and (agg <= 0 or time.perf_counter() - last_flush >= agg or pending_bytes >= 900):
+                    last_flush = self._flush(pending)
+                    pending.clear()
+                    pending_bytes = 0
+                continue
+
+            # ---- 匿名纯中转（monitor 关）：不切帧不解码，字节直接聚合转发 ----
             if 'monitor' not in self.modules:
                 pending.append(chunk)
                 pending_bytes += len(chunk)
@@ -411,11 +447,10 @@ class LinkCore:
                 with self._lock:
                     self._last_error = f'回程接收告警: {exc}'
                 continue
-            if not data:
+            if not data or self.protocol != 'anocom' or self._mode == 'dbg':
                 continue
             try:
-                self._ser.write(data)
-                self._ser.flush()
+                self.send_raw(data)
                 with self._lock:
                     self._cmd_written += 1
             except Exception as exc:
@@ -454,6 +489,44 @@ class LinkCore:
             return list(self._history)[-n:]
 
     # ---------- 帧入库 ----------
+    def _ingest_mavlink(self, chunk: bytes) -> list[bytes]:
+        invalid = self._mav_input.bad
+        messages = list(self._mav_input.feed(chunk))
+        stamp = time.time()
+        with self._lock:
+            self._bytes_total += len(chunk)
+            self._bad_total += self._mav_input.bad - invalid
+            self._frames_total += len(messages)
+            if messages:
+                self._last_rx_ms = stamp * 1000
+            for msg in messages:
+                kind = msg.get_type()
+                self._mav_types[kind] = self._mav_types.get(kind, 0) + 1
+                self._fps_window.append(stamp)
+                if 'mavlink' in self.modules:
+                    self._mav_pending.append((kind, bytes(msg.get_msgbuf())))
+        frames = []
+        if 'monitor' in self.modules:
+            for msg in messages:
+                for raw in self._mav_convert.frames(msg):
+                    self._ingest_frame(raw)
+                    frames.append(raw)
+        return frames
+
+    def take_mavlink_frames(self) -> list[tuple[str, bytes]]:
+        with self._lock:
+            frames = list(self._mav_pending)
+            self._mav_pending.clear()
+            return frames
+
+    def send_mavlink(self, data: bytes) -> int:
+        if self.protocol != 'mavlink' or self._mode != 'telemetry':
+            raise RuntimeError('串口未处于 MAVLink 遥测模式')
+        count = self.send_raw(data)
+        with self._lock:
+            self._cmd_written += 1
+        return count
+
     def _ingest_frame(self, raw: bytes) -> None:
         """@brief 记录功能码计数与解码快照，写时序缓冲、喂报警与记录器，
         并唤醒等待中的参数请求"""
@@ -902,6 +975,8 @@ class LinkCore:
                 'port': self.port,
                 'baud': self.baud,
                 'mode': self._mode,
+                'protocol': self.protocol,
+                'mavlink_rx': dict(self._mav_types),
                 'modules': sorted(self.modules),
                 'uptime_s': round(uptime, 1),
                 'bytes_total': self._bytes_total,
@@ -925,7 +1000,7 @@ class LinkCore:
                     'local': self.udp_local,
                     'assistant': self.udp_assistant,
                     'broadcast': self.udp_broadcast if self.enable_broadcast else None,
-                    'cmd': self.udp_cmd,
+                    'cmd': self.udp_cmd if self.protocol == 'anocom' else None,
                 },
             }
             return head
@@ -951,13 +1026,17 @@ class LinkCore:
     # ---------- 发送 ----------
     def send_raw(self, data: bytes) -> int:
         """@brief 原始字节写串口（调用方保证是完整帧）"""
-        if not self.running:
-            raise RuntimeError('链路未连接')
-        self._ser.write(data)
-        self._ser.flush()
+        with self._serial_write_lock:
+            ser = self._ser
+            if not ser or not ser.is_open:
+                raise RuntimeError('链路未连接')
+            ser.write(data)
+            ser.flush()
         return len(data)
 
     def send_func(self, func: int, payload: bytes = b'') -> bytes:
+        if self.protocol != 'anocom':
+            raise RuntimeError('当前串口使用 MAVLink，请通过 MAVLink 地面站操作')
         frame = anocom.encode_frame(func, payload)
         self.send_raw(frame)
         return frame
@@ -985,6 +1064,8 @@ class LinkCore:
         @param expect 期望收到的回帧总数；None 表示收到任一帧即可返回
         @return {func: [Frame, ...]}；超时未到的功能码对应空列表
         """
+        if self.protocol != 'anocom':
+            raise RuntimeError('当前串口使用 MAVLink，请通过 MAVLink 地面站操作')
         waiters = []
         for func in funcs:
             w = {'func': func, 'frames': [], 'hit': False,

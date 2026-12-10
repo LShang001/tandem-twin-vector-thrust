@@ -1,3 +1,11 @@
+/**
+ * @file layout.js
+ * @module LinkHub/工作台
+ * @brief 布局、面板交互和设备档位存档。
+ * @details 按当前屏形加载预设，通过本地存储和服务端同步保存改动。
+ * @frame N/A
+ * @units 网格跨度、基准尺寸和 CSS 像素。
+ */
 // 工作台布局：细网格上的自由面板。
 // - 拖标题栏移动（鼠标拖标题任意处，触屏拖左侧抓手）
 // - 拖右边缘 / 下边缘 / 右下角缩放，宽高各自独立，比例随意
@@ -191,13 +199,14 @@ function save(page, items) {
 const pendingLayouts = new Map();
 export function pushLayout(page, items) {
   const key = page + '.' + displayProfile();
-  const body = JSON.stringify({ page: key, v: items === null ? 0 : LAYOUT_VERSION, items: items ?? [] });
+  const body = { page: key, v: items === null ? 0 : LAYOUT_VERSION,
+    items: items?.map(it => ({ ...it })) ?? [] };
   // 以页和屏形分别排队，序列化时即固定内容，避免旋屏后把旧存档写到新档位。
   clearTimeout(pendingLayouts.get(key));
   pendingLayouts.set(key, setTimeout(() => {
     pendingLayouts.delete(key);
-    fetch('/api/layout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
-      .catch(() => {});
+    api('/api/layout', { method: 'POST', body })
+      .catch(err => toast('布局同步失败 · ' + err.message, 'err'));
   }, 600));
 }
 export async function pullLayouts() {

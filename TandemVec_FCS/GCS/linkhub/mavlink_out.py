@@ -11,7 +11,8 @@
          HOME_POSITION，并响应 TIMESYNC/PING/REQUEST_DATA_STREAM；
          输出：UDP 数据报到客户端，状态字典给 REST/界面/CLI。
 @theory  N/A（协议适配层）
-@ref     https://mavlink.io/en/messages/common.html ；GCS/server/mavlink_service.py（对向实现）
+@ref     REF-116
+@ref     TandemVec_FCS/GCS/server/mavlink_service.py
 @frame   MAVLink v2（0xFD 起始），飞控 sysid=1 compid=1
 @units   MAVLink 原生单位：rad、rad/s、mrad/s、mG、degE7、mm、cm/s、cdeg、mV、cA
 @note    ★ GCS 里的 mavlink_service 是「地面站角色」实现（sysid=255，收遥测）；
@@ -28,18 +29,7 @@ import threading
 import time
 from collections import deque
 
-# pymavlink 必须在设置 dialect 之后再导入（与 GCS 同口径，避免 XML 回退路径）
-import os
-os.environ.setdefault('MAVLINK20', '1')
-os.environ.setdefault('MAVLINK_DIALECT', 'common')
-
-try:
-    from pymavlink.dialects.v20 import common as mavlink2
-except Exception as _err:  # pragma: no cover - 无 pymavlink 时主链路仍可用
-    mavlink2 = None
-    _PYMAVLINK_ERROR = f'{type(_err).__name__}: {_err}'
-else:
-    _PYMAVLINK_ERROR = ''
+from .mavlink_input import complete_mavlink_datagram, mavlink2
 
 
 RAD = math.pi / 180.0
@@ -106,19 +96,20 @@ class _Sink:
 
 
 class MavlinkOut:
-    """AnoCom → MAVLink v2 单向出口（只读镜像，不接受控制指令改写飞控）。"""
+    """在同一个 UDP 端口提供 AnoCom 遥测镜像或 MAVLink 原帧中转。"""
 
     def __init__(self, core, port: int = 14550, sysid: int = 1,
                  compid: int = 1, rate_hz: float = 20.0,
-                 extra_targets: list | None = None):
+                 extra_targets: list | None = None, native_uplink: bool = False):
         if mavlink2 is None:
-            raise RuntimeError(f'pymavlink 不可用，无法启用 MAVLink 出口：{_PYMAVLINK_ERROR}')
+            raise RuntimeError('MAVLink 出口需要 pymavlink')
         self.core = core
         self.port = int(port)
         self.sysid = int(sysid)
         self.compid = int(compid)
         self.rate_hz = max(1.0, min(50.0, float(rate_hz)))
         self.extra_targets = [tuple(t) for t in (extra_targets or [])]
+        self.native_uplink = native_uplink
 
         self.sink = _Sink()
         self.mav = mavlink2.MAVLink(self.sink)
@@ -167,7 +158,7 @@ class MavlinkOut:
             try:
                 s.bind(('0.0.0.0', p))
                 sock = s
-                self.port = p
+                self.port = s.getsockname()[1]
                 break
             except OSError as exc:
                 last_err = str(exc)
@@ -217,6 +208,10 @@ class MavlinkOut:
         return self._sock is not None and not self._stop.is_set()
 
     # ---------- 客户端与收发 ----------
+    @property
+    def native(self) -> bool:
+        return getattr(self.core, 'protocol', 'anocom') == 'mavlink'
+
     def _learn(self, budget: int = 32) -> None:
         """非阻塞收包：任何来源都视为地面站，记下地址并响应握手类请求。
 
@@ -235,9 +230,14 @@ class MavlinkOut:
                 self._clients[addr] = time.time()
                 self.rx_pkts += 1
             try:
-                self._handle_incoming(data, addr)
-            except Exception:
-                pass
+                if self.native:
+                    if (self.native_uplink and (addr[0].startswith('127.') or addr in self.extra_targets)
+                            and complete_mavlink_datagram(data)):
+                        self.core.send_mavlink(data)
+                else:
+                    self._handle_incoming(data, addr)
+            except Exception as exc:
+                self.error = f'MAVLink 回程失败: {exc}'
 
     def _handle_incoming(self, data: bytes, addr: tuple) -> None:
         """解析客户端请求：TIMESYNC/PING/REQUEST_DATA_STREAM 需要答复，
@@ -266,7 +266,7 @@ class MavlinkOut:
             dead = [a for a, ts in self._clients.items() if now - ts > 30]
             for a in dead:
                 self._clients.pop(a, None)
-            return list(self._clients.keys()) + self.extra_targets
+            return list(dict.fromkeys([*self._clients, *self.extra_targets]))
 
     def _flush(self, keep: bool = False) -> None:
         """把 sink 里已编码的字节发给所有对端。
@@ -284,6 +284,9 @@ class MavlinkOut:
             return
         payload = bytes(self.sink.buf)
         self.sink.buf.clear()
+        self._send_payload(payload, targets)
+
+    def _send_payload(self, payload: bytes, targets: list) -> None:
         for addr in targets:
             try:
                 self._sock.sendto(payload, addr)
@@ -421,6 +424,15 @@ class MavlinkOut:
             0, 0, 0)
         self._count('RAW_IMU')
 
+    def _emit_quaternion(self, quat: dict, imu: dict) -> None:
+        values = [_f(quat.get(axis)) for axis in ('qw', 'qx', 'qy', 'qz')]
+        length = math.hypot(*values)
+        if length == 0:
+            return
+        rates = [math.radians(_f(imu.get('gyro_' + axis + '_dps'))) for axis in 'xyz']
+        self.mav.attitude_quaternion_send(self._boot_ms(), *(v / length for v in values), *rates)
+        self._count('ATTITUDE_QUATERNION')
+
     def _emit_global_position(self, gps: dict, pos: dict, alt: dict,
                               vel: dict, att: dict) -> None:
         rel_m = pos.get('rel_h_m')
@@ -478,6 +490,13 @@ class MavlinkOut:
             _u8(_pick(gps, 'gps_sats', default=0)))
         self._count('GPS_RAW_INT')
 
+    def _emit_local_position(self, pos: dict, vel: dict) -> None:
+        self.mav.local_position_ned_send(
+            self._boot_ms(), _f(pos.get('rel_n_m')), _f(pos.get('rel_e_m')),
+            -_f(pos.get('rel_h_m')), _f(vel.get('vel_n_ms')),
+            _f(vel.get('vel_e_ms')), -_f(vel.get('vel_up_ms')))
+        self._count('LOCAL_POSITION_NED')
+
     def _emit_rc(self, rc: dict) -> None:
         # rc_channels 固定 18 个通道位：AnoCom 只给 10 路，余下填 UINT16_MAX（未接）
         ch = []
@@ -506,9 +525,21 @@ class MavlinkOut:
                 self._learn()
             except Exception:
                 pass
+            # 捕获这拍的数据源，串口切换时下一拍再读新源。
+            core = self.core
+            if getattr(core, 'protocol', 'anocom') == 'mavlink':
+                targets = self._targets()
+                for name, frame in core.take_mavlink_frames():
+                    if targets:
+                        self._send_payload(frame, targets)
+                        self._count(name)
+                self._stop.wait(interval)
+                next_t = time.perf_counter()
+                continue
             tele = self._tele()
             stale = self._stale()
             att = tele.get('3') or {}
+            quat = tele.get('4') or {}
             imu = tele.get('1') or {}
             alt = tele.get('5') or {}
             mode = tele.get('6') or {}
@@ -545,11 +576,15 @@ class MavlinkOut:
                     if gps or pos or alt:
                         self._safe('GLOBAL_POSITION_INT', self._emit_global_position,
                                    gps, pos, alt, vel, att)
+                    if pos and vel:
+                        self._safe('LOCAL_POSITION_NED', self._emit_local_position, pos, vel)
                     if rc:
                         self._safe('RC_CHANNELS', self._emit_rc, rc)
                 if t % max(1, int(rate / 10)) == 0:      # 10 Hz
                     if att:
                         self._safe('ATTITUDE', self._emit_attitude, att, imu)
+                    if quat:
+                        self._safe('ATTITUDE_QUATERNION', self._emit_quaternion, quat, imu)
                     if imu:
                         self._safe('RAW_IMU', self._emit_raw_imu, imu)
                 self._flush()

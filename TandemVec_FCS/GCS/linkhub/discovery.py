@@ -23,6 +23,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 import anocom  # noqa: E402
+from .mavlink_input import MavlinkStream, mavlink2
 
 try:
     import serial
@@ -44,16 +45,23 @@ def list_serial_ports() -> list[dict]:
     ]
 
 
-def probe_port(device: str, baud: int = 921600, seconds: float = 0.9) -> dict:
-    """@brief 打开串口读一小段，统计 AnoCom 帧率判断是不是飞控流
+def probe_port(device: str, baud: int = 921600, seconds: float | None = None,
+               *, protocol: str = 'anocom') -> dict:
+    """@brief 打开串口读一小段，按选定协议统计可校验的飞控帧。
 
     @return {device, ok, frames, fps, bad, error}
     """
-    result = {'device': device, 'ok': False, 'frames': 0, 'fps': 0.0,
+    result = {'device': device, 'protocol': protocol, 'ok': False, 'frames': 0, 'fps': 0.0,
               'bad': 0, 'error': ''}
     if serial is None:
         result['error'] = '缺少 pyserial'
         return result
+    if protocol == 'mavlink' and mavlink2 is None:
+        result['error'] = '缺少 pymavlink'
+        return result
+    mav = MavlinkStream() if protocol == 'mavlink' else None
+    if seconds is None:
+        seconds = 1.2 if mav else 0.9
     buf = b''
     frames = bad = 0
     t0 = time.time()
@@ -66,6 +74,10 @@ def probe_port(device: str, baud: int = 921600, seconds: float = 0.9) -> dict:
         while time.time() - t0 < seconds:
             chunk = ser.read(512)
             if not chunk:
+                continue
+            if mav:
+                frames += sum(not msg.get_type().startswith('UNKNOWN_') for msg in mav.feed(chunk))
+                bad = mav.bad
                 continue
             buf += chunk
             fs, bad_now, consumed = _split(buf)
@@ -102,8 +114,8 @@ def _split(buf: bytes):
     return out, bad, i
 
 
-def auto_pick_port(baud: int = 921600, min_fps: float = 50.0,
-                   exclude: set[str] | None = None) -> dict:
+def auto_pick_port(baud: int = 921600, min_fps: float | None = None,
+                   exclude: set[str] | None = None, *, protocol: str = 'anocom') -> dict:
     """@brief 逐个探测串口，返回帧率最高的候选
 
     @param min_fps 低于该帧率不认定为飞控遥测
@@ -111,12 +123,14 @@ def auto_pick_port(baud: int = 921600, min_fps: float = 50.0,
     @return {port, candidates, reason}
     """
     exclude = exclude or set()
+    if min_fps is None:
+        min_fps = 0.5 if protocol == 'mavlink' else 50.0
     candidates = []
     for item in list_serial_ports():
         dev = item['device']
         if dev in exclude:
             continue
-        probe = probe_port(dev, baud)
+        probe = probe_port(dev, baud, protocol=protocol)
         candidates.append({**item, **probe})
     candidates.sort(key=lambda c: c.get('fps', 0), reverse=True)
     best = candidates[0] if candidates else None

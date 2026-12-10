@@ -23,14 +23,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import secrets
 import struct
 import subprocess
+import tempfile
 import time
 import threading
 from pathlib import Path
 import sys
+from typing import Literal
 
 from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
@@ -46,6 +49,7 @@ from . import discovery  # noqa: E402
 from . import modules as M  # noqa: E402
 from . import plugins as PL  # noqa: E402
 from . import mavlink_out as MAV  # noqa: E402
+from .mavlink_input import PROTOCOLS
 
 WEB_DIR = Path(__file__).resolve().parent / 'web'
 
@@ -62,31 +66,58 @@ if getattr(sys, 'frozen', False):
 else:
     OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-APP_VERSION = '0.5.2'
+APP_VERSION = '0.6.0'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
 
 
 # ---------- 配置 ----------
+_config_lock = threading.RLock()
+_link_lock = threading.Lock()
+
+
 def _config_path() -> Path:
     return _app_data_dir() / 'config.json'
 
 
 def load_config() -> dict:
-    try:
-        return json.loads(_config_path().read_text(encoding='utf-8'))
-    except Exception:
-        return {}
+    with _config_lock:
+        try:
+            cfg = json.loads(_config_path().read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        return cfg if isinstance(cfg, dict) else {}
 
 
-def save_config(cfg: dict) -> None:
-    p = _config_path()
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding='utf-8')
-    except Exception:
-        pass
+def update_config(changes: dict, *, section: str | None = None) -> dict | None:
+    """@brief 序列化配置合并与落盘，写完整临时文件后再替换旧配置。"""
+    with _config_lock:
+        cfg = load_config()
+        if section is None:
+            cfg.update(changes)
+        else:
+            previous = cfg.get(section)
+            cfg[section] = {**(previous if isinstance(previous, dict) else {}), **changes}
+        path = _config_path()
+        staged = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                             prefix='.config-', suffix='.tmp', delete=False) as output:
+                staged = Path(output.name)
+                json.dump(cfg, output, ensure_ascii=False, indent=2)
+            staged.replace(path)
+        except OSError as exc:
+            logging.getLogger(__name__).warning('LinkHub 配置保存失败: %s', exc)
+            return None
+        finally:
+            if staged is not None:
+                try:
+                    staged.unlink(missing_ok=True)
+                except OSError as exc:
+                    logging.getLogger(__name__).warning('LinkHub 临时配置清理失败: %s', exc)
+        return cfg
 
 
 # ---------- 请求模型 ----------
@@ -107,6 +138,7 @@ class ParamSetReq(BaseModel):
 class ConnectReq(BaseModel):
     port: str
     baud: int = 921600
+    protocol: Literal['anocom', 'mavlink'] | None = None
 
 
 class ModulesReq(BaseModel):
@@ -140,6 +172,8 @@ def _need(mod: str):
     """@brief 模块门禁：没开就 403，并告诉用户去哪里开"""
     if core is None:
         return _err('LinkHub 未初始化', 503)
+    if mod == 'params' and core.protocol == 'mavlink':
+        return _err('当前串口使用 MAVLink，请通过 MAVLink 地面站读写参数', 409)
     if mod not in core.modules:
         info = M.MODULES.get(mod, {})
         return _err(f"模块「{info.get('name', mod)}」未启用（设置 → 功能模块里打开）", 403)
@@ -184,10 +218,11 @@ def sync_mavlink() -> dict:
             port = int(cfg.get('mavlink_port') or 14550)
             try:
                 mavout = MAV.MavlinkOut(core, port=port,
-                                        extra_targets=_mav_targets(cfg.get('mavlink_targets')))
+                                        extra_targets=_mav_targets(cfg.get('mavlink_targets')),
+                                        native_uplink=cfg.get('mavlink_native_uplink') is True)
                 mavout.start()
                 if mavout.port != port:
-                    save_config({**cfg, 'mavlink_port': mavout.port})
+                    update_config({'mavlink_port': mavout.port})
                 print(f'MAVLink 出口已启动：udp 0.0.0.0:{mavout.port}', flush=True)
             except Exception as exc:
                 mavout = None
@@ -211,6 +246,8 @@ def api_mavlink():
         'extra_targets': [], 'enabled': False, 'errors': [],
         'stale': True, 'link_age_ms': None}
     st['enabled'] = bool(core and 'mavlink' in core.modules)
+    st['native'] = bool(core and core.protocol == 'mavlink')
+    st['native_uplink'] = load_config().get('mavlink_native_uplink') is True
     st['udp_hint'] = f'udp:<本机IP>:{st["port"]}'
     # MAVLink 的 UDP 监听独立于 HTTP，即使桌面 HTTP 只开放回环也可列出候选 IP。
     st['lan_ips'] = [item['ip'] for item in discovery.local_ipv4s()] if st['running'] else []
@@ -221,13 +258,17 @@ def api_mavlink():
 def api_mavlink_config(req: dict):
     """@brief 改 MAVLink 端口 / 固定发送目标，并重启出口"""
     global mavout
-    cfg = load_config()
-    upd = dict(cfg)
+    upd = {}
     if req.get('port') is not None:
         upd['mavlink_port'] = int(req['port'])
     if req.get('targets') is not None:
         upd['mavlink_targets'] = str(req['targets'])
-    save_config(upd)
+    if 'native_uplink' in req:
+        if not isinstance(req['native_uplink'], bool):
+            return _err('native_uplink 必须是布尔值')
+        upd['mavlink_native_uplink'] = req['native_uplink']
+    if update_config(upd) is None:
+        return _err('MAVLink 配置保存失败', 500)
     if mavout is not None:
         mavout.stop()
         mavout = None
@@ -294,7 +335,8 @@ def api_history(n: int = 600):
 
 
 @app.get('/api/discover')
-def api_discover(probe: bool = False, baud: int = 921600):
+def api_discover(probe: bool = False, baud: int = 921600,
+                 protocol: Literal['anocom', 'mavlink'] | None = None):
     """@brief 环境发现：串口候选（可选实测帧率）、本机地址、端口占用"""
     busy = {core.port} if (core and core.running) else set()
     serials = discovery.list_serial_ports()
@@ -303,7 +345,7 @@ def api_discover(probe: bool = False, baud: int = 921600):
             if item['device'] in busy:
                 item.update(ok=True, frames=-1, fps=-1, error='本进程正在使用')
                 continue
-            item.update(discovery.probe_port(item['device'], baud))
+            item.update(discovery.probe_port(item['device'], baud, protocol=protocol or serial_protocol(None, load_config())))
     ipv4 = discovery.local_ipv4s()
     ports = {}
     if core is not None:
@@ -330,17 +372,27 @@ def api_config_get():
 
 @app.post('/api/config')
 async def api_config_set(cfg: dict):
-    merged = {**load_config(), **cfg}
-    save_config(merged)
+    merged = update_config(cfg)
+    if merged is None:
+        return _err('配置保存失败', 500)
     return {'ok': True, 'config': merged, 'path': str(_config_path())}
 
 
 @app.post('/api/link/connect')
 def api_link_connect(req: ConnectReq):
     """@brief 切换串口并重连（切换后沿用原 UDP 端口与模块开关）"""
+    with _link_lock:
+        return _connect_link(req)
+
+
+def _connect_link(req: ConnectReq):
     global core, mavout
     cfg = load_config()
     old = core
+    old_running = bool(old and old.running)
+    stopped_old = False
+    new_core = None
+    protocol = req.protocol or (old.protocol if old else serial_protocol(None, cfg))
     try:
         new_core = LinkCore(
             port=req.port, baud=req.baud,
@@ -350,14 +402,26 @@ def api_link_connect(req: ConnectReq):
             udp_cmd=old.udp_cmd if old else cfg.get('udp_cmd', 19000),
             enable_broadcast=old.enable_broadcast if old else True,
             agg_ms=old.agg_ms if old else 10.0,
-            poll_ms=old.poll_ms if old else 1.0)
+            poll_ms=old.poll_ms if old else 1.0, protocol=protocol)
         if old:
             mods = sorted(old.modules)
             old.stop()
-            time.sleep(0.2)
+            stopped_old = True
             new_core.set_modules(mods)
+        else:
+            new_core.set_modules(M.profile_modules('full'))
         new_core.start()
-        core = new_core
+    except Exception as exc:
+        if new_core is not None:
+            new_core.stop()
+        if stopped_old and old_running:
+            try:
+                old.start()
+            except Exception as restore_exc:
+                return _err(f'连接 {req.port} 失败: {exc}；恢复原链路失败: {restore_exc}', 500)
+        return _err(f'连接 {req.port} 失败: {exc}', 500)
+    core = new_core
+    if old:
         # 出口只换数据源：客户端表/端口/计数保留，QGC 不会因为换串口掉线
         if mavout is not None:
             if 'mavlink' in new_core.modules:
@@ -365,10 +429,8 @@ def api_link_connect(req: ConnectReq):
             else:
                 mavout.stop()
                 mavout = None
-        sync_mavlink()
-    except Exception as exc:
-        return _err(f'连接 {req.port} 失败: {exc}', 500)
-    save_config({**cfg, 'port': req.port, 'baud': req.baud,
+    sync_mavlink()
+    update_config({'port': req.port, 'baud': req.baud, 'protocol': protocol,
                  'udp_local': core.udp_local, 'udp_assistant': core.udp_assistant,
                  'udp_broadcast': core.udp_broadcast, 'udp_cmd': core.udp_cmd,
                  'udp_last': [core.udp_cmd, core.udp_local,
@@ -379,8 +441,9 @@ def api_link_connect(req: ConnectReq):
 
 @app.post('/api/link/disconnect')
 def api_link_disconnect():
-    if core:
-        core.stop()
+    with _link_lock:
+        if core:
+            core.stop()
     return {'ok': True, 'running': False}
 
 
@@ -403,8 +466,7 @@ def api_modules_set(req: ModulesReq):
     if wanted is None:
         return _err('需要 modules 或 profile')
     result = core.set_modules(wanted)
-    save_config({**load_config(), 'modules': result['modules'],
-                 'profile': req.profile or ''})
+    update_config({'modules': result['modules'], 'profile': req.profile or ''})
     PL.HOST.sync_modules(set(result['modules']))
     sync_mavlink()
     return {'ok': True, **result, 'state': core.modules_state()}
@@ -890,6 +952,8 @@ def api_device_info():
     gate = _linked()
     if gate:
         return gate
+    if core.protocol == 'mavlink':
+        return _err('当前串口使用 MAVLink，请通过 MAVLink 地面站读取设备信息', 409)
     info = core.request_device_info()
     if info is None:
         return _err('设备信息读取超时', 504)
@@ -950,13 +1014,14 @@ def api_alarms_clear():
 # ---------- 写保护 / 配对码 ----------
 # 非回环来源的写操作（POST/PUT/DELETE /api/*）要带配对码；回环（本机界面/CLI）豁免。
 # 读操作全开放：监控数据本来就要给局域网看。配对码在设置页本机可见、可复制。
-def _pairing_code() -> str:
-    cfg = load_config()
-    code = cfg.get('pairing_code')
-    if not code:
-        code = str(secrets.randbelow(900000) + 100000)
-        save_config({**cfg, 'pairing_code': code})
-    return code
+def _pairing_code() -> str | None:
+    with _config_lock:
+        code = load_config().get('pairing_code')
+        if not code:
+            code = str(secrets.randbelow(900000) + 100000)
+            if update_config({'pairing_code': code}) is None:
+                return None
+        return code
 
 
 def _write_guard(request: Request):
@@ -988,7 +1053,10 @@ def api_pairing(request: Request):
     host = request.client.host if request.client else ''
     if host not in ('127.0.0.1', '::1', 'localhost'):
         return _err('配对码仅本机可看', 403)
-    return {'ok': True, 'code': _pairing_code(),
+    code = _pairing_code()
+    if code is None:
+        return _err('配对码保存失败', 500)
+    return {'ok': True, 'code': code,
             'enabled': load_config().get('write_protect', True)}
 
 
@@ -1005,14 +1073,13 @@ def api_layout_set(req: dict):
     items = req.get('items')
     if not page or not isinstance(items, list):
         return _err('需要 page 与 items')
-    cfg = load_config()
-    ls = cfg.get('layouts', {})
     # 键带网格档位（overview@72 / overview@24）：桌面和平板各存一份，互相不覆盖
     cols = req.get('cols')
     key = f'{page}@{cols}' if cols else page
-    ls[key] = {'v': req.get('v', 1), 'cols': cols,
-               'items': items, 'ts': round(time.time(), 3)}
-    save_config({**cfg, 'layouts': ls})
+    record = {'v': req.get('v', 1), 'cols': cols,
+              'items': items, 'ts': round(time.time(), 3)}
+    if update_config({key: record}, section='layouts') is None:
+        return _err('布局保存失败', 500)
     return {'ok': True, 'page': page, 'key': key}
 
 
@@ -1086,6 +1153,8 @@ def api_send(req: SendReq):
     gate = _linked()
     if gate:
         return gate
+    if core.protocol != 'anocom':
+        return _err('当前串口使用 MAVLink，匿名帧无法发送', 409)
     try:
         payload = bytes.fromhex(req.payload_hex.replace(' ', '')) if req.payload_hex else b''
     except ValueError:
@@ -1153,10 +1222,7 @@ def api_plugin_enable(mid: str):
     ok, msg = PL.HOST.set_enabled(mid, True, set(core.modules) if core else set())
     if not ok:
         return _err(msg, 403)
-    cfg = load_config()
-    en = cfg.get('plugins_enabled', {})
-    en[mid] = True
-    save_config({**cfg, 'plugins_enabled': en})
+    update_config({mid: True}, section='plugins_enabled')
     return {'ok': True, 'id': mid, 'enabled': True}
 
 
@@ -1165,10 +1231,7 @@ def api_plugin_disable(mid: str):
     ok, msg = PL.HOST.set_enabled(mid, False, set())
     if not ok:
         return _err(msg, 404)
-    cfg = load_config()
-    en = cfg.get('plugins_enabled', {})
-    en[mid] = False
-    save_config({**cfg, 'plugins_enabled': en})
+    update_config({mid: False}, section='plugins_enabled')
     return {'ok': True, 'id': mid, 'enabled': False}
 
 
@@ -1256,6 +1319,11 @@ def resolve_ports(args, cfg: dict) -> dict:
             'http_port': http_port}
 
 
+def serial_protocol(protocol: str | None, cfg: dict) -> str:
+    selected = protocol or cfg.get('protocol')
+    return selected if selected in PROTOCOLS else 'anocom'
+
+
 def resolve_serial(args, cfg: dict) -> tuple[str, dict]:
     """@brief 串口解析：auto 时探测选口，返回 (端口, 探测证据)"""
     if args.port is None:
@@ -1263,23 +1331,25 @@ def resolve_serial(args, cfg: dict) -> tuple[str, dict]:
     if str(args.port).lower() != 'auto':
         return args.port, {'reason': '命令行指定'}
     last = cfg.get('port')
+    protocol = serial_protocol(getattr(args, 'protocol', None), cfg)
     if last:
-        probe = discovery.probe_port(last, args.baud)
+        probe = discovery.probe_port(last, args.baud, protocol=protocol)
         if probe.get('fps', 0) > 0:
             return last, {'reason': f'沿用上次端口（{probe["fps"]} fps）', **probe}
-    picked = discovery.auto_pick_port(args.baud)
+    picked = discovery.auto_pick_port(args.baud, protocol=protocol)
     return picked['port'] or '', {'reason': picked['reason'],
                                   'candidates': picked['candidates']}
 
 
 def main() -> int:
     global core, runtime
-    ap = argparse.ArgumentParser(description='UniGNC LinkHub（AnoCom 链路中枢）')
+    ap = argparse.ArgumentParser(description='UniGNC LinkHub（AnoCom / MAVLink 链路中枢）')
     ap.add_argument('--port', default='auto',
                     help="串口名或 auto（自动探测帧率选口，默认 auto）")
     ap.add_argument('--offline', dest='port', action='store_const', const=None,
                     help='启动时跳过串口探测，仍可在界面手动连接')
-    ap.add_argument('--baud', type=int, default=921600)
+    ap.add_argument('--baud', type=int, help='串口波特率，默认沿用上次选择')
+    ap.add_argument('--protocol', choices=PROTOCOLS, help='串口输入协议，默认沿用上次选择')
     ap.add_argument('--host', default='127.0.0.1',
                     help='HTTP 监听地址；0.0.0.0 允许局域网访问界面')
     ap.add_argument('--http-port', default='auto', help='HTTP 端口或 auto')
@@ -1302,6 +1372,8 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = load_config()
+    if args.baud is None:
+        args.baud = int(cfg.get('baud') or 921600)
     ports = resolve_ports(args, cfg)
     for key in ('udp_local', 'udp_assistant', 'udp_broadcast', 'udp_cmd'):
         override = getattr(args, key, None)
@@ -1309,6 +1381,7 @@ def main() -> int:
             ports[key] = override
 
     port, evidence = resolve_serial(args, cfg)
+    protocol = serial_protocol(args.protocol, cfg)
     runtime['http_port'] = ports['http_port']
     runtime['host'] = args.host
     runtime['config'] = cfg
@@ -1318,7 +1391,7 @@ def main() -> int:
         udp_local=ports['udp_local'], udp_assistant=ports['udp_assistant'],
         udp_broadcast=ports['udp_broadcast'], udp_cmd=ports['udp_cmd'],
         enable_broadcast=not args.no_broadcast,
-        agg_ms=args.agg_ms, poll_ms=args.poll_ms)
+        agg_ms=args.agg_ms, poll_ms=args.poll_ms, protocol=protocol)
 
     # 模块：命令行 > 配置 > 默认全功能
     if args.modules:
@@ -1340,7 +1413,7 @@ def main() -> int:
             print(f'链路启动失败（界面仍可用，可稍后在网页里切换串口）: {exc}', flush=True)
     sync_mavlink()
 
-    save_config({**cfg, 'port': port or cfg.get('port', ''), 'baud': args.baud,
+    update_config({'port': port or cfg.get('port', ''), 'baud': args.baud, 'protocol': protocol,
                  'http_port': ports['http_port'],
                  'udp_base': ports['udp_cmd'],
                  'udp_last': [ports['udp_cmd'], ports['udp_local'],

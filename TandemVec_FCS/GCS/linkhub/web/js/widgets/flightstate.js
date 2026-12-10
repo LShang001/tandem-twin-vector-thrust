@@ -42,8 +42,8 @@ export default {
       const armed = raw === 1 || raw === 'True' ? true : raw === 0 || raw === 'False' ? false : raw;
       const fm = mode.flight_mode;
       const modeName = replay && 'armed' in mode ? null : MODE_NAMES[fm];
-      set(0, fm === undefined ? '—' : (modeName ?? `#${fm}`),
-        fm === undefined ? '' : (fm === 0 ? '' : 'ok'));
+      set(0, fm === undefined || fm === 255 ? '—' : (modeName ?? `#${fm}`),
+        fm === undefined || fm === 0 || fm === 255 ? '' : 'ok');
       set(1, typeof armed !== 'boolean' ? '—' : armed ? '已解锁' : '锁定',
         typeof armed !== 'boolean' ? '' : armed ? 'warn' : 'ok');
       set(2, att.fusion_sta === undefined ? '—'

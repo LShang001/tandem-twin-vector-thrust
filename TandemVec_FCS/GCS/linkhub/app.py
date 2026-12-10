@@ -76,6 +76,8 @@ class DesktopApp:
 
     # ---------- 服务 ----------
     def start_service(self) -> None:
+        if self.args.baud is None:
+            self.args.baud = int(self.cfg.get('baud') or 921600)
         ports = srv.resolve_ports(self.args, self.cfg)
         for key in ('udp_local', 'udp_assistant', 'udp_broadcast', 'udp_cmd'):
             override = getattr(self.args, key, None)
@@ -86,12 +88,13 @@ class DesktopApp:
             raise RuntimeError(f'端口 {self.http_port} 已被占用（可能已有实例在运行）')
 
         self.port, self.evidence = srv.resolve_serial(self.args, self.cfg)
+        protocol = srv.serial_protocol(self.args.protocol, self.cfg)
         self.core = LinkCore(
             port=self.port or 'auto', baud=self.args.baud,
             udp_local=ports['udp_local'], udp_assistant=ports['udp_assistant'],
             udp_broadcast=ports['udp_broadcast'], udp_cmd=ports['udp_cmd'],
             enable_broadcast=not self.args.no_broadcast,
-            agg_ms=self.args.agg_ms, poll_ms=self.args.poll_ms)
+            agg_ms=self.args.agg_ms, poll_ms=self.args.poll_ms, protocol=protocol)
 
         # 模块：命令行 > 配置 > 默认全功能（与 server.py 同一套规则）
         if self.args.modules:
@@ -116,14 +119,15 @@ class DesktopApp:
         srv.runtime['http_port'] = self.http_port
         srv.runtime['host'] = self.args.host
         srv.runtime['config'] = self.cfg
-        srv.save_config({
-            **self.cfg, 'port': self.port or self.cfg.get('port', ''),
-            'baud': self.args.baud, 'http_port': self.http_port,
+        srv.update_config({
+            'port': self.port or self.cfg.get('port', ''),
+            'baud': self.args.baud, 'http_port': self.http_port, 'protocol': protocol,
             'udp_base': self.core.udp_cmd,
             'udp_local': self.core.udp_local, 'udp_assistant': self.core.udp_assistant,
             'udp_broadcast': self.core.udp_broadcast, 'udp_cmd': self.core.udp_cmd,
             'modules': mod_result['modules'], 'profile': self.args.profile or '',
         })
+        srv.sync_mavlink()
 
         config = uvicorn.Config(srv.app, host=self.args.host, port=self.http_port,
                                 log_level='warning')
@@ -148,8 +152,10 @@ class DesktopApp:
         except Exception:
             pass
         try:
-            if self.core:
-                self.core.stop()
+            if srv.mavout:
+                srv.mavout.stop()
+            if srv.core:
+                srv.core.stop()
         except Exception:
             pass
 
@@ -188,7 +194,8 @@ class DesktopApp:
 def main() -> int:
     ap = argparse.ArgumentParser(description='UniGNC LinkHub 桌面版')
     ap.add_argument('--port', default='auto', help='串口名或 auto')
-    ap.add_argument('--baud', type=int, default=921600)
+    ap.add_argument('--baud', type=int, help='串口波特率，默认沿用上次选择')
+    ap.add_argument('--protocol', choices=srv.PROTOCOLS, help='串口输入协议，默认沿用上次选择')
     ap.add_argument('--host', default='0.0.0.0',
                     help='监听地址；默认 0.0.0.0 让手机/平板也能访问（只监听本机用 127.0.0.1）')
     ap.add_argument('--http-port', default='auto', help='本地窗口服务端口或 auto')

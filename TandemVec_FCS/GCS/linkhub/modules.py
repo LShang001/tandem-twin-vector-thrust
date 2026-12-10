@@ -37,16 +37,15 @@ DEPS: dict[str, list[str]] = {
 MODULES: dict[str, dict] = {
     'relay': {
         'name': '链路中转',
-        'desc': '独占串口，把 AnoCom 字节流分发给本机 GCS、本机匿名助手与局域网广播，'
-                '并保留 UDP→串口 的回程命令通道。这是本软件存在的理由，不可关闭。',
+        'desc': '独占串口，把匿名遥测发给本机 GCS、匿名助手与局域网。支持从原生 AnoCom 读取，'
+                '或从 MAVLink 转换。',
         'required': True,
         'default': True,
         'cost': '极低（只做字节搬运）',
     },
     'monitor': {
         'name': '遥测监控',
-        'desc': '按 AnoCom 帧切分与解码，维护全通道时序缓冲，向界面推送实时遥测。'
-                '关闭后读线程不再切帧解码，串口字节直接转发（纯中转模式）。',
+        'desc': '解码 AnoCom 或 MAVLink 遥测，维护时序缓冲并推送实时数据。',
         'required': False,
         'default': True,
         'cost': '中（切帧 + 解码 + 20 万点缓冲）',
@@ -100,8 +99,8 @@ MODULES: dict[str, dict] = {
     },
     'mavlink': {
         'name': 'MAVLink 输出',
-        'desc': '把 AnoCom 遥测翻译成 MAVLink v2 只读镜像（HEARTBEAT/ATTITUDE/'
-                'GLOBAL_POSITION_INT 等），供 QGC 等第三方地面站接入。',
+        'desc': '向 QGC 等地面站发送 MAVLink。AnoCom 输入提供只读遥测镜像，'
+                'MAVLink 输入保留原帧，可启用原帧回程。',
         'required': False,
         'default': False,
         'cost': '中（额外 UDP 出口）',

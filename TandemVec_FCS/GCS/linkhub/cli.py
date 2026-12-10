@@ -97,7 +97,10 @@ def _print(obj, as_json: bool) -> None:
 # ---------- 子命令 ----------
 def cmd_discover(a) -> int:
     try:
-        data = _get(a.url, f'/api/discover?probe={str(a.probe).lower()}&baud={a.baud}')
+        query = f'probe={str(a.probe).lower()}&baud={a.baud}'
+        if a.protocol:
+            query += '&protocol=' + a.protocol
+        data = _get(a.url, '/api/discover?' + query)
     except Exception:
         data = None
     if data is None:
@@ -105,7 +108,7 @@ def cmd_discover(a) -> int:
         serials = discovery.list_serial_ports()
         if a.probe:
             for item in serials:
-                item.update(discovery.probe_port(item['device'], a.baud))
+                item.update(discovery.probe_port(item['device'], a.baud, protocol=a.protocol or 'anocom'))
         data = {'ok': True, 'serial': serials, 'ipv4': discovery.local_ipv4s(),
                 'http_port': None, 'config_path': '(服务未运行，本地探测)'}
     if a.json:
@@ -235,7 +238,7 @@ def cmd_raw(a) -> int:
 
 
 def cmd_connect(a) -> int:
-    _print(_post(a.url, '/api/link/connect', {'port': a.port, 'baud': a.baud}), a.json)
+    _print(_post(a.url, '/api/link/connect', {'port': a.port, 'baud': a.baud, 'protocol': a.protocol}), a.json)
     return 0
 
 
@@ -419,12 +422,14 @@ def cmd_dbg(a) -> int:
 
 def cmd_mavlink(a) -> int:
     """@brief MAVLink 出口：状态 / 改端口 / 重启"""
-    if a.port is not None or a.targets is not None:
+    if a.port is not None or a.targets is not None or a.uplink is not None:
         body = {}
         if a.port is not None:
             body['port'] = a.port
         if a.targets is not None:
             body['targets'] = a.targets
+        if a.uplink is not None:
+            body['native_uplink'] = a.uplink
         d = _post(a.url, '/api/mavlink/config', body)
         _print(d if a.json else {'ok': d.get('ok'), 'port': d.get('status', {}).get('port')}, a.json)
         return 0 if d.get('ok') else 1
@@ -521,6 +526,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest='cmd', required=True)
 
     p = sub.add_parser('discover', help='发现串口/地址/端口')
+    p.add_argument('--protocol', choices=('anocom', 'mavlink'), help='探测协议')
     p.add_argument('--probe', action='store_true', help='实测每个串口的帧率')
     p.add_argument('--baud', type=int, default=921600)
     p.set_defaults(fn=cmd_discover)
@@ -556,6 +562,7 @@ def main() -> int:
     p = sub.add_parser('connect', help='切换串口')
     p.add_argument('port')
     p.add_argument('--baud', type=int, default=921600)
+    p.add_argument('--protocol', choices=('anocom', 'mavlink'), help='串口输入协议')
     p.set_defaults(fn=cmd_connect)
 
     p = sub.add_parser('config', help='查看/修改配置')
@@ -609,6 +616,7 @@ def main() -> int:
     p = sub.add_parser('mavlink', help='MAVLink 出口状态与控制')
     p.add_argument('--port', type=int, help='改监听端口并重启出口')
     p.add_argument('--targets', help='固定发送目标 ip:port,ip:port')
+    p.add_argument('--uplink', action=argparse.BooleanOptionalAction, help='允许 MAVLink 原帧回程')
     p.add_argument('--restart', action='store_true', help='重启出口')
     p.set_defaults(fn=cmd_mavlink)
 

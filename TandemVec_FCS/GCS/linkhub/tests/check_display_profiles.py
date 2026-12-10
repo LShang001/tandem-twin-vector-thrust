@@ -29,12 +29,16 @@ def main():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script("localStorage.setItem('linkhub.onboard','1')")
             layouts = {}
+            fail_sync = False
 
             def api(route):
                 name = route.request.url.split("/api/")[-1].split("?")[0]
                 response = {"ok": True}
                 if name == "layout":
                     if route.request.method == "POST":
+                        if fail_sync:
+                            route.fulfill(status=500, json={"ok": False, "error": "布局保存失败"})
+                            return
                         body = route.request.post_data_json
                         layouts[body["page"]] = body
                     response["layouts"] = layouts
@@ -78,6 +82,12 @@ def main():
             page.wait_for_timeout(750)
             assert layouts["telemetry.landscape"]["v"] == 0
             assert layouts["telemetry.portrait"]["items"]
+            fail_sync = True
+            trend.locator(".rz-se").press("ArrowDown")
+            expect(page.get_by_text("布局同步失败 · 布局保存失败")).to_be_visible()
+            local_height = trend.evaluate("el=>el.offsetHeight")
+            page.reload()
+            assert trend.evaluate("el=>el.offsetHeight") == local_height
             page.set_viewport_size({"width": 720, "height": 1152})
             page.goto(url + "/widget.html?w=trend")
             expect(ratio).to_have_text("100%")
@@ -85,7 +95,7 @@ def main():
             browser.close()
         finally:
             server.shutdown()
-    print("PASS: display scale, touch targets, rotation, scope reuse, layout restore and detached panel")
+    print("PASS: display profiles, layout restore, failed sync feedback and detached panel")
 
 
 if __name__ == "__main__":
