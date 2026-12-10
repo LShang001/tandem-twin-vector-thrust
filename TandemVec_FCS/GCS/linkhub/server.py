@@ -28,6 +28,7 @@ import secrets
 import struct
 import subprocess
 import time
+import threading
 from pathlib import Path
 import sys
 
@@ -49,7 +50,7 @@ from . import mavlink_out as MAV  # noqa: E402
 WEB_DIR = Path(__file__).resolve().parent / 'web'
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(exist_ok=True)
-APP_VERSION = '0.5.0'
+APP_VERSION = '0.5.1'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
@@ -145,6 +146,7 @@ def _linked():
 # ---------- MAVLink 出口 ----------
 # 模块开 → 起出口；模块关 → 停。GCS/QGC 连 udp:<本机IP>:14550 即可看到飞控。
 mavout: MAV.MavlinkOut | None = None
+_mav_lock = threading.Lock()      # 启停串行化：模块切换与 /api/mavlink/* 可能并发
 
 
 def _mav_targets(raw) -> list:
@@ -165,25 +167,26 @@ def _mav_targets(raw) -> list:
 def sync_mavlink() -> dict:
     """@brief 按模块开关与配置启停 MAVLink 出口（幂等）"""
     global mavout
-    want = bool(core and 'mavlink' in core.modules)
-    if want and (mavout is None or not mavout.running):
-        cfg = load_config()
-        port = int(cfg.get('mavlink_port') or 14550)
-        try:
-            mavout = MAV.MavlinkOut(core, port=port,
-                                    extra_targets=_mav_targets(cfg.get('mavlink_targets')))
-            mavout.start()
-            if mavout.port != port:
-                save_config({**cfg, 'mavlink_port': mavout.port})
-            print(f'MAVLink 出口已启动：udp 0.0.0.0:{mavout.port}', flush=True)
-        except Exception as exc:
+    with _mav_lock:
+        want = bool(core and 'mavlink' in core.modules)
+        if want and (mavout is None or not mavout.running):
+            cfg = load_config()
+            port = int(cfg.get('mavlink_port') or 14550)
+            try:
+                mavout = MAV.MavlinkOut(core, port=port,
+                                        extra_targets=_mav_targets(cfg.get('mavlink_targets')))
+                mavout.start()
+                if mavout.port != port:
+                    save_config({**cfg, 'mavlink_port': mavout.port})
+                print(f'MAVLink 出口已启动：udp 0.0.0.0:{mavout.port}', flush=True)
+            except Exception as exc:
+                mavout = None
+                print(f'MAVLink 出口启动失败：{exc}', flush=True)
+                return {'ok': False, 'error': str(exc)}
+        elif not want and mavout is not None:
+            mavout.stop()
             mavout = None
-            print(f'MAVLink 出口启动失败：{exc}', flush=True)
-            return {'ok': False, 'error': str(exc)}
-    elif not want and mavout is not None:
-        mavout.stop()
-        mavout = None
-        print('MAVLink 出口已停止（模块关闭）', flush=True)
+            print('MAVLink 出口已停止（模块关闭）', flush=True)
     return {'ok': True}
 
 
@@ -195,9 +198,11 @@ def api_mavlink():
         'clients': [], 'sent': {}, 'sent_age_s': {}, 'rx_pkts': 0,
         'tx_pkts': 0, 'tx_bytes': 0, 'home': None, 'error': '',
         'sysid': 1, 'compid': 1, 'rate_hz': 20, 'uptime_s': 0,
-        'extra_targets': [], 'enabled': False}
+        'extra_targets': [], 'enabled': False, 'errors': [],
+        'stale': True, 'link_age_ms': None}
     st['enabled'] = bool(core and 'mavlink' in core.modules)
-    st['udp_hint'] = f'QGC 连 udp:{runtime.get("http_port") and "本机IP"}:{st["port"]}'
+    # 连接串给完整形状，QGC 里直接粘：udp:<飞控所在机器IP>:<端口>
+    st['udp_hint'] = f'udp:<本机IP>:{st["port"]}'
     return {'ok': True, **st}
 
 

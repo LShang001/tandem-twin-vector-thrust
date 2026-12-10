@@ -50,8 +50,11 @@ export default {
       }
       last = d;
       const running = d.running;
+      const stale = !!d.stale;
       setText(q('state'), running
-        ? `运行中 · sysid ${d.sysid}/${d.compid} · ${d.rate_hz} Hz 基拍`
+        ? (stale
+          ? '运行中 · 链路中断（只发心跳，其余帧停发）'
+          : `运行中 · sysid ${d.sysid}/${d.compid} · ${d.rate_hz} Hz 基拍`)
         : (d.enabled ? '模块已开但出口未运行' : '模块未启用（设置 → 功能模块里打开 MAVLink 输出）'));
       setText(q('port'), `udp 0.0.0.0:${d.port}`);
       const cl = d.clients || [];
@@ -70,7 +73,11 @@ export default {
           <b>${sent[k]} 条${ages[k] !== undefined ? ` · ${ages[k]}s` : ''}</b></div>`)
         .join('');
       put(q('msgs'), rows || '<div class="hint">还没有发出消息</div>');
-      put(q('err'), d.error ? `<div class="alert warn">${esc(d.error)}</div>` : '');
+      put(q('err'), d.error
+        ? `<div class="alert bad">${esc(d.error)}</div>`
+        : (stale && running
+          ? `<div class="alert warn">链路 ${d.link_age_ms == null ? '从未' : Math.round(d.link_age_ms / 1000) + 's 无'}新帧：地面站只会看到心跳（CRITICAL），姿态/位置已停发，避免显示过时的假数据。</div>`
+          : ''));
       if (!q('newport').value) q('newport').value = d.port;
       if (!q('targets').value) q('targets').value = (d.extra_targets || []).join(',');
     };

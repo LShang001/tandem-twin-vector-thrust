@@ -182,5 +182,85 @@ class MavlinkOutContract(unittest.TestCase):
         self.assertTrue(isinstance(MO._PYMAVLINK_ERROR, str))
 
 
+class EdgeCases(unittest.TestCase):
+    """边界回归：断链不发假数据 / NaN 清洗 / 角度归一 / 端口顺延。"""
+
+    @staticmethod
+    def _run(core, port, seconds=1.6):
+        cli = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        cli.bind(('127.0.0.1', 0))
+        out = MO.MavlinkOut(core, port=port, rate_hz=20.0)
+        out.start()
+        sink = io.BytesIO()
+        hb = m2.MAVLink(sink)
+        hb.srcSystem = 255
+        hb.srcComponent = 190
+        hb.heartbeat_send(m2.MAV_TYPE_GCS, m2.MAV_AUTOPILOT_INVALID, 0, 0, 0, 3)
+        # 首拍没有客户端，先学地址再等几拍
+        real_port = out.port
+        cli.sendto(sink.getvalue(), ('127.0.0.1', real_port))
+        time.sleep(0.2)
+        cli.sendto(sink.getvalue(), ('127.0.0.1', real_port))
+        got = _collect(cli, seconds)
+        st = out.status()
+        out.stop()
+        cli.close()
+        return got, st
+
+    def test_stale_link_only_heartbeat(self):
+        """链路从未收到帧：只发心跳并标 CRITICAL，绝不发 0 值假姿态。"""
+        class DeadCore:
+            _last_rx_ms = 0.0
+
+            def telemetry(self):
+                return {}
+
+        got, st = self._run(DeadCore(), 14680)
+        self.assertIn('HEARTBEAT', got)
+        self.assertNotIn('ATTITUDE', got, f'断链却发了姿态：{sorted(got)}')
+        self.assertNotIn('RAW_IMU', got)
+        self.assertTrue(st['stale'])
+        self.assertEqual(got['HEARTBEAT'].system_status, m2.MAV_STATE_CRITICAL)
+
+    def test_nan_inf_sanitized_and_angles_wrapped(self):
+        """NaN/Inf 不能原样发出；越界航向归一化到 [-π, π]。"""
+        class BadCore:
+            _last_rx_ms = time.time() * 1000.0   # 链路新鲜
+
+            def telemetry(self):
+                return {'3': {'roll_deg': float('nan'), 'pitch_deg': float('inf'),
+                              'heading_deg': 999.0},
+                        '1': {'acc_x_ms2': float('nan'), 'gyro_y_dps': 1e9}}
+
+        got, st = self._run(BadCore(), 14681)
+        att = got.get('ATTITUDE')
+        self.assertIsNotNone(att, '未收到 ATTITUDE')
+        self.assertEqual(att.roll, 0.0)
+        self.assertEqual(att.pitch, 0.0)
+        self.assertTrue(-math.pi <= att.yaw <= math.pi, f'yaw 越界 {att.yaw}')
+        # 999° = 2×360° + 279°，归一到 [-π, π] 即 −81°
+        self.assertAlmostEqual(att.yaw, math.radians(-81.0), places=3)
+        imu = got.get('RAW_IMU')
+        self.assertIsNotNone(imu)
+        self.assertEqual(imu.xacc, 0)                    # NaN → 0
+        self.assertEqual(imu.ygyro, 32767)               # 1e9 钳到 int16 上限
+        self.assertEqual(st['errors'], [])
+
+    def test_port_taken_falls_back(self):
+        """端口被占必须真顺延（不靠 SO_REUSEADDR 假绑定）。"""
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        blocker.bind(('0.0.0.0', 14682))
+        try:
+            out = MO.MavlinkOut(FakeCore(TELE), port=14682, rate_hz=20.0)
+            out.start()
+            try:
+                self.assertNotEqual(out.port, 14682, '端口被占却没顺延')
+                self.assertGreater(out.port, 14682)
+            finally:
+                out.stop()
+        finally:
+            blocker.close()
+
+
 if __name__ == '__main__':
     unittest.main()
