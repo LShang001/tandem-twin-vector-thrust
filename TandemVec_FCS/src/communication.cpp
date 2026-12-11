@@ -1267,7 +1267,10 @@ void handleAnoCom()
         // ★ 2026-08-10 全面审查修复：GPS 遥测数据源按 nav_data_source 分流——
         //   INTERNAL 取 ubx 缓存，DETA100 取 Status/Geodetic 包（两模式不可混用）。
         const bool deta100_gnss = gps_deta100;
-        const bool gnss_data_fresh = deta100_gnss ? deta100_online : isGnssDataFreshForNav();
+        // 原始 GPS 遥测使用实机缓存。注入的新鲜度不能给真实缓存背书。
+        const bool gnss_data_fresh = deta100_gnss
+                                         ? deta100_online
+                                         : !g_hil_mode && isGnssDataFreshForNav();
         // GNSS 信息（按数据源取字段）
         int8_t fix_type = 0;
         uint8_t num_sat = 0;
@@ -3193,8 +3196,8 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       }
       else if (strcmp(line, "hil") == 0 || strncmp(line, "hil ", 4) == 0)
   {
-    // HIL 硬件在环开关：开启后 Serial8 不再当文本控制台，改收 DETA100 二进制帧，
-    // 并按 50Hz 回发 HIL 状态帧（0xAA 0x55 头）。Serial4 完全不受影响。
+    // HIL 硬件在环开关：Serial8 接收注入帧，按 50 Hz 回发状态帧。
+    // UART4 保留接收诊断，真实 GNSS 历元不进入 HIL 导航。
     const char *arg = line + 3;
     while (*arg == ' ')
     {
@@ -3214,10 +3217,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         // 清掉上一次会话的残留：GNSS 注入值、四路时间戳、解析器半帧。
         // 不清的话 hil off 再 hil on 时，第一拍会把旧位置当新历元灌进 EKF，
         // 而半帧残留会让首帧 CRC 对不上（最多丢一帧，但不该靠运气）。
-        g_hil_gnss = HilGnssInjection{};
+        resetHilGnssInput();
         g_hil_last_rc_ms = 0U;
         g_hil_last_imu_ms = 0U;
-        g_hil_last_gnss_ms = 0U;
         g_hil_last_baro_ms = 0U;
         hil_link::resetParser();
         isLinkUp = false;  // 等注入帧重新建立链路，不继承上一次的解锁态
@@ -3238,10 +3240,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       g_hil_mode = false;
       // 退出即清干净：残留的 GNSS 注入值与时间戳会让下一次 hil on 带上旧状态，
       // 半帧残留会让首帧解析错位。isLinkUp 一并复位，等真实接收机重新建立。
-      g_hil_gnss = HilGnssInjection{};
+      resetHilGnssInput();
       g_hil_last_rc_ms = 0U;
       g_hil_last_imu_ms = 0U;
-      g_hil_last_gnss_ms = 0U;
       g_hil_last_baro_ms = 0U;
       hil_link::resetParser();
       isLinkUp = false;

@@ -171,6 +171,30 @@ PVT/EOE，校验错误及队列溢出为 0，气压可疑标记恢复为 0。</p
 <p>本次板上验证覆盖真实 IMU、GNSS、气压计的采集，以及锁定状态下的 HIL
 链路和 CRSF 解析。ELRS 空口与 Serial1
 实接收、共轴机型匹配的板上动力学闭环、改版后实飞仍待验证。</p>
+<h3 id="gnss-来源隔离与单次消费回归">GNSS 来源隔离与单次消费回归</h3>
+<p>旧实现每个导航周期都给缓存中的注入 GNSS 生成新的时标。10 Hz 注入可被
+200 Hz
+的导航任务重复视为新观测。注入尚未开始或停发超时后，导航还会读取真实
+UART4 队列，可能掩盖预设的 GNSS
+失联。此前的板上结果保留为历史记录，闭环误差需用修正后的采样口径重新测量。</p>
+<p>改动后 UART4 在内置 GNSS 模式下继续解析 UBX/NMEA 并统计，HIL
+期间丢弃导航队列样本。Serial8
+注入按收帧时刻记录样本，一帧最多消费一次，超过 500 ms 无新帧按 GNSS
+失联处理。切换时清理观测标志和历元去重状态，已运行的 EKF 状态仍保留。HIL
+台架试验后应复位，再开始正常模式的实机验证。</p>
+<p>宿主全链路回放复用真实固件主循环、调度器、UART4 的 UBX 解析和 Serial8
+的 HIL 解析。判据覆盖 UART4 突发输入无积压、注入开始前隔离、10 Hz
+连续注入、2D 定位、停发恢复、退出后的首个真实历元。运行入口如下。</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">bash</span> TandemVec_FCS/test_host/fw_sil/fullstack/build_and_run_main.sh</span></code></pre></div>
+<p>全链路测试 14 项通过。HIL 中 UART4 突发的 8
+个物理历元均完成解析，导航队列无积压，溢出计数无新增。10 个注入的 3D
+历元使导航质检计数恰好增加 10。停发期间物理 GNSS
+仍输入，导航未消费其样本。恢复注入时质检计数加
+1，退出后收到新的物理历元时再加
+1。临时恢复旧的入队和重复消费行为后，同一回放检出了这两类故障。另通过
+NMEA 丢弃与恢复、500/501 ms 边界和时钟回绕的宿主测试。修正后的板上 GNSS
+断流和闭环响应待复测。</p>
 <h2 id="环境">环境</h2>
 <table>
 <thead>
@@ -769,14 +793,14 @@ GNSS 速度差分就读它，必报
 <code>--gnss</code>，所以一直没暴露；本轮加 <code>--gnss</code>
 验重连时立刻炸出来。</p>
 <h2 id="复现步骤">复现步骤</h2>
-<div class="sourceCode" id="cb9"><pre
-class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 从仓库根目录运行。板子接主机 COM13；先复位（pio upload 后有时停在 halt）</span></span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
-<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
-<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 从仓库根目录运行。板子接主机 COM13；先复位（pio upload 后有时停在 halt）</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
 <p>连跑两次不需要复位：第一次结束时 <code>close()</code> 会发
 <code>hil off</code> 并读回 <code>HIL OFF</code> 确认，第二次
 <code>open()</code> 的开头也会先补发一次以防上次异常退出。</p>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-11 22:24</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-11 23:03</footer></article></body>
 </html>

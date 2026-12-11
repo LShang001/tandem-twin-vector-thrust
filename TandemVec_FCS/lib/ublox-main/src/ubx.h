@@ -151,18 +151,26 @@ namespace bfs
     bool Pump();
     bool Pump(size_t max_bytes);
     bool Pump(size_t max_bytes, uint32_t receive_time_us);
+    // 解析和统计继续运行，按调用方选择是否将完整历元交给导航消费。
+    enum class EpochOutput { Queue, Discard };
+    bool Pump(size_t max_bytes, uint32_t receive_time_us, EpochOutput output);
     /* 从固定队列取出最早的一帧完整 epoch；队列空或入参为空时返回 false。 */
     bool PopEpoch(UbxEpoch *epoch);
+    // 切换消费来源时丢弃积压历元，保留解析上下文与累计诊断。
+    void DiscardPendingEpochs()
+    {
+      epoch_queue_head_ = 0;
+      epoch_queue_count_ = 0;
+    }
     /*
      * 清空 epoch 队列与“本历元已收到 PVT”标志。
      * 用途：DETA100 检测窗口/接收机自动配置期间会调用 Pump() 入队，但导航任务
      * 尚未启动；不清理会让上电后先消费最多 1.5 s 前的过期历元，并触发队列溢出。
-     * 只清队列状态，不改统计计数器（诊断仍保留累计值）。
+     * 同时清零启动阶段的队列溢出计数。
      */
     void ClearEpochQueue()
     {
-      epoch_queue_head_ = 0;
-      epoch_queue_count_ = 0;
+      DiscardPendingEpochs();
       eoe_ = false;
       pvt_ready_this_epoch_ = false;
       // 上电检测/配置期间没有消费者，溢出计数属于预期启动行为；清零后
@@ -380,7 +388,7 @@ namespace bfs
     /* NMEA 快照 → UbxEpoch（换算逻辑经宿主机回归测试验证，tools/nmea-host-test）。 */
     UbxEpoch MakeNmeaEpoch() const;
     /* kAuto/kNmea 下的 NMEA 兜底合成：快照新鲜 + 伪 tow 去重 +（kAuto 还需 UBX 失效）→ 入队。 */
-    bool TryPushNmeaEpoch();
+    bool TryPushNmeaEpoch(bool queue_output);
     /* 清空 NMEA 解析状态与快照（Reset 调用；不改变协议模式与配置）。 */
     void ResetNmea();
 

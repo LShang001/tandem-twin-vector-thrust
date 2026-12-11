@@ -154,9 +154,19 @@ inline DMAMUX_Channel_TypeDef sil_dmamux[16] = {};
 typedef struct
 {
   volatile uint32_t D2CFGR;
+  volatile uint32_t RSR;
 } RCC_TypeDef;
 inline RCC_TypeDef sil_rcc = {};
 #define RCC (&sil_rcc)
+// STM32H743 RCC_RSR 位定义，供 DBG rstcause 读写替身寄存器。
+#define RCC_RSR_RMVF       (1UL << 16)
+#define RCC_RSR_BORRSTF    (1UL << 21)
+#define RCC_RSR_PINRSTF    (1UL << 22)
+#define RCC_RSR_PORRSTF    (1UL << 23)
+#define RCC_RSR_SFTRSTF    (1UL << 24)
+#define RCC_RSR_IWDG1RSTF  (1UL << 26)
+#define RCC_RSR_WWDG1RSTF  (1UL << 28)
+#define RCC_RSR_LPWRRSTF   (1UL << 30)
 #ifndef RCC_D2CFGR_D2PPRE1
 #define RCC_D2CFGR_D2PPRE1 (7UL << 4)
 #endif

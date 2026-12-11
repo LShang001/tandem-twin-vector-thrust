@@ -12,6 +12,7 @@
  *            - `delay()` 时间推进钩子（推进虚拟时钟并触发 TIM8 tick），
  *              否则 `while(millis()-t0 < TIMEOUT)` 类等待永不退出。
  *          输出：setup/loop 是否返回、SPI 写寄存器次数、调度器统计可用性。
+ *          双串口回放验证真实 UBX 解析与 HIL 历元的切换、停发和复链。
  * @theory  N/A（装配与初始化流程验证）
  * @ref     src/main.cpp（setup 顺序、BFS_ADD_TASK 任务注册、while(1) 故障分支）
  * @frame   N/A
@@ -27,6 +28,9 @@
 #include "SPI.h"
 #include "ImuDevice.h"
 #include "task_scheduler.h"
+#include "hil_gnss_input.h"
+#include "navigation_task.h"
+#include "../sil_sensor_model.h"
 
 #include <cstdio>
 
@@ -72,6 +76,139 @@ void primeImuRegisters()
                              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
   for (uint8_t i = 0; i < 14; ++i) SPI.silSetReg(static_cast<uint8_t>(0x1F + i), frame[i]);
 }
+
+void stepMs(uint32_t elapsed_ms)
+{
+  for (uint32_t i = 0; i < elapsed_ms; ++i)
+  {
+    delay(1);
+    loop();
+  }
+}
+
+void feedConsole(const char *text)
+{
+  // 调试模式从数传口进入，HIL 的文本退出走实际注入口 Serial8。
+  (g_hil_mode ? Serial8 : Serial6).feed(
+      reinterpret_cast<const uint8_t *>(text), std::strlen(text));
+  stepMs(10);
+}
+
+void feedLiveGnss(uint32_t tow_ms)
+{
+  sil::UbxPvtFields pvt{};
+  pvt.itow = tow_ms;
+  pvt.lat_1e7 = 282000000;
+  pvt.lon_1e7 = 1129000000;
+  pvt.height_mm = pvt.h_msl_mm = 50000;
+  uint8_t frame[100];
+  const auto pvt_len = sil::BuildNavPvt(pvt, frame, sizeof(frame));
+  Serial4.feed(frame, pvt_len);
+  const auto eoe_len = sil::BuildNavEoe(tow_ms, frame, sizeof(frame));
+  Serial4.feed(frame, eoe_len);
+}
+
+template <size_t N>
+void feedHilFrame(uint8_t type, const uint8_t (&payload)[N])
+{
+  uint8_t frame[N + 6] = {hil_link::kHead0, hil_link::kHead1, type, N};
+  std::memcpy(frame + 4, payload, N);
+  const uint16_t crc = hil_link::crc16(frame + 2, N + 2);
+  frame[N + 4] = static_cast<uint8_t>(crc >> 8);
+  frame[N + 5] = static_cast<uint8_t>(crc);
+  Serial8.feed(frame, sizeof(frame));
+}
+
+void feedHilGnss(int8_t fix)
+{
+  // 与 Serial4 使用不同的卫星数，用导航快照辨认来源。
+  const double lat_rad = 0.492182848;
+  const double lon_rad = 1.970476823;
+  const float altitude_m = 50.0f;
+  const float accuracy[] = {1.0f, 1.5f, 0.1f};
+  uint8_t payload[hil_link::kUpGnssLen] = {};
+  std::memcpy(payload + hil_link::kGnssOffLat, &lat_rad, sizeof(lat_rad));
+  std::memcpy(payload + hil_link::kGnssOffLon, &lon_rad, sizeof(lon_rad));
+  std::memcpy(payload + hil_link::kGnssOffAlt, &altitude_m, sizeof(altitude_m));
+  std::memcpy(payload + hil_link::kGnssOffAcc, accuracy, sizeof(accuracy));
+  payload[hil_link::kGnssOffFix] = static_cast<uint8_t>(fix);
+  payload[hil_link::kGnssOffSv] = 18;
+  feedHilFrame(hil_link::kTypeUpGnss, payload);
+}
+
+void runHilMs(uint32_t elapsed_ms)
+{
+  const float imu[] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -9.793f};
+  uint8_t payload[hil_link::kUpImuLen];
+  std::memcpy(payload, imu, sizeof(payload));
+  for (uint32_t i = 0; i < elapsed_ms; i += 5)
+  {
+    feedHilFrame(hil_link::kTypeUpImu, payload);
+    stepMs(5);
+  }
+}
+
+void verifyGnssSourceSwitch()
+{
+  stepMs(100);
+  feedLiveGnss(40000);
+  stepMs(20);
+  check(isGnssInstantValidForNav() && gnss_status.last_tow_ms == 40000,
+        "正常模式消费真实 UART4 历元");
+  const auto count_before_hil = gnss_status.fix3d_count;
+  const auto pvt_before_hil = ubx.nav_pvt_count();
+  const auto overflow_before_hil = ubx.queue_overflow_count();
+
+  feedConsole("DBG\n");
+  feedConsole("hil on\n");
+  check(g_hil_mode, "真实控制台进入 HIL");
+  if (!g_hil_mode) return;
+  for (uint32_t i = 1; i <= 8; ++i)
+  {
+    feedLiveGnss(40000 + 100 * i);
+  }
+  runHilMs(25);
+  check(ubx.nav_pvt_count() == pvt_before_hil + 8 && ubx.pending_epoch_count() == 0 &&
+            ubx.queue_overflow_count() == overflow_before_hil,
+        "HIL 继续解析真实 UBX 突发输入，导航队列无积压或溢出");
+  check(!isGnssDataFreshForNav() && gnss_status.fix3d_count == count_before_hil,
+        "HIL 尚未注入 GNSS 时隔离真实定位");
+
+  for (uint32_t i = 0; i < 10; ++i)
+  {
+    feedHilGnss(3);
+    feedLiveGnss(40900 + 100 * i);
+    runHilMs(100);
+  }
+  check(isGnssInstantValidForNav() && gnss_status.fix3d_count == count_before_hil + 10 &&
+            gnss_status.last_obs_num_sv == 18,
+        "200 Hz 导航对 10 Hz 注入逐帧消费一次，并仅使用注入 GNSS");
+  feedHilGnss(2);
+  runHilMs(20);
+  check(isGnssDataFreshForNav() && !isGnssInstantValidForNav(),
+        "注入 2D 定位不可借用真实接收机的 3D 定位等级");
+
+  for (uint32_t i = 0; i < 6; ++i)
+  {
+    feedLiveGnss(41900 + 100 * i);
+    runHilMs(100);
+  }
+  check(!isGnssDataFreshForNav() && gnss_status.fix3d_count == count_before_hil + 10 &&
+            ubx.pending_epoch_count() == 0,
+        "注入停发超时后进入无 GNSS 路径，真实 UBX 继续进串口");
+  feedHilGnss(3);
+  runHilMs(30);
+  check(isGnssInstantValidForNav() && gnss_status.fix3d_count == count_before_hil + 11,
+        "注入恢复后只新增一帧有效历元");
+  feedConsole("hil off\n");
+  check(!g_hil_mode && !isGnssDataFreshForNav() && !gnss_status.has_obs && !g_is_unlocked,
+        "退出 HIL 清除注入快照并保持锁定");
+  feedLiveGnss(42500);
+  stepMs(40);
+  check(isGnssInstantValidForNav() && gnss_status.fix3d_count == count_before_hil + 12 &&
+            gnss_status.last_tow_ms == 42500 && gnss_status.last_obs_num_sv == 14,
+        "退出后首个新物理历元通过导航质检，无历史数据补灌");
+}
 }  // namespace
 
 int main()
@@ -103,6 +240,7 @@ int main()
   std::printf("  调度器 CPU 负荷 = %u‰，窗口 = %u ms\n", static_cast<unsigned>(cpu),
               static_cast<unsigned>(schedulerWindowMs()));
   check(cpu < 1000U, "调度器统计接口可用且负荷 < 100%");
+  verifyGnssSourceSwitch();
 
   std::printf("\n%s（失败 %d 项）\n", g_fail == 0 ? "=== 全部通过 ===" : "=== 存在失败 ===",
               g_fail);

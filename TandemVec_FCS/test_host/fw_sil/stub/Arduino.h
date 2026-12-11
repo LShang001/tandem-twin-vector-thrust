@@ -508,7 +508,9 @@ inline void yield() {}
 inline void noInterrupts() {}
 inline void interrupts() {}
 
-template <typename T> static T constrain(T v, T lo, T hi) {
+// Arduino 的 constrain 也允许字节类型的值配整数上下限。
+template <typename Value, typename Lower, typename Upper>
+static auto constrain(Value v, Lower lo, Upper hi) {
   return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 template <typename T> static T min(T a, T b) { return a < b ? a : b; }

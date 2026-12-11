@@ -801,8 +801,7 @@ extern uint32_t g_onboard_mav_rx_reject;  // 机载口拒收的上行帧累计�
 extern float estimated_height;
 extern float estimated_velocity;
 
-// HIL 硬件在环模式开关（2026-12-05）：Serial8 改收 DETA100 帧、回 HIL 状态帧。
-// 默认 false＝Serial8 仍是 DBG 控制台，Serial4 仍是真实传感器口，行为不变。
+// HIL 硬件在环模式开关：Serial8 改收 HIL 注入帧并回报状态。
 extern bool g_hil_mode;
 
 // HIL 遥控注入的最后一次收帧时刻（millis）。0 = 还没收到过。
@@ -814,23 +813,12 @@ extern uint32_t g_hil_last_rc_ms;
 // 旧值继续积分与控制，表现得像「系统很稳」。这种虚假收敛比明显发散更难发现，
 // 所以每一路都要有自己的新鲜度门限，不能只靠遥控超时兜底。
 extern uint32_t g_hil_last_imu_ms;
-extern uint32_t g_hil_last_gnss_ms;
 extern uint32_t g_hil_last_baro_ms;
 
-// HIL GNSS 注入。字段刻意与导航实际消费面对齐，不复制 UBX 全部诊断字段。
-// 单独定义而不是复用 hil_link::GnssFrame，是因为 state_data.h 被 hil_link.h 依赖，
-// 反向 include 会成环。
-struct HilGnssInjection
-{
-  bool valid;
-  double lat_rad;
-  double lon_rad;
-  float alt_wgs84_m;
-  float vn, ve, vd;
-  float horz_acc_m, vert_acc_m, spd_acc_mps;
-  int8_t fix, num_sv;
-};
-extern HilGnssInjection g_hil_gnss;
+class HilGnssInput;
+extern HilGnssInput g_hil_gnss;
+/// @brief 跨 HIL 会话切换时清除 GNSS 新鲜度、定位快照和历元去重状态。
+void resetHilGnssInput();
 extern float fused_north_pos, fused_north_vel;
 extern float fused_east_pos, fused_east_vel;
 

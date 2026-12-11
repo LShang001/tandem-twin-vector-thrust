@@ -17,7 +17,7 @@
  *              上摆角deg / 下摆角deg / 前电机% / 尾电机% / 差速 /
  *              roll(rad) / pitch(rad) / yaw(rad) / 高度m / 差速原始
  * @units   角速度 rad/s、加速度 m/s^2（含重力，机体系 FRD）
- * @note    只在 g_hil_mode 为真时由 Serial8 解析；Serial4 完全不受影响。
+ * @note    只在 g_hil_mode 为真时由 Serial8 解析；串口归属由主程序管理。
  *          HIL 模式下 Serial8 是二进制口，额外接受 ASCII 文本 "hil off" 退出
  *          （见 poll 的 WAIT_H0 分支）：没有这条通道，上位机断开后固件会一直
  *          停在 HIL 模式，只能断电复位才能重新接上。

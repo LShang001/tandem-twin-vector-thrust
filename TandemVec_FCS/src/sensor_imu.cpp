@@ -27,6 +27,7 @@
 
 #include "sensor_imu.h"
 #include "hil_link.h"     // HIL 注入链路
+#include "hil_gnss_input.h"
 #include "math_utils.h"
 #include "QuaternionMath.h"
 #include "imu_range.h"   // 量程常量：换 FS 时必须同步改这里
@@ -875,10 +876,9 @@ void handleImuTask()
     if (f.exit_requested)
     {
       g_hil_mode = false;
-      g_hil_gnss = HilGnssInjection{};
+      resetHilGnssInput();
       g_hil_last_rc_ms = 0U;
       g_hil_last_imu_ms = 0U;
-      g_hil_last_gnss_ms = 0U;
       g_hil_last_baro_ms = 0U;
       isLinkUp = false;  // 退出即断链，等真实接收机重新建立
       hil_crsf_active = false;
@@ -943,19 +943,7 @@ void handleImuTask()
     {
       // GNSS 注入：只做数据搬运，质量门限、降级融合、锚点重置全部走
       // navigation_task 的原逻辑，不因为来源是 HIL 而放宽任何判据。
-      g_hil_gnss.valid = true;
-      g_hil_gnss.lat_rad = f.gnss.lat_rad;
-      g_hil_gnss.lon_rad = f.gnss.lon_rad;
-      g_hil_gnss.alt_wgs84_m = f.gnss.alt_wgs84_m;
-      g_hil_gnss.vn = f.gnss.vn;
-      g_hil_gnss.ve = f.gnss.ve;
-      g_hil_gnss.vd = f.gnss.vd;
-      g_hil_gnss.horz_acc_m = f.gnss.horz_acc_m;
-      g_hil_gnss.vert_acc_m = f.gnss.vert_acc_m;
-      g_hil_gnss.spd_acc_mps = f.gnss.spd_acc_mps;
-      g_hil_gnss.fix = f.gnss.fix;
-      g_hil_gnss.num_sv = f.gnss.num_sv;
-      g_hil_last_gnss_ms = now_ms;
+      g_hil_gnss.publish(f.gnss, now_ms, micros());
     }
     // --- 四路独立的超时兜底 ---
     // 只停某一路时（例如上位机只停 IMU、遥控照发），飞控会拿冻结的旧值继续
@@ -978,13 +966,7 @@ void handleImuTask()
       imu_read_success = false;
       g_hil_last_imu_ms = 0U;
     }
-    if (hil_link::stale(now_ms, g_hil_last_gnss_ms, hil_link::kGnssTimeoutMs))
-    {
-      // GNSS 停发：撤销 valid，navigation_task 自动回落到无 GNSS 退化路径，
-      // 而不是每 5ms 把同一帧旧位置当新历元反复灌进 EKF。
-      g_hil_gnss.valid = false;
-      g_hil_last_gnss_ms = 0U;
-    }
+    g_hil_gnss.expire(now_ms);
     if (hil_link::stale(now_ms, g_hil_last_baro_ms, hil_link::kBaroTimeoutMs))
     {
       // 气压停发：清时间戳，让 navigation_task 的气压观测门控生效，

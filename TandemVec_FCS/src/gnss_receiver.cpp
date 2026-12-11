@@ -99,7 +99,14 @@ void prepareGnssReceiverForLoop()
 
 void pumpGnssReceiver()
 {
-  if (ubx.Pump(GNSS_PUMP_MAX_BYTES, micros()))
+  auto output = bfs::Ubx::EpochOutput::Queue;
+  if (g_hil_mode)
+  {
+    // 继续解析真实串口，保留诊断并防止 UART 积压；本会话仅用注入历元。
+    ubx.DiscardPendingEpochs();
+    output = bfs::Ubx::EpochOutput::Discard;
+  }
+  if (ubx.Pump(GNSS_PUMP_MAX_BYTES, micros(), output))
   {
     last_gnss_data_ms = millis();  // 记录最后 GNSS epoch 接收时间 (用于新鲜度判断)
   }

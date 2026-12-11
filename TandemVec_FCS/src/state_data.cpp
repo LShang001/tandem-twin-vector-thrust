@@ -26,6 +26,7 @@
  * @see     src/state_data.h、include/FlightCtrlParams.h、src/flight_control.cpp（遥测写入点）
  */
 #include "state_data.h"
+#include "hil_gnss_input.h"
 #include "TandemVec_Config.h"   // 引入唯一参数源，使 initial_mass 与 P.m 保持同步
 #include "ins_gravity_aid_noise.h" // BFS_ATT_AID_MODE_DEFAULT（运动段姿态辅助模式）
 
@@ -579,9 +580,8 @@ float estimated_height = 0.0f;
 bool g_hil_mode = false;
 uint32_t g_hil_last_rc_ms = 0;
 uint32_t g_hil_last_imu_ms = 0;
-uint32_t g_hil_last_gnss_ms = 0;
 uint32_t g_hil_last_baro_ms = 0;
-HilGnssInjection g_hil_gnss = {};
+HilGnssInput g_hil_gnss;
 float estimated_velocity = 0.0f;
 float fused_north_pos = 0.0f, fused_north_vel = 0.0f;
 float fused_east_pos = 0.0f, fused_east_vel = 0.0f;
@@ -633,6 +633,17 @@ const float GNSS_MAX_PDOP = 3.0f;
 const float GNSS_DOWNGRADE_MAX_SPD_ACC_MPS = 0.5f;
 const uint32_t GNSS_PUMP_MAX_BYTES = 512U;
 GnssRuntimeStatus gnss_status;
+
+void resetHilGnssInput()
+{
+  g_hil_gnss = HilGnssInput{};
+  last_gnss_data_ms = 0U;
+  last_gnss_nav_valid_ms = 0U;
+  gnss_status.has_measurement = false;
+  gnss_status.has_last_tow = false;
+  gnss_status.has_last_epoch_tow = false;
+  gnss_status.has_obs = false;
+}
 MagRuntimeStatus mag_status;
 bool g_heading_aiding_valid = false;
 float g_heading_aiding_age_s = -1.0f;

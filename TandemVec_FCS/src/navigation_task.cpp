@@ -51,7 +51,7 @@ void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us);
 #include "QuaternionMath.h"
 #include "imu_odr_config.h"   // IMU 采样率唯一真源（健康判据的期望速率由它派生）
 #include "accel_observer.h"   // 三轴运动加速度观测器（只读观测量，供上位机制导）
-#include "hil_link.h"         // HIL 注入的新鲜度判据（气压观测门控用 stale/kBaroTimeoutMs）
+#include "hil_gnss_input.h"   // 注入 GNSS 的历元与新鲜度
 
 #include "ins_gnss_dynamic_weight.h"
 #include "ins_rtk_vertical_trust.h"
@@ -626,6 +626,43 @@ static bool applyDowngradedGnssUpdate(const bfs::UbxEpoch &epoch,
 }
 
 
+/// @brief 取当前来源的一帧历元。HIL 缺帧或超时等同于 GNSS 不可用。
+static bool popNavigationGnssEpoch(bfs::UbxEpoch &epoch)
+{
+  if (!g_hil_mode)
+  {
+    return ubx.PopEpoch(&epoch);
+  }
+  const auto *sample = g_hil_gnss.take(millis());
+  if (!sample)
+  {
+    return false;
+  }
+
+  const auto &frame = sample->frame;
+  constexpr double kRadToDeg = 57.29577951308232;
+  epoch = bfs::UbxEpoch{};
+  epoch.lat_rad = frame.lat_rad;
+  epoch.lon_rad = frame.lon_rad;
+  epoch.lat_deg = frame.lat_rad * kRadToDeg;
+  epoch.lon_deg = frame.lon_rad * kRadToDeg;
+  epoch.alt_wgs84_m = frame.alt_wgs84_m;
+  epoch.alt_msl_m = frame.alt_wgs84_m;
+  epoch.north_vel_mps = frame.vn;
+  epoch.east_vel_mps = frame.ve;
+  epoch.down_vel_mps = frame.vd;
+  epoch.horz_acc_m = frame.horz_acc_m;
+  epoch.vert_acc_m = frame.vert_acc_m;
+  epoch.spd_acc_mps = frame.spd_acc_mps;
+  epoch.fix = frame.fix;
+  epoch.num_sv = frame.num_sv;
+  // 注入协议没有接收机 iTOW。每个样本使用固定的本地收帧时标。
+  epoch.pvt_tow_ms = sample->received_ms;
+  epoch.eoe_tow_ms = sample->received_ms;
+  epoch.receive_time_us = sample->received_us;
+  return true;
+}
+
 /**
  * @brief 判定 GNSS 数据是否新鲜（最近一帧导航数据未超时）
  * @return true=有新数据且在 GNSS_NAV_DATA_TIMEOUT_MS 窗口内
@@ -633,6 +670,10 @@ static bool applyDowngradedGnssUpdate(const bfs::UbxEpoch &epoch,
  */
 bool isGnssDataFreshForNav()
 {
+  if (g_hil_mode)
+  {
+    return g_hil_gnss.fresh(millis());
+  }
   if (last_gnss_data_ms == 0)
     return false;
   return (millis() - last_gnss_data_ms) <= GNSS_NAV_DATA_TIMEOUT_MS;
@@ -644,7 +685,8 @@ bool isGnssDataFreshForNav()
  */
 bool isGnssInstantValidForNav()
 {
-  return (ubx.fix() >= bfs::Ubx::FIX_3D) && isGnssDataFreshForNav();
+  const auto fix = g_hil_mode ? g_hil_gnss.fix() : ubx.fix();
+  return fix >= bfs::Ubx::FIX_3D && isGnssDataFreshForNav();
 }
 
 /**
@@ -2102,39 +2144,7 @@ void handleNavigationSystem()
   gnss_status.tow_mismatch_count = ubx.tow_mismatch_count();
 
   bfs::UbxEpoch gnss_epoch;
-  bool has_gnss_epoch = false;
-  if (g_hil_mode && g_hil_gnss.valid)
-  {
-    // HIL：用注入历元替代 UBX 队列。只换数据来源，
-    // 下游的质量门限/降级融合/锚点重置仍是同一份代码。
-    gnss_epoch = bfs::UbxEpoch{};
-    gnss_epoch.lat_rad = g_hil_gnss.lat_rad;
-    gnss_epoch.lon_rad = g_hil_gnss.lon_rad;
-    gnss_epoch.lat_deg = g_hil_gnss.lat_rad * 57.29577951308232;
-    gnss_epoch.lon_deg = g_hil_gnss.lon_rad * 57.29577951308232;
-    gnss_epoch.alt_wgs84_m = g_hil_gnss.alt_wgs84_m;
-    gnss_epoch.alt_msl_m = g_hil_gnss.alt_wgs84_m;
-    gnss_epoch.north_vel_mps = g_hil_gnss.vn;
-    gnss_epoch.east_vel_mps = g_hil_gnss.ve;
-    gnss_epoch.down_vel_mps = g_hil_gnss.vd;
-    gnss_epoch.horz_acc_m = g_hil_gnss.horz_acc_m;
-    gnss_epoch.vert_acc_m = g_hil_gnss.vert_acc_m;
-    gnss_epoch.spd_acc_mps = g_hil_gnss.spd_acc_mps;
-    gnss_epoch.fix = g_hil_gnss.fix;
-    gnss_epoch.num_sv = g_hil_gnss.num_sv;
-    // ★ pvt_tow_ms 必须每帧递增：gnssEpochPassesFullQuality 会拒掉 duplicate iTOW
-    //   （has_last_tow && pvt_tow_ms == last_tow_ms）。固定填 0 时只有第一帧
-    //   能进 EKF，之后全被当重复帧丢弃，表现就是 estimated_height 恒 0。
-    //   用 millis() 当毫秒时基；eoe_tow_ms 置等值避免 tow_mismatch。
-    gnss_epoch.pvt_tow_ms = millis();
-    gnss_epoch.receive_time_us = micros();
-    gnss_epoch.eoe_tow_ms = gnss_epoch.pvt_tow_ms;
-    has_gnss_epoch = true;
-  }
-  else
-  {
-    has_gnss_epoch = ubx.PopEpoch(&gnss_epoch);
-  }
+  const bool has_gnss_epoch = popNavigationGnssEpoch(gnss_epoch);
 #ifdef FW_SIL_REAL_NAV
   g_sil_nav_debug_gnss_epoch = has_gnss_epoch;
 #endif
@@ -2150,12 +2160,15 @@ void handleNavigationSystem()
     gnss_status.has_measurement = true;
     gnss_status.has_last_epoch_tow = true;
     gnss_status.last_epoch_tow_ms = gnss_epoch.pvt_tow_ms;
-    const InsGnssEpochTimeMapping time_mapping = InsGnssMapEpochToLocalTime(
-        gnss_epoch.pvt_tow_ms,
-        gnss_epoch.receive_time_us,
-        ubx.latest_epoch_tow_ms(),
-        ubx.latest_epoch_receive_time_us(),
-        static_cast<uint32_t>(BFS_NAVIGATION_GNSS_DELAY_S * 1000000.0f));
+    constexpr auto kBaseGnssDelayUs =
+        static_cast<uint32_t>(BFS_NAVIGATION_GNSS_DELAY_S * 1000000.0f);
+    // 注入历元的接收时刻已在本地时基上，参考真实接收机的 iTOW 会串源。
+    const InsGnssEpochTimeMapping time_mapping = g_hil_mode
+        ? InsGnssEpochTimeMapping{true, gnss_epoch.receive_time_us - kBaseGnssDelayUs}
+        : InsGnssMapEpochToLocalTime(
+              gnss_epoch.pvt_tow_ms, gnss_epoch.receive_time_us,
+              ubx.latest_epoch_tow_ms(), ubx.latest_epoch_receive_time_us(),
+              kBaseGnssDelayUs);
     if (time_mapping.valid)
     {
       gnss_time_mapping_valid = true;

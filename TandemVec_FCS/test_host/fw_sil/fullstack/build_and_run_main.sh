@@ -8,7 +8,7 @@
 # 用法（仓库根目录）：
 #   bash TandemVec_FCS/test_host/fw_sil/fullstack/build_and_run_main.sh
 # ============================================================
-set -u
+set -eu
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$ROOT" || exit 2
 
@@ -23,6 +23,12 @@ export CXXFLAGS="-std=c++17 -O0 -g -DTANDEMVEC_FIRMWARE -DBFS_REAL_UBX -DFW_SIL_
  -DARDUINO=10819 -Wno-address-of-packed-member -Wno-psabi \
  -DEIGEN_DONT_VECTORIZE -DEIGEN_DONT_PARALLELIZE \
  -DBFS_TASK_FRACTIONAL_INTERVALS -DBFS_DISABLE_IWDG"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # MinGW 默认位域布局会改变 CRSF 净荷，普通 COFF 的节数也装不下导航调试符号。
+    CXXFLAGS="$CXXFLAGS -mno-ms-bitfields -Wa,-mbig-obj"
+    ;;
+esac
 
 OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_main \
   src/main.cpp \

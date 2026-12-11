@@ -698,6 +698,31 @@ int main()
     CHECK(ubx.nmea_sentence_count() == 0, "NMEA 句子计数为 0");
   }
 
+  printf("== 用例28 NMEA 丢弃模式继续解析并阻止积压 ==\n");
+  ubx.SetProtocol(bfs::Ubx::GpsProtocol::kNmea);
+  ubx.Reset();
+  {
+    char sent[160];
+    makeNmea("GPGGA,100000.000,4250.5589,S,14718.5084,E,1,08,1.03,33.5,M,9.9,M,,",
+             sent, sizeof(sent));
+    serial.feed(sent);
+    serial.feed("\r\n");
+    CHECK(!ubx.Pump(512, g_sim_micros, bfs::Ubx::EpochOutput::Discard),
+          "丢弃模式无入队事件");
+    CHECK(ubx.nmea_gga_count() == 1 && ubx.nmea_epoch_count() == 1 &&
+              ubx.pending_epoch_count() == 0,
+          "保留 NMEA 解析和历元诊断，真实样本无积压");
+    advance_ms(1000);
+    CHECK(!ubx.Pump(512, g_sim_micros), "恢复入队模式时不重播丢弃的句子");
+    makeNmea("GPGGA,100001.000,4250.5589,S,14718.5084,E,1,08,1.03,33.5,M,9.9,M,,",
+             sent, sizeof(sent));
+    feedNmea(ubx, serial, sent);
+    bfs::UbxEpoch epoch;
+    CHECK(ubx.PopEpoch(&epoch) && epoch.pvt_tow_ms == 36001000U &&
+              ubx.queue_overflow_count() == 0,
+          "新句子恢复正常历元输出");
+  }
+
   printf("\n%s (失败 %d)\n", g_fail == 0 ? "全部通过" : "存在失败", g_fail);
   return g_fail;
 }

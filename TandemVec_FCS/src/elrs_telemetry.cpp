@@ -206,8 +206,8 @@ void sendElrsFlightModeData()
 void sendElrsGpsData()
 {
   if (!crsfTelemetryAllowed()) { return; }  // MAVLink 模式下 CRSF 遥测让位（见 rcMavTelemLoop）
-  // 复用遥测层同一判定逻辑
-  const bool gnss_data_fresh = isGnssDataFreshForNav();
+  // 仅回传真实 GPS，不能让 HIL 样本刷新 UBX 缓存的新鲜度。
+  const bool gnss_data_fresh = !g_hil_mode && isGnssDataFreshForNav();
   const bool gnss_valid = gnss_data_fresh && (ubx.fix() >= bfs::Ubx::FIX_3D);
 
   // 无有效定位时降到 1Hz。先判频率再看缓冲：因无缓冲而跳过的那一拍下一拍重试。

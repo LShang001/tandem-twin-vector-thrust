@@ -2,9 +2,10 @@
  * @file    hil_link_test.cpp
  * @brief   hil_link.h 纯逻辑的宿主单测（超时判定 / CRC / 帧解析边界）
  * @module  tools/hil/hil-link-test
- *
- * 只测不依赖硬件的部分：rcTimedOut 的边界与 millis 回绕、CRC 标准值、
- * 下行帧组装长度。需要 Uart 的部分（poll）用桩验证"坏帧不进、好帧进"。
+ * @details 检查超时和时钟回绕、GNSS 样本单次消费、CRC 标准值及下行帧长度。
+ *          用 UART 替身验证输入帧解析。
+ * @frame   FRD（IMU）、WGS84 LLA / NED（GNSS）。
+ * @units   ms、µs、rad、m、m/s、m/s²。
  *
  * 编译运行由 check_hil_link.py 驱动，或手动：
  *   g++ -O2 -std=c++14 -I ../../TandemVec_FCS/src hil_link_test.cpp -o hil_link_test.exe
@@ -26,6 +27,7 @@ struct Uart
 };
 
 #include "hil_link.h"
+#include "hil_gnss_input.h"
 
 static int g_fail = 0;
 
@@ -56,6 +58,28 @@ int main()
   // last 在回绕前，now 在回绕后，真实差值是 0x200 = 512 ms
   CHECK(hil_link::rcTimedOut(0x00000100u, 0xFFFFFF00u), "回绕后差值 512ms 判超时");
   CHECK(!hil_link::rcTimedOut(0x00000010u, 0xFFFFFFF0u), "回绕后差值 32ms 不超时");
+
+  printf("\n== HIL GNSS 缓冲、收帧时标和超时 ==\n");
+  {
+    HilGnssInput input;
+    hil_link::GnssFrame frame;
+    frame.valid = true;
+    input.publish(frame, 0xFFFFFF00u, 0xFFFFFFF0u);
+    CHECK(input.fresh(0x000000F4u), "millis 回绕后的恰好 500 ms 仍新鲜");
+    CHECK(!input.fresh(0x000000F5u), "millis 回绕后的 501 ms 超时");
+    input.expire(0x000000F5u);
+    CHECK(!input.take(0x000000F5u), "超时的待消费帧被清除");
+    input.publish(frame, 0u, 0u);
+    frame.num_sv = 19;
+    input.publish(frame, 1u, 987u);
+    const auto *sample = input.take(2u);
+    CHECK(sample && sample->frame.num_sv == 19 &&
+              sample->received_ms == 1u && sample->received_us == 987u,
+          "导航积压时只取最新样本及固定收帧时间");
+    CHECK(input.fresh(2u) && !input.take(2u), "样本只消费一次，链路仍新鲜");
+    input.publish(frame, 0u, 0u);
+    CHECK(input.fresh(0u) && input.take(0u), "零收帧时间也是有效时标");
+  }
 
   printf("\n== CRC16 标准值 ==\n");
   const uint8_t ccitt[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};

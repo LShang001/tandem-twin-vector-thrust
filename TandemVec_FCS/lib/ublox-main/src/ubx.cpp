@@ -256,7 +256,13 @@ namespace bfs
 
   bool Ubx::Pump(size_t max_bytes, uint32_t receive_time_us)
   {
+    return Pump(max_bytes, receive_time_us, EpochOutput::Queue);
+  }
+
+  bool Ubx::Pump(size_t max_bytes, uint32_t receive_time_us, EpochOutput output)
+  {
     pump_receive_time_us_ = receive_time_us;
+    const bool queue_output = output == EpochOutput::Queue;
     // 帧内超时：半帧悬挂（丢字节/断流）时，超过 50ms 没有新字节就复位
     // 状态机，避免把后续数据当成 payload 吞掉（审计 P1-3）。
     if (parser_state_ > 0 && last_rx_byte_us_ != 0 &&
@@ -287,7 +293,7 @@ namespace bfs
       {
         if (ProcessUbxByte(b))
         {
-          if (HandleValidMessage(true))  // 完整历元入队
+          if (HandleValidMessage(queue_output))
           {
             nmea_ubx_seen_ = true;      // kAuto 闸门：标记见过 UBX epoch
             last_ubx_epoch_us_ = micros();  // 记录最近 UBX epoch 时刻
@@ -308,7 +314,7 @@ namespace bfs
     // NMEA 兜底合成：kNmea 直接按快照合成；kAuto 需 UBX 失效窗口（内部判断）。
     if (nmea_enabled)
     {
-      TryPushNmeaEpoch();
+      TryPushNmeaEpoch(queue_output);
     }
     return queued_epoch_count_ != before_count;  // 本次是否至少入队了一个新 epoch
   }
@@ -939,7 +945,7 @@ namespace bfs
   //   - 800ms 节流：GGA/RMC 分属两句、时戳错开（u-blox 同秒、部分模块跨秒），
   //     双句若都触发合成会 2Hz 重复融合同一位置；节流后合成率 = 1Hz，
   //     且合成时刻快照已合并最近 GGA（位置）+ 最近 RMC（速度滞后 ≤1s）
-  bool Ubx::TryPushNmeaEpoch()
+  bool Ubx::TryPushNmeaEpoch(bool queue_output)
   {
     if (!nmea_snapshot_valid_)
     {
@@ -977,7 +983,10 @@ namespace bfs
     nmea_last_fused_tow_ms_ = nmea_snapshot_tow_ms_;
     nmea_epoch_seen_ = true;  // 先置标志再记时刻：micros()==0 时 `!=0` 判断会失效
     nmea_last_epoch_us_ = micros();
-    PushEpoch(MakeNmeaEpoch());
+    if (queue_output)
+    {
+      PushEpoch(MakeNmeaEpoch());
+    }
     nmea_epoch_count_++;
     return true;
   }

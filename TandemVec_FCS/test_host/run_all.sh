@@ -495,7 +495,12 @@ run_one "$NROOT/test_host/test_liquid_rocket_sil.cpp" lrsil ""
 #   此前 lib/CrsfSerial 在 test_host 下零覆盖，长度校验缺失这类缺口无法被发现。
 #   用 fw_sil/stub 的 HardwareSerial 注入合成字节流，时钟走 g_sil_time_us 虚拟推进。
 echo "---- 编译/运行 crsf_parse ----"
-if $CXX -std=$STD -O2 -DARDUINO \
+CRSF_EXTRA=""
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) CRSF_EXTRA="-mno-ms-bitfields" ;;
+esac
+# MinGW 默认的 MS 位域布局会把 CRSF 的 22 B 净荷扩大到 32 B。
+if $CXX -std=$STD -O2 -DARDUINO $CRSF_EXTRA \
   -I$NROOT/lib/CrsfSerial -I$NROOT/lib/crc8 -I$NROOT/test_host/fw_sil/stub \
   "$NROOT/test_host/test_crsf_parse.cpp" \
   "$NROOT/lib/CrsfSerial/CrsfSerial.cpp" "$NROOT/lib/crc8/crc8.cpp" \
