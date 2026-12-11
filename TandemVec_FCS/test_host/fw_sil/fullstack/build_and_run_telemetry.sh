@@ -41,6 +41,7 @@ OUT="$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_telemetry \
   src/flight_control.cpp \
   src/task_scheduler.cpp \
   src/sensor_peripheral.cpp \
+  src/sensor_baro.cpp \
   src/ubx_config.cpp \
   src/mavlink_bridge.cpp \
   src/mavlink_rc.cpp \

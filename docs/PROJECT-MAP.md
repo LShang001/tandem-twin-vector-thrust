@@ -99,7 +99,8 @@ TandemVec_FCS/
 │   ├── flight_control.cpp/.h   # 模式判定、姿态/速率环、控制分配、执行器 mix、故障监测、在线辨识
 │   ├── navigation_task.cpp/.h  # 15 状态 EKF、GNSS/光流/磁、延迟补偿、健康门控、重锚
 │   ├── sensor_imu.cpp/.h       # ICM42688、磁力计、IMU 健康、轴映射
-│   ├── sensor_peripheral.cpp/.h# DPS310、光流、TVC 角度、电池监测
+│   ├── sensor_baro.cpp/.h      # DPS310 初始化、采集、相对高度参考与诊断
+│   ├── sensor_peripheral.cpp/.h# 光流、测距、TVC 角度采集
 │   ├── state_data.cpp/.h       # 全局状态、PID 实例、gnc_tel 遥测结构；IMU 为 ImuDevice*
 │   ├── imu_factory.cpp/.h      # 按 FCS_IMU_MODEL_* 宏装配 ICM42688P / ICM45686 后端
 │   ├── ubx_config.cpp/.h       # UBX 接收机自动配置

@@ -559,9 +559,6 @@ extern bfs::Ekf15State nav_ekf;
 // 传感器原始数据滤波
 extern ComplementaryFilter accelXFilter, accelYFilter, accelZFilter;
 extern ComplementaryFilter gyroXFilter, gyroYFilter, gyroZFilter;
-extern ComplementaryFilter baro_altitude_filter;
-extern ComplementaryFilter temperature_filter;
-extern ComplementaryFilter pressure_filter;
 
 // 控制相关滤波
 extern ComplementaryFilter altitude_rate_target_filter;
@@ -696,7 +693,6 @@ extern uint32_t g_alloc_sat_count[4];
 extern float temperature_raw, pressure_raw;
 extern float temperature, pressure;
 extern float baro_altitude_raw, baro_altitude;
-extern float baro_altitude_offset;
 
 // 气压高度 EKF 融合遥测 (仅在 BFS_EKF_BARO_ALTITUDE_UPDATE 启用时更新)
 extern float baro_ekf_innovation_m;   // 最新创新项 (NED-D 方向, m)

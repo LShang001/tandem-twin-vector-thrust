@@ -29,6 +29,7 @@
 #include "FailsafeLinkLossPlan.h"  // 断链通道合成（纯函数，宿主测试共用同一份判据）
 #include "navigation_task.h"
 #include "sensor_peripheral.h"
+#include "sensor_baro.h"
 #include "sensor_imu.h"
 #include "mag_reference.h" // 站点磁偏运行时副本（DBG magdec，2026-11-07）
 #include "MAVLink.h"

@@ -39,12 +39,14 @@ SRC_DIR = FW / "src"
 SIL_STANDIN: dict[str, str] = {
     "sensor_imu.cpp": "test_host/fw_sil/fw_sil_stubs.cpp",
     "sensor_peripheral.cpp": "test_host/fw_sil/sil_sensor_model.h",
+    "sensor_baro.cpp": "test_host/fw_sil/sil_sensor_model.h",
     "ubx_config.cpp": "test_host/fw_sil/stub/ubx.h",
 }
 
 EXEMPT: dict[str, str] = {
     "sensor_imu.cpp": "IMU 驱动与校准链，需真实器件；SIL 用 fw_sil_stubs.cpp 注入理想 IMU",
-    "sensor_peripheral.cpp": "气压/磁/光流/激光等外设读取，需真实器件；SIL 由传感器模型注入",
+    "sensor_peripheral.cpp": "光流/测距与摆座角度等外设读取；SIL 由传感器模型注入",
+    "sensor_baro.cpp": "DPS310 板级采集；普通 SIL 由传感器模型注入，全链路目标链接真实采集模块",
     "imu_factory.cpp": "器件检测与实例化，需真实 SPI；SIL 不实例化驱动",
     "communication.cpp": "AnoCom/串口遥测，与算法无关；SIL 直接读内部状态量",
     "elrs_telemetry.cpp": "ELRS 串口回传适配；净荷由 test_host/test_crsf_telemetry_payload.cpp 独立验证",

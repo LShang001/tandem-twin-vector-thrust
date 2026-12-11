@@ -43,6 +43,7 @@
 #include "sensor_imu.h"        // IMU 传感器
 #include "imu_factory.h"       // IMU 型号装配层（任务名/日志用编译期型号名）
 #include "sensor_peripheral.h" // 外设传感器
+#include "sensor_baro.h"       // DPS310 初始化与采集任务
 #include "navigation_task.h"   // 导航与状态估计
 #include "ubx_config.h"        // UBX 接收机自动配置（2026-08-09）
 #include "flight_control.h"    // 飞行控制

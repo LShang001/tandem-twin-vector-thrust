@@ -38,7 +38,7 @@
 #include "math_utils.h"
 #include "navigation_task.h"
 #include "QuaternionMath.h"
-#include "sensor_peripheral.h"
+#include "sensor_baro.h"
 #include "sensor_imu.h"      // readIMUData()：GNC 前强制排空 IMU ring，保证用最新采样
 // 纵列双发矢量推力：推进正向映射 + 差速分配 + 物理模型逆解控制分配
 #include "TandemVec_Propulsion.h"

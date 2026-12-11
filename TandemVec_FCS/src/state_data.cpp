@@ -347,9 +347,6 @@ ComplementaryFilter accelXFilter(0.02f), accelYFilter(0.02f), accelZFilter(0.05f
 // 该滤波在 readIMUData 里按 ODR 每帧执行，是速率环里除输出/反馈滤波外的主要延迟项。
 // 若要按采样率自适应调整，属于独立任务，需实飞验证后再改，不在采样率切换范围内。
 ComplementaryFilter gyroXFilter(0.15f), gyroYFilter(0.15f), gyroZFilter(0.15f);    // 陀螺仪低通滤波 (alpha=0.15)
-ComplementaryFilter baro_altitude_filter(0.4f);                                    // 气压高度低通滤波 (alpha=0.4, 较快响应)
-ComplementaryFilter temperature_filter(0.1f);                                      // 温度低通滤波 (alpha=0.1)
-ComplementaryFilter pressure_filter(0.2f);                                         // 气压低通滤波 (alpha=0.2)
 
 // 控制相关滤波（★ alpha 唯一来源：kFlightCtrlParams §4.0）
 ComplementaryFilter altitude_rate_target_filter(0.3f);                                   // 垂直速度目标值滤波
@@ -491,7 +488,6 @@ uint32_t g_alloc_sat_count[4] = {0U, 0U, 0U, 0U};
 float temperature_raw = 0.0f, pressure_raw = 0.0f;
 float temperature = 0.0f, pressure = 0.0f;
 float baro_altitude_raw = 0.0f, baro_altitude = 0.0f;
-float baro_altitude_offset = 0.0f;
 
 // 气压高度 EKF 融合遥测
 float baro_ekf_innovation_m = 0.0f;

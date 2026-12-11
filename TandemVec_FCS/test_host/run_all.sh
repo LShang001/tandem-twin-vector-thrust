@@ -85,6 +85,7 @@ run_one "$NROOT/test_host/test_sil_vibration_isolator.cpp" iso "-I$NROOT/test_ho
 run_one "$NROOT/test_host/test_imu_health_monitor.cpp"  imuhealth ""
 run_one "$NROOT/test_host/test_ins_imu_saturation.cpp"   satq ""
 run_one "$NROOT/test_host/test_ins_baro_health.cpp"      baroh ""
+run_one "$NROOT/test_host/dps310_fifo_policy_test.cpp"   dpsfifo ""
 run_one "$NROOT/test_host/test_gnss_consistency.cpp"    gnssc ""
 run_one "$NROOT/test_host/test_vehicle_profile.cpp"     vp  ""
 run_one "$NROOT/test_host/test_generic_allocation.cpp"  ga  ""

@@ -17,6 +17,7 @@
  */
 #include "state_data.h"
 #include "flight_control.h"
+#include "sensor_baro.h"
 #include "FailsafeLinkLossPlan.h"  // 断链判据与固件共用同一份实现（勿在本文件重写）
 #include "ins_vibration_hf.h"      // InsHfVibrationMonitor（g_ins_hf_vibration 的定义需要完整类型）
 #include <cstdio>
@@ -54,9 +55,9 @@ Vector3 current_omega_dps_body_filtered(0.0, 0.0, 0.0);
 void setNavigationOriginFromLlaRad(double, double, double) {}
 #endif
 #endif
-// 全链路目标链接真实 src/sensor_peripheral.cpp 时由其提供该实现。
+// 全链路目标链接真实 src/sensor_baro.cpp；普通 SIL 从 plant 直接注入气压状态。
 #ifndef FW_SIL_REAL_IMU
-void resetBaroAltitudeReference() {}
+bool resetBaroAltitudeReference() { return false; }
 #endif
 
 // ★2026-11-12：flight_control.cpp GNC 前无条件调用 readIMUData() 排空 IMU ring
