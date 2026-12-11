@@ -23,12 +23,13 @@
  * @ref  CTL-001 §8.6（模式与安全联锁）；
  *       EdgeTX radio/src/telemetry/crossfire.cpp::FLIGHT_MODE_ID（文本截断规则）
  * @note 本文件不得包含 Arduino/串口/全局状态依赖，宿主测试直接编译。`Mode` 与
- *       `state_data.h` 的 `ControlMode` 同序，由 `src/communication.cpp` 的 static_assert
+ *       `state_data.h` 的 `ControlMode` 同序，由 `src/elrs_telemetry.cpp` 的 static_assert
  *       守住。
  */
 #ifndef BFS_ELRS_FLIGHT_MODE_TEXT_H
 #define BFS_ELRS_FLIGHT_MODE_TEXT_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -118,6 +119,14 @@ inline void buildFlightModeText(const FlightModeInput &in, char *out, std::size_
     }
   }
   out[len] = '\0';
+}
+
+/** @brief 生成零填充的固定长度 CRSF 模式净荷，可直接按字节比较和发送。 */
+inline std::array<char, kFlightModeFieldChars> buildFlightModePayload(const FlightModeInput &input)
+{
+  std::array<char, kFlightModeFieldChars> payload{};
+  buildFlightModeText(input, payload.data(), payload.size());
+  return payload;
 }
 
 }  // namespace elrs

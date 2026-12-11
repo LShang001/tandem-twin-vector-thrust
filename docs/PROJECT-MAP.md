@@ -90,7 +90,8 @@ TandemVec_FCS/
 │   ├── main.cpp                # setup/loop、任务注册、上电 DETA100/UBX 探测、IWDG
 │   ├── task_scheduler.cpp/.h   # TIM8 6.4 kHz 调度、分数 tick、[TASK]/[LOOP] 统计
 │   ├── task_scheduler_interval.h
-│   ├── communication.cpp/.h    # AnoCom 遥测、CRSF、MAVLink 切换、黑匣子、DBG 控制台、断链回调
+│   ├── communication.cpp/.h    # AnoCom、RC 输入、机载链路、黑匣子与 DBG 控制台
+│   ├── elrs_telemetry.cpp/.h   # ELRS/CRSF 传感器回传任务与跳帧诊断
 │   ├── mavlink_bridge.cpp/.h   # MAVLink 参数/命令/STATUSTEXT
 │   ├── ano_params.cpp/.h       # 参数注册表与在线读写
 │   ├── ano_vars.cpp/.h         # AnoVars 通用变量上报（0xF2/0xF3/NAMED_VALUE_FLOAT）
@@ -165,6 +166,11 @@ TandemVec_FCS/
 ├── sim-data/                   # 固件级仿真证据（coax-mc / liquid-mc / long-duration）
 └── .pio/                       # PlatformIO 构建目录（1181 文件，产物，勿手改）
 ```
+
+复用 CRSF 传感器净荷编码时，可直接包含 `TandemVec_FCS/include/CrsfTelemetryPayload.h`。
+它只依赖标准 C++，按接口参数的单位生成固定长度字节数组。`ElrsFlightModeText.h`
+提供 UniGNC 的模式文本与固定长度净荷。发送端负责帧类型、CRC 和传输，
+本固件由 `elrs_telemetry.cpp` 对接 Serial1 和调度器。
 
 ## 5. 文档 `docs/`
 

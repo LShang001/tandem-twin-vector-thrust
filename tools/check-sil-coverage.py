@@ -47,6 +47,7 @@ EXEMPT: dict[str, str] = {
     "sensor_peripheral.cpp": "气压/磁/光流/激光等外设读取，需真实器件；SIL 由传感器模型注入",
     "imu_factory.cpp": "器件检测与实例化，需真实 SPI；SIL 不实例化驱动",
     "communication.cpp": "AnoCom/串口遥测，与算法无关；SIL 直接读内部状态量",
+    "elrs_telemetry.cpp": "ELRS 串口回传适配；净荷由 test_host/test_crsf_telemetry_payload.cpp 独立验证",
     "mavlink_bridge.cpp": "MAVLink 桥，与算法无关；SIL 不启用",
     "mavlink_rc.cpp": "MAVLink RC 解析，协议层；由 test_host/test_mavlink_rc.cpp 直接编译覆盖，SIL 不启用该输入源",
     "rc_mav_telem.cpp": "MAVLink 遥测回传，只发帧、不改全局状态；SIL 不启用（注意：尚无宿主测试覆盖，改动该文件须补测）",

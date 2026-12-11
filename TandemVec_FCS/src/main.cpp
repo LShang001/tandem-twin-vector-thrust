@@ -46,7 +46,8 @@
 #include "navigation_task.h"   // 导航与状态估计
 #include "ubx_config.h"        // UBX 接收机自动配置（2026-08-09）
 #include "flight_control.h"    // 飞行控制
-#include "communication.h"     // 通信与遥测
+#include "communication.h"     // AnoCom、RC 输入、机载链路与调试
+#include "elrs_telemetry.h"  // ELRS 传感器回传
 #include "mavlink_bridge.h"    // MAVLink 双向（STATUSTEXT 事件桥接，2026-08-10）
 #include "can_bus.h"
 #include "ano_params.h"    // 参数注册表读写（上电加载持久化参数用）

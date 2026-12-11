@@ -34,6 +34,7 @@ OUT="$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_telemetry \
   src/main.cpp \
   src/state_data.cpp \
   src/communication.cpp \
+  src/elrs_telemetry.cpp \
   src/navigation_task.cpp \
   src/ano_params.cpp \
   src/ano_vars.cpp \

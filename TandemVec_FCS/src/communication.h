@@ -1,12 +1,13 @@
 /**
  * @file    communication.h
- * @module  固件/通信（AnoCom 遥测、CRSF/ELRS、MAVLink、黑匣子、DBG 控制台）
- * @brief   声明全部对外通信链路与调试控制台的入口函数
+ * @module  固件/通信（AnoCom、RC 输入、机载链路、黑匣子与调试控制台）
+ * @brief   声明地面站、RC 输入及机载链路的入口函数
  * @details 本头文件按链路分组声明：
- *          遥控：CRSF/ELRS 输入回调、通道转发、ELRS 回传传感器（电池/姿态/高度/模式/GNSS/变率/温度）；
+ *          遥控：CRSF/ELRS 输入回调与通道转发；
  *          遥测：AnoCom（200Hz 双环）与 MAVLink（DBG `proto` 二选一）、Serial5 上位机、
  *          Serial3/SD 黑匣子、Serial2 发动机；
- *          调试：DBG 控制台及其子命令（WS2812/GPIO/TIM4/Flash/MagCal/任务统计）。
+ *          ELRS 传感器回传入口单独见 elrs_telemetry.h；调试：DBG 控制台及其子命令
+ *          （WS2812/GPIO/TIM4/Flash/MagCal/任务统计）。
  *          不变量：所有下行发送前查 availableForWrite，缓冲不足整帧跳过，绝不阻塞控制环。
  * @theory  N/A（链路与协议声明，无理论模型）
  * @ref     PROTOCOL-001 §一~§六（AnoCom 帧格式与功能码）；COMM-001 §3（频率表）、
@@ -15,7 +16,8 @@
  * @units   帧内缩放见各帧发送点；函数参数注释里只写物理量单位（µs/deg/rad/s²）
  * @note    MAVLink 和 AnoCom 共用 Serial6，按互斥使用（`s_mav_active` 标志保证）；
  *          Serial6 波特率唯一来源为 state_data.h 的 `SERIAL6_BAUDRATE`（921600）。
- * @see     src/communication.cpp、src/ano_params.h、src/ano_vars.h、src/mavlink_bridge.h
+ * @see     src/communication.cpp、src/elrs_telemetry.h、src/ano_params.h、
+ *          src/ano_vars.h、src/mavlink_bridge.h
  */
 #pragma once
 #include "state_data.h"
@@ -124,6 +126,9 @@ uint8_t rcInputProto();
 /// @brief 运行时切换 RC 输入协议（切换后立即按断链处理，等新协议首帧重建链路）
 void rcInputSetProto(uint8_t proto);
 
+/** @brief 查询 Serial1 是否处于允许 CRSF 回传的协议模式。 */
+bool crsfTelemetryAllowed();
+
 /**
  * @brief 初始化发动机/数据转发串口
  *
@@ -181,54 +186,6 @@ void handleElrs();
  * - 通道10-16: 直接转发
  */
 void handleCrsf();
-
-/**
- * @brief ELRS 电池数据回传任务 (25Hz)
- *
- * 将氧压和GNSS状态映射到 CRSF 电池传感器协议字段：
- * - 电压字段 <- receivedP1 * 10
- * - 电流字段 <- receivedP2 * 10
- * - 容量字段 <- GNSS定位状态 * 10
- * - 剩余电量 <- receivedP1 * 10
- */
-void sendElrsBatteryData();
-
-/**
- * @brief ELRS 姿态回传任务 (25Hz)
- *
- * 将飞控姿态欧拉角映射到 CRSF ATTITUDE 协议字段，遥控器姿态球显示。
- */
-void sendElrsAttitudeData();
-
-/**
- * @brief ELRS 气压高度+垂直速度回传任务 (25Hz)
- *
- * 将 DPS310 气压高度和 EKF 垂直速度映射到 CRSF BARO_ALTITUDE 字段。
- */
-void sendElrsBaroAltitudeData();
-
-/**
- * @brief ELRS 飞行模式回传任务（100ms 轮询；文本变化即发，不变时 1Hz 保活）
- *
- * 把飞控实际生效的模式、解锁状态和降级标记写成文本，经 CRSF FLIGHT_MODE
- * 字段回传。文本规则见 include/ElrsFlightModeText.h。
- */
-void sendElrsFlightModeData();
-
-/**
- * @brief ELRS GNSS 位置回传任务（100ms 轮询；有 3D 定位 10Hz，否则 1Hz）
- *
- * 将 UBX GNSS 定位数据映射到 CRSF GPS 协议字段，遥控器地图/位置显示。
- */
-void sendElrsGpsData();
-
-/**
- * @brief ELRS 温度回传任务 (1Hz)
- *
- * 将 DPS310 气压计温度映射到 CRSF TEMP 协议字段（净荷只带 1 个温度槽）。
- * 垂直速度不单独发 VARIO 帧——BARO_ALTITUDE 帧已带，EdgeTX 两者同写一个传感器。
- */
-void sendElrsTempData();
 
 /**
  * @brief 电池电压采样任务 (10Hz)

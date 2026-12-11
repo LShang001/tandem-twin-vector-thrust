@@ -280,6 +280,7 @@ run_one "$NROOT/test_host/test_arm_gate.cpp"           armgate ""
 # ELRS 飞行模式回传文本（ElrsFlightModeText.h，纯平台无关——未解锁/实际模式/降级标记
 # 穷举 + 13 字符显示上限 + 缓冲边界；固件 sendElrsFlightModeData 与本测试共用同一份实现）：
 run_one "$NROOT/test_host/test_elrs_flight_mode_text.cpp" elrsfmt ""
+run_one "$NROOT/test_host/test_crsf_telemetry_payload.cpp" crsftel ""
 
 # DETA100 帧校验防回退（源码守卫：CRC16 比较不得再被注释、失败必须计入拒帧计数；
 # 该模块只能在 main.cpp 中包含，运行时行为由上板联调覆盖）：

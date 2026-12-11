@@ -40,6 +40,7 @@ OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_closedloop \
   src/imu_factory.cpp \
   src/sensor_peripheral.cpp \
   src/communication.cpp \
+  src/elrs_telemetry.cpp \
   src/ano_params.cpp \
   src/ano_vars.cpp \
   src/flight_control.cpp \
