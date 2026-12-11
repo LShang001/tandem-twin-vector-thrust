@@ -36,12 +36,12 @@ const auto payload = bfs::crsf::temperaturePayload(0, 24.5f);
 
 | 链路 | 已有驱动或接口 | 当前应用侧职责 |
 |---|---|---|
-| IMU | `ImuAbstraction` 提供只依赖标准头文件的 `ImuDevice.h`。`ICM42688`、`ICM45686` 提供 Arduino 后端。 | `imu_factory` 选择后端，`sensor_imu` 管 FIFO、时序和安装轴映射。其他应用可替换后端或直接使用驱动。 |
+| IMU | `ImuAbstraction` 提供只依赖标准头文件的 `ImuDevice.h`。`ICM42688`、`ICM45686` 提供 Arduino 后端。 | `imu_factory` 选择后端，`sensor_imu_init` 管启动配置，`sensor_imu` 管 FIFO、时序和安装轴映射。 |
 | 气压计 | `DPS310-Pressure-Sensor` 提供器件读数和高度计算。 | `sensor_baro` 管板载总线初始化、连续采样、滤波、相对高度参考和采集诊断。 |
-| GNSS | `ublox-main` 提供 UBX/NMEA 解码和历元队列。 | 入口分配串口资源，`ubx_config` 管接收机配置，`navigation_task` 决定量测何时进入滤波器。 |
+| GNSS | `ublox-main` 提供 UBX/NMEA 解码和历元队列。 | 主程序探测 DETA100 并决定串口归属，`gnss_receiver` 调用现有 `ubx_config` 并接入历元，`navigation_task` 决定量测何时进入滤波器。 |
 | 磁、光流、测距 | `MagSensor`、`MagCal`、`LQS48_Flow`、`MTF02P`。 | 应用选择探测路径、安装方向、标定存储及辅助导航策略。 |
 | 控制与导航 | `navigation-main` 已有独立 EKF 实现，各分配器有宿主验证入口。 | `flight_control`、`navigation_task` 管模式、量测接入、机型参数及状态发布。 |
-| 通信与记录 | `AnoComProtocol`、`CrsfSerial`、`MAVLink`、`W25N01GV` 分别提供协议或器件层实现。 | 应用管理串口互斥、带宽与日志调度，决定业务字段映射。 |
+| 通信与记录 | `AnoComProtocol`、`CrsfSerial`、`MAVLink`、`W25N01GV` 分别提供协议或器件层实现。 | `rc_receiver` 管 Serial1 的收发模式、通道和链路状态；其余串口互斥、带宽与日志调度由应用管理。 |
 | 板级基础设施 | TIM8 调度、看门狗、启动与故障记录、Flash 参数存储仍在固件。 | 复用算法时由目标板提供时钟、中断、总线和存储；输出、故障处理和保护由本机型应用负责。 |
 
 ## 后续迁移顺序

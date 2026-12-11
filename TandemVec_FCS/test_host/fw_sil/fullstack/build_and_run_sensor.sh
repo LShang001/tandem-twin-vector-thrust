@@ -3,7 +3,8 @@
 # 全链路数字孪生 · 阶段 P3：真实传感器模块 initImu() 上链路
 #
 # 链接的真实固件源码（一行不改）：
-#   src/sensor_imu.cpp       initImu / initMagnetometer / readIMUData / handleImuTask
+#   src/sensor_imu_init.cpp  initImu / initMagnetometer
+#   src/sensor_imu.cpp       readIMUData / handleImuTask
 #   src/imu_factory.cpp      型号装配
 #   src/state_data.cpp       全局状态与参数实例
 #   lib/ICM42688/src/*.cpp   真实芯片驱动
@@ -44,6 +45,7 @@ echo "== 编译全链路 sensor_imu 接线验证（增量）=="
 OUT="$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_sensor \
   src/state_data.cpp \
   src/sensor_imu.cpp \
+  src/sensor_imu_init.cpp \
   src/imu_factory.cpp \
   lib/ICM42688/src/ICM42688.cpp \
   lib/ICM42688/src/ICM42688_ImuDevice.cpp \

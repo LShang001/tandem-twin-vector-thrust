@@ -13,7 +13,7 @@
  */
 #include "elrs_telemetry.h"
 
-#include "communication.h"
+#include "rc_receiver.h"
 #include "CrsfTelemetryPayload.h"
 #include "ElrsFlightModeText.h"
 #include "math_utils.h"

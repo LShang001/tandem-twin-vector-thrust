@@ -1,8 +1,8 @@
 /**
  * @file    fs_sensor_main.cpp
  * @module  固件/全链路数字孪生（fs：真实传感器模块 initImu 接线验证）
- * @brief   让真实 `src/sensor_imu.cpp` 的 `initImu()` 在宿主跑通
- * @details 被测：`src/sensor_imu.cpp`（initImu / initMagnetometer / readIMUData /
+ * @brief   让真实固件的 `initImu()` 在宿主跑通
+ * @details 被测：`src/sensor_imu_init.cpp`（启动）和 `src/sensor_imu.cpp`（readIMUData /
  *          handleImuTask），**一行不改**地链接进来；配合真实 ICM 芯片驱动与
  *          宿主 SPI 寄存器级替身。
  *          输入：寄存器文件预置 WHO_AM_I；
@@ -10,7 +10,7 @@
  *                芯片 begin()（reset/WHO_AM_I/FSR/ODR/LPF）→ Madgwick 初始化；
  *          输出：返回码、IMU 指针、型号名、实际 ODR。
  * @theory  N/A（驱动/模块接线验证，不评估滤波精度）
- * @ref     src/sensor_imu.cpp（initImu 180 行起）、src/imu_factory.cpp、
+ * @ref     src/sensor_imu_init.cpp、src/imu_factory.cpp、
  *          lib/ICM42688/src/ICM42688_ImuDevice.cpp
  * @frame   N/A（本测试不解释姿态）
  * @units   Hz（ODR）
@@ -24,11 +24,13 @@
 #include "Arduino.h"
 #include "SPI.h"
 #include "sensor_imu.h"
+#include "sensor_imu_init.h"
 #include "imu_factory.h"
 #include "ImuDevice.h"
 #include "MagCalStore.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <unistd.h>
 
@@ -51,6 +53,12 @@ namespace magcal {
 bool storeSave(const MagCalParams &, uint16_t, float) { return true; }
 bool storeLoad(MagCalParams &) { return false; }
 }  // namespace magcal
+
+// 该目标只连接 IMU，若意外进入 HIL 的原始 RC 注入分支应使测试失败。
+void CrsfSerial::injectBytes(const uint8_t *, size_t)
+{
+  std::abort();
+}
 
 namespace
 {

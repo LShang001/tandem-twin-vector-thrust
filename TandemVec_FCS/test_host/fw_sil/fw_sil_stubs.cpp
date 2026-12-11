@@ -18,6 +18,7 @@
 #include "state_data.h"
 #include "flight_control.h"
 #include "sensor_baro.h"
+#include "rc_receiver.h"
 #include "FailsafeLinkLossPlan.h"  // 断链判据与固件共用同一份实现（勿在本文件重写）
 #include "ins_vibration_hf.h"      // InsHfVibrationMonitor（g_ins_hf_vibration 的定义需要完整类型）
 #include <cstdio>
@@ -70,13 +71,13 @@ bool resetBaroAltitudeReference() { return false; }
 bool readIMUData() { return true; }
 #endif
 
-// SIL 不链接 communication.cpp（其遥测/CRSF 依赖过重），这里提供链接替身。
+// 普通 SIL 不链接 rc_receiver.cpp，这里提供链接替身。
 // ★2026-10-31：断链/复链判据改为直接调用固件同一份实现
-//   `include/FailsafeLinkLossPlan.h`（`communication.cpp::linkDownCallback` 也调用它）。
+//   `include/FailsafeLinkLossPlan.h`（`rc_receiver.cpp::linkDownCallback` 也调用它）。
 //   此前这里手抄旧判据（CH5>1500 && CH3>1100、CH3 落 988），与固件不同源 ——
 //   真实导航 SIL 实际测到的是桩而不是固件行为，P1-2/P1-3 的修复在该 SIL 中不可见。
 //   现在两边共用同一纯函数，编译器保证不会再次漂移。
-// ★全链路目标链接真实 src/communication.cpp 时，这两个回调由其提供
+// ★全链路目标链接真实 src/rc_receiver.cpp 时，这两个回调由其提供
 //   （唯一真实实现），本桩必须让路，否则重复定义。
 #ifndef FW_SIL_REAL_IMU
 void linkUpCallback()

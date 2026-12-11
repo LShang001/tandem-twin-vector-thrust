@@ -33,10 +33,12 @@ fi
 
 OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_closedloop \
   src/main.cpp \
+  src/gnss_receiver.cpp \
   src/state_data.cpp \
   src/task_scheduler.cpp \
   src/navigation_task.cpp \
   src/sensor_imu.cpp \
+  src/sensor_imu_init.cpp \
   src/imu_factory.cpp \
   src/sensor_peripheral.cpp \
   src/sensor_baro.cpp \
@@ -48,6 +50,8 @@ OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_closedloop \
   src/ubx_config.cpp \
   src/mavlink_bridge.cpp \
   src/mavlink_rc.cpp \
+  src/rc_receiver.cpp \
+  src/rc_mav_telem.cpp \
   lib/ublox-main/src/ubx.cpp \
   lib/ublox-main/src/minmea.c \
   lib/AnoComProtocol/AnoComProtocol.cpp \

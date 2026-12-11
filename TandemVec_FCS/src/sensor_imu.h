@@ -1,9 +1,8 @@
 /**
  * @file    sensor_imu.h
  * @module  固件/传感器（IMU 与磁力计）
- * @brief   声明 IMU（ICM-42688-P / ICM-45686，编译期选定）与磁力计的初始化与高频采集接口
- * @details 输入：SPI/I2C 原始寄存器数据；处理：`initImu()` 按编译期选定型号配置滤波/量程并用
- *          静止均值初始化滤波器，`readIMUData()` 完成校准→低通→RUB→FRD→
+ * @brief   声明六轴 IMU 的运行态采集和姿态处理接口
+ * @details 输入：SPI/I2C 原始寄存器数据；处理：上电配置见 sensor_imu_init.h；`readIMUData()` 完成校准→低通→RUB→FRD→
  *          增量累加→FLU 适配→Madgwick→四元数修正→打包；
  *          输出：`IMU_Packet`（FRD, rad/s, m/s²）、`backup_ahrs_*`、
  *          `imu_delta_*` 双子样增量缓冲。磁力计经 MagSensor 统一探测并对齐 FRD。
@@ -18,34 +17,11 @@
  *          实机锚点，改前必须与实飞存档版逐字对照（见 TandemVec_FCS/AGENTS.md）
  * @note    本模块只维护 `backup_ahrs_*` 后台变量；`AHRS_Packet` 由导航输出桥统一
  *          写入，别在此处直接覆盖。磁力计馈入 Madgwick 的开关默认关闭。
- * @see     `sensor_imu.cpp`、`navigation_task.cpp`、`TandemVec_FCS/AGENTS.md`
+ * @see     `sensor_imu.cpp`、`navigation_task.cpp`、`sensor_imu_init.h`、`TandemVec_FCS/AGENTS.md`
  */
 #pragma once
 #include "state_data.h"
 #include "ImuRawChannel.h" // 原始值诊断通道类型（纯头文件、无外部依赖）
-
-/**
- * @brief 初始化磁力计（IST8310 / QMC5883L 自动探测）
- *
- * 启动 I2C2 总线 (400kHz，与气压计共用) 并通过 MagSensor 自动探测磁力计型号：
- * 优先 IST8310 (0x0E，本机默认硬件)，未命中则尝试 QMC5883L (0x0D)。
- * 磁力计通过 I2C2 总线 (PB11-SDA, PB10-SCL) 连接（2026-11-17 i2cscan 实测）。
- *
- * @return true 初始化成功, false 未检测到任何受支持的磁力计
- */
-bool initMagnetometer();
-
-/**
- * @brief 初始化 IMU（型号由 imu_factory 按编译期宏选定）
- *
- * 配置 SPI 总线并创建型号无关实例，设置：
- * - 加速度计: ±8G 量程，ODR 见 `imu_odr_config.h`（42688=2000 / 45686=1600 Hz 默认），50Hz 低通滤波
- * - 陀螺仪: ±2000°/s 量程，同上 ODR，100Hz 低通滤波
- * - 使用 100 个加速度样本初始化 Madgwick 滤波器
- *
- * @return 0 成功, 负值为错误码 (-1001: 数据读取超时)
- */
-int initImu();
 
 /**
  * @brief 读取并处理 IMU 数据 (核心数据处理函数)

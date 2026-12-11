@@ -75,6 +75,7 @@
 #include <Eigen/Dense>
 #ifdef FW_SIL_REAL_NAV
 #include "communication.h"
+#include "rc_receiver.h"
 #include "navigation_task.h"
 #include "sil_sensor_model.h"
 #include "missile_plant.h"

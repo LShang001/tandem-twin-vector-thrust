@@ -16,7 +16,7 @@
  *          旧判据在“已解锁 + 低油门 + 已离地”时判成地面 → 空中上锁；
  *          新判据必须判成空中，且 CH3 必须归中（AUTO 下定高），不能压 988。
  * @test    T1 真值表穷举；T2 通道不变量；T3 旧判据差异点；T4 通道越界防护
- * @see     include/FailsafeLinkLossPlan.h、src/communication.cpp::linkDownCallback
+ * @see     include/FailsafeLinkLossPlan.h、src/rc_receiver.cpp::linkDownCallback
  */
 #include <cmath>
 #include <cstdio>
@@ -194,19 +194,19 @@ static std::string readText(const char *rel)
 
 static void testSharedImplementation()
 {
-  const std::string comm = readText("src/communication.cpp");
+  const std::string comm = readText("src/rc_receiver.cpp");
   const std::string stubs = readText("test_host/fw_sil/fw_sil_stubs.cpp");
-  CHECK(!comm.empty(), "能读取 src/communication.cpp");
+  CHECK(!comm.empty(), "能读取 src/rc_receiver.cpp");
   CHECK(!stubs.empty(), "能读取 test_host/fw_sil/fw_sil_stubs.cpp");
   if (comm.empty() || stubs.empty()) return;
 
   CHECK(comm.find("computeLinkLossPlan") != std::string::npos,
-        "communication.cpp 必须调用共享断链判据 computeLinkLossPlan");
+        "rc_receiver.cpp 必须调用共享断链判据 computeLinkLossPlan");
   CHECK(stubs.find("makeLinkLossPlan") != std::string::npos ||
             stubs.find("computeLinkLossPlan") != std::string::npos,
         "SIL 桩必须调用共享断链判据（不得手抄旧逻辑）");
   CHECK(comm.find("raw_rc_values[2] > 1100") == std::string::npos,
-        "communication.cpp 不得残留旧判据 raw_rc_values[2] > 1100");
+        "rc_receiver.cpp 不得残留旧判据 raw_rc_values[2] > 1100");
   CHECK(stubs.find("raw_rc_values[2] > 1100") == std::string::npos,
         "SIL 桩不得残留旧判据 raw_rc_values[2] > 1100");
   std::printf("T4 固件/SIL 桩共用判据：完成\n");

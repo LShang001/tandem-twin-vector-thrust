@@ -119,5 +119,5 @@ private:
   uint8_t _sniff_len = 0;
 };
 
-/// 全局实例（协议切换由 communication.cpp 的 rcInputSetProto() 驱动）
+/// 全局实例（协议切换由 rc_receiver.cpp 的 rcInputSetProto() 驱动）
 extern MavlinkRc mavlinkRc;

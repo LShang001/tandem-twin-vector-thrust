@@ -88,6 +88,8 @@ TandemVec_FCS/
 ├── platformio.ini              # 机型、IMU、协议、用途组合和板载自检
 ├── src/                        # 固件主源码
 │   ├── main.cpp                # setup/loop、任务注册、上电 DETA100/UBX 探测、IWDG
+│   ├── gnss_receiver.cpp/.h    # 内置 GNSS 的 UART4 装配、接收机配置与历元接入
+│   ├── rc_receiver.cpp/.h      # Serial1 接收机、协议切换、通道、断复链与调试命令
 │   ├── task_scheduler.cpp/.h   # TIM8 6.4 kHz 调度、分数 tick、[TASK]/[LOOP] 统计
 │   ├── task_scheduler_interval.h
 │   ├── communication.cpp/.h    # AnoCom、RC 输入、机载链路、黑匣子与 DBG 控制台
@@ -100,6 +102,7 @@ TandemVec_FCS/
 │   ├── navigation_task.cpp/.h  # 15 状态 EKF、GNSS/光流/磁、延迟补偿、健康门控、重锚
 │   ├── sensor_imu.cpp/.h       # ICM42688、磁力计、IMU 健康、轴映射
 │   ├── sensor_baro.cpp/.h      # DPS310 初始化、采集、相对高度参考与诊断
+│   ├── sensor_imu_init.cpp/.h  # IMU/Mag 上电配置、标定加载及滤波状态初始化
 │   ├── sensor_peripheral.cpp/.h# 光流、测距、TVC 角度采集
 │   ├── state_data.cpp/.h       # 全局状态、PID 实例、gnc_tel 遥测结构；IMU 为 ImuDevice*
 │   ├── imu_factory.cpp/.h      # 按 FCS_IMU_MODEL_* 宏装配 ICM42688P / ICM45686 后端

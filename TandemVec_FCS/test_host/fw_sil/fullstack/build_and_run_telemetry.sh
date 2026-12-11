@@ -32,6 +32,7 @@ export CXXFLAGS
 echo "== 编译遥测帧验证（增量）=="
 OUT="$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_telemetry \
   src/main.cpp \
+  src/gnss_receiver.cpp \
   src/state_data.cpp \
   src/communication.cpp \
   src/elrs_telemetry.cpp \
@@ -45,7 +46,10 @@ OUT="$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_telemetry \
   src/ubx_config.cpp \
   src/mavlink_bridge.cpp \
   src/mavlink_rc.cpp \
+  src/rc_receiver.cpp \
+  src/rc_mav_telem.cpp \
   src/sensor_imu.cpp \
+  src/sensor_imu_init.cpp \
   src/imu_factory.cpp \
   lib/ICM42688/src/ICM42688.cpp \
   lib/ICM42688/src/ICM42688_ImuDevice.cpp \

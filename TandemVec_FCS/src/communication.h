@@ -1,9 +1,9 @@
 /**
  * @file    communication.h
- * @module  固件/通信（AnoCom、RC 输入、机载链路、黑匣子与调试控制台）
- * @brief   声明地面站、RC 输入及机载链路的入口函数
+ * @module  固件/通信（AnoCom、机载链路、黑匣子与调试控制台）
+ * @brief   声明地面站、通道转发及机载链路入口
  * @details 本头文件按链路分组声明：
- *          遥控：CRSF/ELRS 输入回调与通道转发；
+ *          遥控：CRSF 通道转发，接收机输入由 rc_receiver 处理；
  *          遥测：AnoCom（200Hz 双环）与 MAVLink（DBG `proto` 二选一）、Serial5 上位机、
  *          Serial3/SD 黑匣子、Serial2 发动机；
  *          ELRS 传感器回传入口单独见 elrs_telemetry.h；调试：DBG 控制台及其子命令
@@ -21,38 +21,6 @@
  */
 #pragma once
 #include "state_data.h"
-
-/**
- * @brief CRSF 通道数据回调
- *
- * 当 CRSF 接收到新的通道数据包时被调用。
- * 将 16 个通道的 PWM 值 (988-2012) 存入 raw_rc_values 数组。
- */
-void packetChannels();
-
-/**
- * @brief CRSF 遥控链路上线回调
- *
- * 遥控器与接收机建立连接时触发，设置 isLinkUp = true。
- */
-void linkUpCallback();
-
-/**
- * @brief CRSF 遥控链路断开回调 (失控保护)
- *
- * 遥控器与接收机断开连接时触发：
- * - 通道1/2/4 (Roll/Pitch/Yaw) 归中到 1500
- * - 其他通道归零到 988 (油门最低, 解锁关闭)
- */
-void linkDownCallback();
-
-/**
- * @brief CRSF 链路质量统计回调 (ELRS LQ/RSSI)
- *
- * ELRS 接收机 0x14 帧（LINK_STATISTICS）解析后触发，固件取 uplink LQ
- * 供 100Hz 灯效任务做弱信号渐进预警（早于 300ms 断链判定）。
- */
-void elrsLinkStatsCallback(crsfLinkStatistics_t *ls);
 
 /**
  * @brief 查询当前是否处于 DBG 调试模式
@@ -99,35 +67,6 @@ void receiveEngineData();
  * @return true 发送成功, false 发送失败
  */
 bool send_crsf_frame(uint16_t channels[RC_INPUT_MAX_CHANNELS]);
-
-/**
- * @brief 初始化 CRSF 遥控串口
- *
- * 配置 Serial1 (ELRS接收机): 420000 波特率, 8N1
- */
-void setup_crsf_uart();
-
-/**
- * @brief RC 输入协议分发（CRSF / MAVLink 二选一）
- *
- * 两条解析路径写同一组全局量（raw_rc_values / isLinkUp），控制层无感知。
- * 协议由编译期 BFS_RC_PROTO_MAVLINK 或 DBG `rcproto` 决定，二者互斥。
- *
- * 调用顺序：setup_crsf_uart()（配 Serial1 波特率）→ rcInputBegin() → 主循环 rcInputPoll()。
- */
-void rcInputBegin();
-
-/// @brief 主循环轮询：按当前协议把 Serial1 字节流交给 CRSF 或 MAVLink 解析器
-void rcInputPoll();
-
-/// @brief 当前 RC 输入协议（0=CRSF，1=MAVLink）
-uint8_t rcInputProto();
-
-/// @brief 运行时切换 RC 输入协议（切换后立即按断链处理，等新协议首帧重建链路）
-void rcInputSetProto(uint8_t proto);
-
-/** @brief 查询 Serial1 是否处于允许 CRSF 回传的协议模式。 */
-bool crsfTelemetryAllowed();
 
 /**
  * @brief 初始化发动机/数据转发串口

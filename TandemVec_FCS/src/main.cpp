@@ -40,14 +40,16 @@
 #include "state_data.h"        // 全局变量声明、枚举/结构体定义
 #include "math_utils.h"        // 纯数学工具函数 (inline header-only)
 #include "task_scheduler.h"    // 任务调度器
-#include "sensor_imu.h"        // IMU 传感器
+#include "sensor_imu.h"        // IMU 运行态采集
+#include "sensor_imu_init.h"   // IMU 与磁力计上电初始化
 #include "imu_factory.h"       // IMU 型号装配层（任务名/日志用编译期型号名）
 #include "sensor_peripheral.h" // 外设传感器
 #include "sensor_baro.h"       // DPS310 初始化与采集任务
 #include "navigation_task.h"   // 导航与状态估计
-#include "ubx_config.h"        // UBX 接收机自动配置（2026-08-09）
+#include "gnss_receiver.h"    // UART4 GNSS 装配与接收
 #include "flight_control.h"    // 飞行控制
-#include "communication.h"     // AnoCom、RC 输入、机载链路与调试
+#include "communication.h"     // 地面站、机载链路与调试
+#include "rc_receiver.h"      // 遥控接收机
 #include "elrs_telemetry.h"  // ELRS 传感器回传
 #include "mavlink_bridge.h"    // MAVLink 双向（STATUSTEXT 事件桥接，2026-08-10）
 #include "can_bus.h"
@@ -173,9 +175,7 @@ void setup()
 #define BFS_DBG_UART_BAUD 4000000
 #endif
   Serial8.begin(BFS_DBG_UART_BAUD); // UART8: USB Type-C 调试输出
-  // UART4 每次 begin 都会清 FIFOEN 并恢复框架默认 IRQ 优先级，统一在
-  // ubxGnssSerialBegin 内配置并重启接收；后续 UBX 探测/切速也走同一入口。
-  (void)ubxGnssSerialBegin(gpsSerialPort, 921600UL); // UART4: DETA100 IMU/GNSS 模块数据输入
+  beginGnssReceiverPort();
   Serial6.begin(SERIAL6_BAUDRATE);  // USART6: AnoCom/MAVLink 地面站通信 (波特率见 state_data.h SERIAL6_BAUDRATE)
   Serial5.begin(921600);           // UART5:  上位机轨迹规划接口 (921600 baud)
   // 与 UART4 同理：921600 下把上行串口 RX 中断提到最高优先级，避免高负载丢字节。
@@ -183,11 +183,7 @@ void setup()
   setup_transmitter_uart();        // USART2: 发动机控制器/数据转发 (921600 baud)
   opticalFlowSerial.begin(921600); // UART7:  光流传感器 (921600 baud)
 
-  ubx.Config(&gpsSerialPort); // 将 Serial4 绑定到 UBX 协议解析器 (默认路径，DETA100 检测通过后切换)
-  // GNSS 双协议（2026-08-09 库内实现）：kAuto = UBX 优先 + NMEA 兜底。
-  // 接收机仅 NMEA 输出（UBX 配置失败/非 u-blox 模块）时自动用 NMEA 合成 epoch。
-  // 运行时用 DBG `gpsproto` 查看/切换（含波特率）。
-  ubx.SetProtocol(bfs::Ubx::GpsProtocol::kAuto);
+  initGnssReceiverParser();
 
   // ====================================================================
   // 1.5 DETA100 上电自动检测
@@ -226,10 +222,7 @@ void setup()
       else
       {
         // 偶数轮: 泵入 UBX 协议，避免纯 UBX GNSS 接收机的数据被丢弃
-        if (ubx.Pump(GNSS_PUMP_MAX_BYTES, micros()))
-        {
-          last_gnss_data_ms = millis();
-        }
+        pumpGnssReceiver();
       }
       delay(1); // 让出 CPU，避免忙等
     }
@@ -242,68 +235,14 @@ void setup()
     }
   }
 
-  // ====================================================================
-  // 1.6 UBX 接收机自动配置（★2026-08-09，仅 INTERNAL 路径）
-  // ====================================================================
-  // Serial4 与 DETA100 共用——仅在确认 INTERNAL（无 DETA100）时配置接收机：
-  // 波特率探测（含出厂默认 9600 NMEA）→ CFG-PRT 切 921600 → CFG-RATE 10Hz →
-  // CFG-MSG NAV-PVT/NAV-EOE → 回读校验。失败不阻塞（回退"已预配置"模式）。
-  // 目标值见下方常量；详见 src/ubx_config.cpp 与 docs/reference/sparkfun-ublox-gnss。
-  if (nav_data_source == NavDataSource::INTERNAL)
-  {
-    // 921600 高速率；bad_pvt 的诊断要避免频繁 DBG 打印（会阻塞主循环导致
-    // Serial4 RX 缓冲溢出），静默窗口内测试才反映真实链路质量。
-    const uint32_t GPS_TARGET_BAUD = 921600UL;
-    const uint16_t GPS_NAV_RATE_MS = 100;    // 10Hz
-    const uint8_t  GPS_AIRBORNE_G = 4;       // Airborne<4g> 高机动，减接收机内部平滑延迟。
-    Serial8.println("[UBXCFG] Auto-configuring GNSS receiver...");
-    UbxConfigOptions cfg_opt = kUbxDefaultCfg;
-    cfg_opt.target_baud = GPS_TARGET_BAUD;
-    cfg_opt.nav_rate_ms = GPS_NAV_RATE_MS;
-    cfg_opt.airborne_g = GPS_AIRBORNE_G;
-    // ★2026-11-19：全量配置后固化到接收机 NVRAM。以前 persist=false，配置从不落盘，
-    //   接收机靠"上次被 u-center 配过"的状态凑合；换接收机/擦除后每次上电都要全量
-    //   重配（约 1.5 s），且开机快路径的"已验证"前提不牢。固化后：首次上电全量配置
-    //   并写 NVRAM，之后每次上电走快路径（仅 400 ms 验证），稳态零 NVRAM 写入。
-    cfg_opt.persist = true;
-    const UbxCfgResult cfg = ubxAutoConfig(gpsSerialPort, &cfg_opt);
-    Serial8.print("[UBXCFG] detect=");
-    Serial8.print(cfg.detected ? "YES" : "NO");
-    Serial8.print(" baud=");
-    Serial8.print(cfg.detected ? cfg.found_baud : 0);
-    Serial8.print(" fast=");
-    Serial8.print(cfg.fast_path ? "YES" : "NO");
-    Serial8.print(" prt=");
-    Serial8.print(cfg.prt_ok ? "OK" : "FAIL");
-    Serial8.print(" rate=");
-    Serial8.print(cfg.rate_ok ? "OK" : "FAIL");
-    Serial8.print(" msg=");
-    Serial8.print(cfg.msg_pvt_ok ? "OK" : "FAIL");
-    Serial8.print("/");
-    Serial8.print(cfg.msg_eoe_ok ? "OK" : "FAIL");
-    Serial8.print(" verify=");
-    Serial8.println(cfg.verify_ok ? "OK" : "FAIL");
-    // ★2026-11-03：检测窗口与配置轮询期间 Serial4 已积压大量 UBX 字节，且
-    // ubx.Pump() 把 epoch 入队但导航任务尚未启动；只清队列不够——导航启动后
-    // 第一次 Pump 会把积压字节重新解析成历元，再次填满容量 4 的队列（实测
-    // 上电 qovf=16）。先排空 UART RX，再 Reset 解析器状态/统计/队列。
-    while (gpsSerialPort.available() > 0)
-    {
-      (void)gpsSerialPort.read();
-    }
-    ubx.Reset();
-  }
+  configureInternalGnssReceiver();
 
   // ====================================================================
   // 2. CRSF 遥控协议初始化
   // ====================================================================
   // ★ 2026-11-25：不再直接 crsf.begin()——该库无参调用会用默认 420000 重开 Serial1，
   //   把 MAVLink 模式要求的 460800 覆盖掉。串口与波特率统一由 rcInputBegin() 负责。
-  rcInputBegin();                          // 初始化 RC 输入（按 rc_proto 选波特率，并绑定 MAVLink 解析器）
-  crsf.onPacketChannels = &packetChannels; // 注册通道数据回调 (接收到通道值时调用)
-  crsf.onLinkUp = &linkUpCallback;         // 注册链路建立回调
-  crsf.onLinkDown = &linkDownCallback;     // 注册链路断开回调 (触发失控保护)
-  crsf.onPacketLinkStatistics = &elrsLinkStatsCallback; // 注册链路质量回调 (LQ, 弱信号灯效)
+  rcInputBegin();
 
   // ====================================================================
   // 3. 硬件外设初始化
@@ -591,17 +530,7 @@ void setup()
   Serial8.println("VTVL_ElectricDualRotor_FC Initialized.");
   Serial8.println("System Setup Complete. Starting main loop...");
 
-  // ★2026-11-03：1.6 的排空之后还要初始化 Flash/CAN/传感器等数秒，期间
-  // Serial4 继续以 10 Hz 收数；若不在进 loop 前再排空，第一次 Pump 会把
-  // 十几帧积压一次解析，容量 4 的 epoch 队列仍会 qovf=16（实测）。
-  if (nav_data_source == NavDataSource::INTERNAL)
-  {
-    while (gpsSerialPort.available() > 0)
-    {
-      (void)gpsSerialPort.read();
-    }
-    ubx.ClearEpochQueue();
-  }
+  prepareGnssReceiverForLoop();
 
 #ifndef BFS_DISABLE_IWDG
   // 所有初始化完成后再启用看门狗（避免长初始化被 IWDG 误复位）
@@ -667,10 +596,7 @@ void loop()
   // 因此仅 INTERNAL 模式才泵入 UBX。
   if (nav_data_source != NavDataSource::DETA100)
   {
-    if (ubx.Pump(GNSS_PUMP_MAX_BYTES, micros()))
-    {
-      last_gnss_data_ms = millis();  // 记录最后 GNSS epoch 接收时间 (用于新鲜度判断)
-    }
+    pumpGnssReceiver();
   }
 
   // ====================================================================
