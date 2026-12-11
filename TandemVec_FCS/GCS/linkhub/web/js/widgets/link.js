@@ -9,7 +9,7 @@
 // 面板：链路状态（串口、帧率、分发端口、接入方式）
 // 骨架只建一次，tick 只写变化节点的文字：10Hz 整块重建 innerHTML 会闪屏、
 // 打断框选、重置面板内滚动，是"页面一直在刷新"观感的来源之一。
-import { num, esc, setText, put, copyText, toast } from '../core.js';
+import { num, esc, setText, put, copyText, toast, hasLiveStatus, setStale } from '../core.js';
 
 const ROWS = [
   ['port', '串口'], ['mode', '运行模式'], ['state', '链路状态'],
@@ -29,6 +29,8 @@ export default {
       + '<div data-k="copy" style="margin-top:6px"></div>';
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const render = () => {
+      // 与服务断开或快照停发时，下方数值是最后一拍的旧值：整块置灰并标「数据过期」
+      setStale(el, !hasLiveStatus());
       const s = ctx.state.status || {};
       const u = s.udp || {};
       const rec = s.record || {};
@@ -73,7 +75,9 @@ export default {
       toast(ok ? '已复制，去匿名助手粘贴' : '复制失败，请手动框选', ok ? '' : 'err');
     });
     const off = ctx.onTick(render);
+    // 链路可用性变化时 tick 可能已经停了，单独订阅才能及时置灰
+    window.addEventListener('linkavailability', render);
     render();
-    return () => off();
+    return () => { off(); window.removeEventListener('linkavailability', render); };
   },
 };

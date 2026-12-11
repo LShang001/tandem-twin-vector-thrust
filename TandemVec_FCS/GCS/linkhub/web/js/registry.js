@@ -44,19 +44,39 @@ export const WIDGETS = defs;
 
 // 运行时面板发现：服务端 /api/widgets 扫目录 + 插件声明，
 // 丢一个 widget 文件 / 插件目录即出现在「面板」菜单，无需改本注册表。
-export async function syncRemoteWidgets() {
+// 动态 import 只允许同源的 /plugins/ 与 /js/widgets/：插件声明的外站地址或 data:/blob: 一律拒绝
+function safeModuleUrl(url) {
   try {
-    const r = await fetch('/api/widgets');
-    const d = await r.json();
-    for (const w of (d.widgets || [])) {
-      if (!w.id || defs.some((x) => x.id === w.id)) continue;
-      defs.push({
-        id: w.id, name: w.name || w.id, group: w.group || '插件',
-        need: w.need || null, w: w.w || 4, h: w.h || 2, mod: w.url,
-      });
-    }
-  } catch (e) { /* 服务未就绪时用内置清单 */ }
-  return defs;
+    const u = new URL(String(url || ''), location.origin);
+    if (u.origin !== location.origin) return null;
+    if (!u.pathname.startsWith('/plugins/') && !u.pathname.startsWith('/js/widgets/')) return null;
+    if (!u.pathname.endsWith('.js')) return null;
+    return u.pathname + u.search;
+  } catch (e) { return null; }
+}
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+let remoteSync = null;
+export function syncRemoteWidgets() {
+  // 主窗口与独立窗都会调用；同一页面只拉一次，失败后允许下次重试
+  if (!remoteSync) {
+    remoteSync = (async () => {
+      const r = await fetch('/api/widgets');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      for (const w of (d.widgets || [])) {
+        if (!w.id || !SAFE_ID.test(w.id) || defs.some((x) => x.id === w.id)) continue;
+        const mod = safeModuleUrl(w.url);
+        if (!mod) { console.warn('忽略不在同源面板目录内的面板地址：', w.id, w.url); continue; }
+        defs.push({
+          id: w.id, name: String(w.name || w.id), group: String(w.group || '插件'),
+          need: w.need || null, w: Number(w.w) || 4, h: Number(w.h) || 2, mod,
+        });
+      }
+      return defs;
+    })().catch((e) => { remoteSync = null; return defs; /* 服务未就绪时用内置清单 */ });
+  }
+  return remoteSync;
 }
 
 export function widgetDef(id) {
@@ -66,7 +86,10 @@ export function widgetDef(id) {
 export async function loadWidget(id) {
   const def = widgetDef(id);
   if (!def) throw new Error(`未知面板：${id}`);
-  if (!cache.has(id)) cache.set(id, import(def.mod));
+  if (!cache.has(id)) {
+    // 加载失败不缓存失败的 Promise，下次挂载时可重试
+    cache.set(id, import(def.mod).catch((e) => { cache.delete(id); throw e; }));
+  }
   const mod = await cache.get(id);
   return mod.default || mod;
 }

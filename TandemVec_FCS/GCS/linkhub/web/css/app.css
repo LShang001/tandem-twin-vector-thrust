@@ -1,5 +1,5 @@
 /* ============ 主题变量 ============ */
-:root{--att-h:340px;--chart-h:118px;--nav-w:216px}
+:root{--chart-h:118px;--nav-w:216px}
 :root, html[data-theme="dark"]{
   --bg:#060911; --card:#0d1422; --card-2:#0a101c; --card-border:rgba(255,255,255,.065);
   --line:rgba(255,255,255,.065); --line-2:rgba(255,255,255,.10);
@@ -24,7 +24,7 @@ html[data-theme="light"]{
 *{box-sizing:border-box}
 /* 数据区允许框选复制；只有拖拽把手/标题栏/菜单禁止选择，避免拖动时误选 */
 ::selection{background:color-mix(in srgb,var(--cyan) 35%,transparent);color:var(--text)}
-.metric b,.kv b,.ang b,.state-chip b,.tl-item b{cursor:copy}
+.metric b,.kv b,.ang b,.state-chip b{cursor:copy}
 html,body{margin:0;height:100%;overflow-x:hidden;max-width:100%}
 body{
   background:
@@ -73,8 +73,6 @@ body.side-resizing,body.side-resizing *{cursor:col-resize!important;user-select:
 .nav-item:hover{background:var(--hover);color:var(--text)}
 .nav-item.on{background:var(--side-active);color:var(--text);border-color:var(--line-2);font-weight:600}
 .nav-item .ico{width:18px;height:18px;flex:none;opacity:.85}
-.nav-item .tag{margin-left:auto;font:10.5px var(--mono);color:var(--dim);
-  border:1px solid var(--line);border-radius:999px;padding:1px 6px}
 .nav-group{margin:12px 10px 4px;font-size:10.5px;letter-spacing:1.2px;
   text-transform:uppercase;color:var(--dim);padding-left:11px}
 .side-foot{padding:12px 14px;border-top:1px solid var(--line);display:flex;
@@ -84,35 +82,25 @@ body.side-resizing,body.side-resizing *{cursor:col-resize!important;user-select:
   border-radius:999px;padding:3px 9px;white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;max-width:130px}
 .ver{font:11px var(--mono);color:var(--dim)}
-/* 作者署名：侧栏脚部常显；窄屏侧栏收进抽屉后改在每页工具条右端显示 */
+/* 作者署名：侧栏脚部常显 */
 .author{font:11px var(--mono);color:var(--dim);letter-spacing:.4px;white-space:nowrap}
 .author:hover{color:var(--cyan)}
-.wb-author{display:none;margin-left:2px}
-@media (max-width:1000px){.wb-author{display:inline}}
-/* 全局缩放行：− 百分比 + 重置 */
-.wb-scale{display:flex;align-items:center;gap:8px;cursor:default}
-.wb-scale b{font:600 12px var(--mono);color:var(--text);min-width:44px;text-align:center}
-.wb-scale .mini{min-height:26px;min-width:26px}
 .main{display:flex;flex-direction:column;min-width:0;height:100%;min-height:0}
+/* 顶栏的 display / 间距 / 内边距统一由 workbench-polish.css 给出，这里只留外观 */
 .top{
-  display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px 20px;
+  flex-wrap:wrap;
   border-bottom:1px solid var(--line);flex:none;
   background:color-mix(in srgb,var(--bg) 78%,transparent);
   backdrop-filter:blur(14px);position:relative;z-index:20;
 }
 .icon-btn{display:none;background:transparent;border:1px solid var(--line-2);
   border-radius:9px;padding:6px;color:var(--text);cursor:pointer}
+/* 工作台挂载后由 layout.js 以内联样式写入细网格列数；挂载前（加载中、页面报错）按单列显示 */
 .content{padding:16px 20px 24px;display:grid;gap:14px;min-width:0;
-  grid-template-columns:minmax(320px,4fr) minmax(430px,6fr) minmax(300px,4fr);align-content:start;
+  grid-template-columns:minmax(0,1fr);align-content:start;
   flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
-.content.single{grid-template-columns:minmax(0,1fr)}
-.content.duo{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 
 /* ============ 通用控件 ============ */
-.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;
-  border:1px solid var(--line-2);background:var(--chip);
-  font:12px/1 var(--mono);color:var(--muted);white-space:nowrap}
-.pill b{color:var(--text);font-weight:600}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--dim);flex:none}
 .dot.on{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 18%,transparent)}
 .dot.warn{background:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 18%,transparent)}
@@ -141,11 +129,11 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .card{background:linear-gradient(180deg,var(--card),var(--card-2));
   border:1px solid var(--card-border);border-radius:var(--r);
   box-shadow:var(--shadow);overflow:hidden;min-width:0}
-.card>.hd{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 14px;border-bottom:1px solid var(--line)}
+/* 标题栏与内容区的内边距在下方「统一信息层级」一节集中定义 */
+.card>.hd{display:flex;align-items:center;border-bottom:1px solid var(--line)}
 .card>.hd h3{margin:0;font-size:12px;letter-spacing:1.3px;text-transform:uppercase;
   color:var(--muted);font-weight:600}
 .card>.hd .spacer{flex:1}
-.card>.bd{padding:12px 14px}
 .full{grid-column:1/-1}
 .page-title{grid-column:1/-1;display:flex;align-items:baseline;gap:12px;margin:2px 0 -4px}
 .page-title h2{margin:0;font-size:18px;font-weight:650;white-space:nowrap}
@@ -170,19 +158,9 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .ang b{font:600 22px/1.15 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
 .ang b i{font-style:normal;font-size:12px;color:var(--muted);margin-left:2px}
 .att-angles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
-.att-wrap{position:relative;display:flex;flex-direction:column;
-  height:calc(100% - 68px);min-height:110px}
-.att3d{width:100%;flex:1;min-height:120px;display:block}
-.att-badge{position:absolute;left:12px;top:12px;display:flex;gap:7px;flex-wrap:wrap}
+/* 姿态 3D 的 .att-wrap / .att3d 只在 widgets.css 定义，避免两处高度规则互相抵消 */
 
 /* ============ 图表 ============ */
-.charts{display:grid;grid-template-columns:1fr;gap:12px}
-.chart-box{background:var(--chart);border:1px solid var(--line);border-radius:12px;padding:9px 11px 6px}
-.chart-top{display:flex;align-items:center;gap:10px;margin-bottom:4px}
-.chart-top b{font-size:10.5px;letter-spacing:1.1px;color:var(--muted);text-transform:uppercase;font-weight:600}
-.legend{display:flex;gap:11px;margin-left:auto;font:11px var(--mono);color:var(--dim);flex-wrap:wrap}
-.legend span{display:inline-flex;align-items:center;gap:4px}
-.legend i{width:8px;height:8px;border-radius:2px;display:inline-block}
 canvas.chart{width:100%;height:var(--chart-h);display:block}
 
 /* ============ 表格与列表 ============ */
@@ -263,6 +241,8 @@ tr.prow:hover{background:color-mix(in srgb,var(--cyan) 7%,transparent);cursor:po
 .switch input:checked+span{background:var(--cyan)}
 .switch input:checked+span::after{transform:translateX(16px)}
 .switch input:disabled+span{opacity:.5;cursor:not-allowed}
+/* 真实 input 宽高为 0，键盘焦点画在轨道上 */
+.switch input:focus-visible+span{outline:2px solid var(--cyan);outline-offset:2px}
 .profile-row{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
 .profile{flex:1 1 200px;background:var(--metric);border:1px solid var(--line);
   border-radius:12px;padding:12px 14px;cursor:pointer;text-align:left;transition:.15s}
@@ -289,7 +269,7 @@ tr.prow:hover{background:color-mix(in srgb,var(--cyan) 7%,transparent);cursor:po
 .widget .hd{cursor:grab;user-select:none;touch-action:pan-y}
 .widget .hd:active{cursor:grabbing}
 .widget .hd h3{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 抓手：鼠标下是小图标，触屏下是 44px 实体把手（见 hover:none 一节） */
+/* 抓手：鼠标下是小图标，触屏下是 44px 实体把手（见「触屏」一节） */
 .widget .grip{display:inline-flex;align-items:center;justify-content:center;flex:none;
   width:24px;height:24px;margin-left:-6px;border-radius:7px;color:var(--dim);
   font-size:15px;line-height:1;cursor:grab;touch-action:none;user-select:none;
@@ -372,13 +352,11 @@ body.wb-dragging .widget .hd,body.wb-dragging .rz{pointer-events:none}
 .wb-mact:hover{background:var(--chip);color:var(--text)}
 
 /* ============ 顶栏控件显隐（「面板」菜单里开关） ============ */
+/* 帧率 / 数据龄 / 模式的显隐（ui-no-stats）见 workbench-polish.css 的 .top-stats */
 body.ui-no-linkctrl:not(.link-off) #portSel,
 body.ui-no-linkctrl:not(.link-off) #baudSel,
 body.ui-no-linkctrl:not(.link-off) #btnProbe{display:none}
 body.ui-no-theme #themeSeg{display:none}
-body.ui-no-stats .top>.pill:nth-of-type(2),
-body.ui-no-stats .top>.pill:nth-of-type(3),
-body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
 
 /* ============ 弹层 ============ */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:70;
@@ -389,8 +367,21 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
   border-bottom:1px solid var(--line)}
 .modal-card .hd h3{margin:0;font-size:13px}
 .modal-card .bd{padding:14px 16px}
-.picker-group{margin:12px 0 6px;font-size:10.5px;letter-spacing:1.2px;
-  text-transform:uppercase;color:var(--dim)}
+/* 帮助与引导用原生 <dialog>：去掉默认边框和背景，卡片外观仍由 .modal-card 负责 */
+.modal-dialog{padding:0;border:0;background:transparent;color:var(--text);
+  width:min(560px,calc(100% - 32px));max-width:none;max-height:none;overflow:visible}
+.modal-dialog::backdrop{background:rgba(0,0,0,.55)}
+.modal-dialog .modal-card{max-width:none}
+/* 确认框与配对码输入框 */
+.confirm-dialog{padding:0;border:1px solid var(--line-2);border-radius:var(--r);
+  background:var(--card);color:var(--text);box-shadow:var(--shadow);width:min(420px,calc(100% - 32px))}
+.confirm-dialog::backdrop{background:rgba(0,0,0,.55)}
+.confirm-card{display:grid;gap:12px;padding:16px 18px;margin:0}
+.confirm-card h2{margin:0;font-size:15px}
+.confirm-card p{margin:0;color:var(--muted);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.confirm-card input{width:100%;font-family:var(--mono)}
+.confirm-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.confirm-actions button{min-width:72px}
 .picker-list{display:flex;flex-wrap:wrap;gap:6px}
 .picker-item{background:var(--metric);border:1px solid var(--line);border-radius:9px;
   padding:6px 11px;font-size:12.5px;cursor:pointer;color:var(--text)}
@@ -516,38 +507,6 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
   color:var(--text);border:1px solid var(--line-2);border-radius:10px;padding:9px 10px}
 .kv-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:0 16px}
 
-/* ============ 曲线图例与通道标签 ============ */
-.trend-root{display:flex;flex-direction:column;height:100%;min-height:0}
-.trend-root>canvas{flex:1;min-height:56px;width:100%;display:block;
-  touch-action:none;cursor:grab}
-.trend-root>canvas.panning{cursor:grabbing}
-.trend-live{flex:none}
-.trend-live.on{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 55%,transparent)}
-.trend-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-.trend-top>.seg{flex:none}
-.trend-smooth{flex:none;font-size:11.5px;padding:3px 9px;min-height:0;border-radius:8px}
-.trend-smooth.on{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 50%,transparent);
-  background:color-mix(in srgb,var(--cyan) 12%,transparent)}
-/* basis auto：放不下时整块图例换行，而不是压缩溢出压到控件上 */
-.trend-legend{display:flex;gap:6px 14px;flex-wrap:wrap;min-width:0;flex:1 1 auto}
-.tl-item{display:inline-flex;align-items:baseline;gap:6px;font-size:12px;white-space:nowrap}
-.tl-item i{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none;
-  align-self:center}
-.tl-item .tl-name{color:var(--muted)}
-.tl-item b{font:600 13px var(--mono);font-variant-numeric:tabular-nums;color:var(--text)}
-.tl-item b em{font-style:normal;font-size:10.5px;color:var(--muted);margin-left:2px}
-.trend-bar{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
-/* 通道标签单行横滑，不换成多行占高度 */
-.trend-chips{display:flex;gap:4px;flex-wrap:nowrap;align-items:center;flex:1;min-width:0;
-  overflow-x:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
-.tc-group{font-size:10px;letter-spacing:.8px;color:var(--dim);margin:0 4px 0 6px;white-space:nowrap}
-.tc-group:first-child{margin-left:0}
-.tc{background:transparent;border:1px solid var(--line-2);border-radius:999px;
-  padding:2px 9px;font-size:11.5px;color:var(--muted);cursor:pointer;white-space:nowrap;flex:none}
-.tc:hover{border-color:var(--cyan);color:var(--text)}
-.tc.on{background:color-mix(in srgb,var(--cyan) 16%,transparent);
-  border-color:color-mix(in srgb,var(--cyan) 55%,transparent);color:var(--text)}
-
 /* ============ 提示条 ============ */
 .alert{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:11px;
   font-size:13px;border:1px solid}
@@ -570,21 +529,33 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
 @keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:25}
 
+/* ============ 数据过期 ============ */
+/* 面板根元素加 .is-stale：内容降不透明度并去色，角落标「数据过期」。
+   徽标挂在 ::after 上，不受子元素去色影响；绝对定位到最近的定位祖先（工作台里是 .widget）。 */
+.is-stale>*{opacity:.5;filter:grayscale(1);transition:opacity .2s,filter .2s}
+/* 可视化面板用 charts.js markStale 在标题栏放自带角标（可写「等待姿态」等），不再叠加 ::after 徽标 */
+.is-stale.has-stale-tag::after{content:none}
+.is-stale::after{content:"数据过期";position:absolute;right:10px;bottom:10px;z-index:7;
+  pointer-events:none;font:600 11px/1.4 var(--mono);color:var(--warn);
+  border:1px solid color-mix(in srgb,var(--warn) 50%,transparent);
+  background:color-mix(in srgb,var(--card) 88%,var(--warn));border-radius:6px;padding:1px 7px}
+
+/* 读屏可见、视觉隐藏 */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
 /* ============ 响应式 ============ */
 @media (min-width:1680px){
-  :root{--att-h:420px;--chart-h:150px}
-  .content{padding:20px 36px 56px;gap:18px;
-    grid-template-columns:minmax(380px,4fr) minmax(560px,7fr) minmax(360px,4fr)}
+  :root{--chart-h:150px}
+  .content{padding:20px 36px 56px;gap:18px}
   .metric b{font-size:24px}
 }
 @media (max-width:1480px){
-  :root{--att-h:310px;--chart-h:112px;--nav-w:200px}
-  .content{grid-template-columns:minmax(300px,4fr) minmax(400px,6fr) minmax(290px,4fr)}
+  :root{--chart-h:112px;--nav-w:200px}
 }
 @media (max-width:1240px){
-  :root{--att-h:300px;--chart-h:110px}
-  .content{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:12px}
-  .content>*:nth-child(3n){grid-column:1/-1}
+  :root{--chart-h:110px}
+  .content{gap:12px}
 }
 @media (max-width:1000px){
   .app{grid-template-columns:minmax(0,1fr)}
@@ -594,44 +565,32 @@ body.ui-no-stats .top>.pill:nth-of-type(4){display:none}
   .side.open{transform:none}
   .scrim.open{display:block}
   .icon-btn{display:inline-flex}
-  .content{grid-template-columns:minmax(0,1fr);padding:14px 16px 36px}
-  .content.duo{grid-template-columns:minmax(0,1fr)}
-  /* 列数由 layout.js 按容器宽度算（桌面 36 / 平板 24~12 / 手机 6） */
+  .content{padding:14px 16px 36px}
+  /* 工作台列数由 layout.js 按容器宽度算 */
   /* 窄屏顶栏寸土寸金：连上以后串口 / 波特率 / 探测本来就禁用，直接收起
      （没连接时保留，否则没法选口）；需要常显用「面板」菜单里的开关 */
   body:not(.link-off) #portSel,
   body:not(.link-off) #baudSel,
   body:not(.link-off) #btnProbe{display:none}
-  :root{--att-h:320px;--chart-h:118px}
-  .top{padding:10px 14px;gap:8px}
+  :root{--chart-h:118px}
 }
+/* 640px 以下顶栏的排布在 workbench-polish.css（.top-connect 整行、隐藏状态读数） */
 @media (max-width:640px){
-  :root{--att-h:248px;--chart-h:104px;--r:12px}
+  :root{--chart-h:104px;--r:12px}
   .content{padding:10px 10px 32px;gap:10px}
-  .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:9px 10px;gap:6px}
-  .top .icon-btn{grid-column:1}
-  .top .spacer{display:none}
-  .top>.pill{justify-self:start}
-  .top>.pill:nth-of-type(3),.top>.pill:nth-of-type(4),.top>.pill:nth-of-type(5){display:none}
   #themeSeg{display:none}
-  #portSel{grid-column:1/-1;width:100%}
-  #baudSel{grid-column:1;width:100%}
-  #btnProbe{grid-column:2;justify-self:start}
-  #btnConnect{grid-column:1/-1;width:100%}
-  .pill{padding:4px 8px;font-size:10.5px;gap:5px}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
   .metrics .metric:nth-child(6){grid-column:1/-1}
   .metric{padding:8px 10px}.metric b{font-size:18px}.metric small{font-size:9.5px;letter-spacing:.4px}
   .att-angles{gap:6px}.ang{padding:7px 8px}.ang b{font-size:18px}.ang small{font-size:9.5px}
-  .card>.hd{padding:10px 12px;gap:6px}.card>.hd h3{font-size:11px}.card>.bd{padding:11px 12px}
   .sat{font-size:24px}.fix{padding:6px 10px;font-size:12px}
   .func{grid-template-columns:1fr 46px 38px;font-size:11px}
   .table-wrap{overflow-x:auto}table{min-width:560px}
   .toolbar input[type=text]{min-width:0;flex:1 1 100%}
   .mod-grid{grid-template-columns:1fr}
 }
-@media (max-width:390px){:root{--att-h:214px;--chart-h:96px}}
-@media (max-height:540px) and (orientation:landscape){:root{--att-h:190px;--chart-h:86px}.top{position:static}}
+@media (max-width:390px){:root{--chart-h:96px}}
+@media (max-height:540px) and (orientation:landscape){:root{--chart-h:86px}.top{position:static}}
 
 /* ============ 统一信息层级与控件尺寸 ============ */
 /* 工作台同时承载工程读数、状态标签和操作控件。这里集中给出一套基准层级，
@@ -687,10 +646,12 @@ th,td{padding:6px 9px}
   .ang b{font-size:18px}
 }
 /* ============ 触屏（平板 / 手机） ============ */
-@media (hover:none){
+/* 触屏判据统一用 pointer:coarse（与 widgets.css、workbench-polish.css 及 core.js 的
+   displayProfile 一致）；原来这里用 hover:none，触屏笔记本等混合设备只拿到一半的触控尺寸 */
+@media (pointer:coarse){
   select,input,button{min-height:38px}.switch{min-height:22px}
   /* 去掉双击缩放和点按延迟 */
-  button,a,.nav-item,.tc,.seg,.grip,.rz{touch-action:manipulation}
+  button,a,.nav-item,.seg,.grip,.rz{touch-action:manipulation}
   .grip,.rz{touch-action:none}
   /* 抓手做成 44px 实体把手：手指按住就能拖，页面其余位置照常滚动 */
   .widget .hd .mini{min-height:34px;min-width:34px}
@@ -708,16 +669,13 @@ th,td{padding:6px 9px}
   .card>.hd{padding-top:10px;padding-bottom:10px}
 }
 /* 手机单列：宽度已经锁满一行，不给右边缘的宽度手柄，免得白拖和误触滚屏 */
-@media (hover:none) and (max-width:599px){
+@media (pointer:coarse) and (max-width:599px){
   .widget .rz-e{display:none}
   .widget .rz-s{left:16px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 /* ============ 命令面板 / 帮助 / 引导 / 诊断 ============ */
-.pill.clickable{cursor:pointer}
-.pill.clickable:hover{border-color:color-mix(in srgb,var(--cyan) 55%,transparent);color:var(--text)}
-.palette-modal{align-items:flex-start;padding-top:12vh}
 .palette-card{background:var(--card);border:1px solid var(--line-2);border-radius:14px;
   box-shadow:var(--shadow);width:min(560px,100%);overflow:hidden;display:flex;flex-direction:column}
 .palette-card input{border:0;border-radius:0;border-bottom:1px solid var(--line);
@@ -834,8 +792,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
   padding:3px 8px;font-size:11.5px;color:var(--text);cursor:pointer;min-height:0}
 .sc-pi:hover{border-color:var(--cyan)}
 .sc-pi.on{border-color:var(--cyan);background:color-mix(in srgb,var(--cyan) 14%,transparent)}
-/* 触屏：按钮≥38px，desk 两行限高 */
-@media (hover:none){
+/* 触屏：按钮≥38px，desk 两行限高（判据与全局触屏一节一致，用 pointer:coarse） */
+@media (pointer:coarse){
   .sc-btn{min-height:38px;padding:6px 10px}
   .sc-seg button{min-height:38px;padding:6px 8px}
   .sc-chip{min-height:38px;padding:4px 10px}

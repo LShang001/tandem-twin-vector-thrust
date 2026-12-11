@@ -29,6 +29,7 @@ import threading
 import time
 from collections import deque
 
+from .core import LINK_STALE_MS
 from .mavlink_input import complete_mavlink_datagram, mavlink2
 
 
@@ -332,7 +333,21 @@ class MavlinkOut:
     def _stale(self) -> bool:
         """链路是否陈旧：2s 没有任何 AnoCom 帧就别再发假姿态了。"""
         age = self._age_ms()
-        return age is None or age > 2000.0
+        return age is None or age > LINK_STALE_MS
+
+    def _fresh(self, func_key: str) -> bool:
+        """单类帧是否新鲜：整条链路在线时，某一类帧也可能单独断流。
+
+        真 core 提供 func_age_ms；测试替身没有该方法时视为新鲜。
+        """
+        getter = getattr(self.core, 'func_age_ms', None)
+        if getter is None:
+            return True
+        try:
+            age = getter(int(func_key))
+        except (TypeError, ValueError):
+            return True
+        return age is not None and age <= LINK_STALE_MS
 
     def _statustext(self, text: str, severity: int = 6) -> None:
         self.mav.statustext_send(severity, text.encode('utf-8')[:50])
@@ -470,8 +485,11 @@ class MavlinkOut:
         fix = int(_pick(gps, 'gps_fix', default=0))
         # AnoCom fix 与 MAVLink GPS_FIX_TYPE 同构（0/1 无、2 2D、3 3D、4 DGPS、5 浮点、6 固定）
         fix_type = fix if 0 <= fix <= 6 else 3
-        eph = _f(gps.get('gps_sacc')) * 100.0             # cm
-        epv = _f(gps.get('gps_vacc')) * 100.0
+        # 匿名帧只给 PDOP。MAVLink eph/epv 要求 HDOP/VDOP，均按未知发送。
+        # gps_sacc 是速度精度 m/s，进 vel_acc；gps_vacc 是垂直位置精度 m，进 v_acc。
+        # 匿名帧的精度字段为 0 时，表示未提供。
+        sacc = _f(gps.get('gps_sacc'))
+        vacc = _f(gps.get('gps_vacc'))
         vn, ve = _f(gps.get('gps_vel_n')), _f(gps.get('gps_vel_e'))
         vel_cms = math.hypot(vn, ve) * 100.0
         # 速度为 0 时航迹角无意义，按规范给 UINT16_MAX（未知）
@@ -483,11 +501,16 @@ class MavlinkOut:
             _deg_e7(gps.get('gps_lat'), 90.0),
             _deg_e7(gps.get('gps_lon'), 180.0),
             _i32(_f(gps.get('gps_alt_m')) * 1000),
-            _u16(eph) if eph > 0 else UINT16_MAX,
-            _u16(epv) if epv > 0 else UINT16_MAX,
+            UINT16_MAX,
+            UINT16_MAX,
             _u16(vel_cms) if vel_cms > 0 else 0,
             cog,
-            _u8(_pick(gps, 'gps_sats', default=0)))
+            _u8(_pick(gps, 'gps_sats', default=0)),
+            0,                                            # alt_ellipsoid：未提供
+            0,                                            # h_acc：匿名帧没有水平位置精度
+            min(0xFFFFFFFF, int(round(vacc * 1000))) if vacc > 0 else 0,   # v_acc mm
+            min(0xFFFFFFFF, int(round(sacc * 1000))) if sacc > 0 else 0,   # vel_acc mm/s
+            0, 0)                                         # hdg_acc、yaw：未提供
         self._count('GPS_RAW_INT')
 
     def _emit_local_position(self, pos: dict, vel: dict) -> None:
@@ -536,7 +559,8 @@ class MavlinkOut:
                 self._stop.wait(interval)
                 next_t = time.perf_counter()
                 continue
-            tele = self._tele()
+            # 逐类剔除超过 2 s 未更新的帧：冻结的旧姿态比不发更容易误导地面站操作者
+            tele = {k: v for k, v in self._tele().items() if self._fresh(k)}
             stale = self._stale()
             att = tele.get('3') or {}
             quat = tele.get('4') or {}

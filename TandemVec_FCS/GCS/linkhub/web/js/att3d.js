@@ -180,7 +180,7 @@ export function drawLander(c, pose, project, ca, sa, ce, se, scale, throttle = 0
       : 0.44 + 0.64 * keyLight + 0.32 * rimLight;
     const points = face.pts.map((point) => project(toWorld(point)));
     const depth = points.reduce((sum, point) => sum + point[2], 0) / points.length;
-    projected.push({ points, depth, rgb: MATERIALS[face.material].map((v) => Math.min(255, Math.round(v * shade))) });
+    projected.push({ points, depth, color: shadeColor(face.material, shade) });
   }
 
   // 尾焰是随油门变化的显示效果，尺寸使用画布的示意比例。
@@ -209,14 +209,30 @@ export function drawLander(c, pose, project, ca, sa, ce, se, scale, throttle = 0
 
   // 落架和喷口参与相同的深度排序，转动时由箭体自然遮挡。
   c.lineWidth = 0.42;
-  for (const { points, rgb } of projected.sort((a, b) => a.depth - b.depth)) {
+  for (const { points, color } of projected.sort((a, b) => a.depth - b.depth)) {
     c.beginPath();
     points.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
     c.closePath();
-    c.fillStyle = c.strokeStyle = `rgb(${rgb.join(',')})`;
+    c.fillStyle = c.strokeStyle = color;
     c.stroke();
     c.fill();
   }
+}
+
+// 材质明暗色字符串缓存：明暗量化到 1/64 档，同材质同档复用同一字符串，
+// 避免每帧对约 3000 个面各拼一次 rgb() 字符串。
+const SHADE_STEPS = 64;
+const shadeCache = new Map();
+function shadeColor(material, shade) {
+  const q = Math.round(shade * SHADE_STEPS);
+  const key = material + '|' + q;
+  let s = shadeCache.get(key);
+  if (!s) {
+    const f = q / SHADE_STEPS;
+    s = `rgb(${MATERIALS[material].map((v) => Math.min(255, Math.round(v * f))).join(',')})`;
+    shadeCache.set(key, s);
+  }
+  return s;
 }
 
 function palette() {
@@ -234,7 +250,7 @@ function palette() {
 
 /** 创建 VTVL 火箭姿态示意和轨道相机。 */
 export function createAttitude(canvas, onViewChange = () => {}) {
-  let last = { roll: 0, pitch: 0, yaw: 0, throttle: 0 };
+  let last = { roll: 0, pitch: 0, yaw: 0, throttle: 0, note: '等待姿态' };
   let activeView = 'iso';
   let drag = null;
   let frame = 0;
@@ -309,12 +325,18 @@ export function createAttitude(canvas, onViewChange = () => {}) {
     schedule();
   }
 
+  /**
+   * 更新姿态。缺测（roll/pitch 非有限）或 extra.stale 为真时模型半透明并标「等待姿态」/「数据过期」，
+   * 不把缺测画成水平姿态；航向缺测时沿用上一次的航向。
+   */
   function draw(att = {}, armed = false, extra = {}) {
+    const have = Number.isFinite(att.roll_deg) && Number.isFinite(att.pitch_deg);
     const next = {
-      roll: Number.isFinite(att.roll_deg) ? att.roll_deg : 0,
-      pitch: Number.isFinite(att.pitch_deg) ? att.pitch_deg : 0,
-      yaw: Number.isFinite(att.heading_deg) ? att.heading_deg : 0,
-      throttle: armed && Number.isFinite(extra.thr) ? Math.max(0, Math.min(1, extra.thr)) : 0,
+      roll: have ? att.roll_deg : last.roll,
+      pitch: have ? att.pitch_deg : last.pitch,
+      yaw: Number.isFinite(att.heading_deg) ? att.heading_deg : last.yaw,
+      throttle: have && !extra.stale && armed && Number.isFinite(extra.thr) ? Math.max(0, Math.min(1, extra.thr)) : 0,
+      note: !have ? '等待姿态' : extra.stale ? '数据过期' : '',
     };
     if (Object.keys(next).some((key) => next[key] !== last[key])) {
       last = next;
@@ -346,6 +368,7 @@ export function createAttitude(canvas, onViewChange = () => {}) {
     if (!drag && (camera.azVelocity || camera.elVelocity)) schedule();
 
     const { c, w, h } = fitCanvas(canvas);
+    if (!w || !h) return;   // 面板隐藏/未布局
     const colors = palette();
     c.clearRect(0, 0, w, h);
     const background = c.createLinearGradient(0, 0, 0, h);
@@ -383,7 +406,18 @@ export function createAttitude(canvas, onViewChange = () => {}) {
       }
     }
 
+    // 缺测/过期：模型半透明，并在画面中央标注，避免把缺测读成水平姿态
+    if (last.note) c.globalAlpha = 0.28;
     drawLander(c, last, project, ca, sa, ce, se, scale, last.throttle);
+    c.globalAlpha = 1;
+    if (last.note) {
+      c.save();
+      c.font = '600 13px "Segoe UI",sans-serif';
+      c.textAlign = 'center';
+      c.fillStyle = currentTheme() === 'light' ? 'rgba(22,35,58,.78)' : 'rgba(233,238,251,.82)';
+      c.fillText(last.note, w / 2, 20);
+      c.restore();
+    }
     // 角标取同一投影下的世界单位矢量；端视时用点/叉表示朝向与背向观察者。
     const originX = 35, originY = h - 32;
     c.save();

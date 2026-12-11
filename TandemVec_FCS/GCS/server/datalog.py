@@ -106,9 +106,13 @@ class TlogReplaySource:
         self._mav = None
 
     def open(self):
+        # GCS 以包名导入，LinkHub 源码与桌面发行包也支持顶层模块入口。
+        if __package__:
+            from .mavlink_service import MavlinkService
+        else:
+            from mavlink_service import MavlinkService
         from pymavlink import mavutil
 
-        from .mavlink_service import MavlinkService
         self._mav = MavlinkService()
         self._conn = mavutil.mavlink_connection(self.path)
 

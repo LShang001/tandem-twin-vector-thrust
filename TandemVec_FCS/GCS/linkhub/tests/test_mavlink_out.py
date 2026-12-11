@@ -41,7 +41,7 @@ TELE = {
     '13': {'bat_voltage_v': 12.6, 'bat_current_a': 3.5, 'p1_mpa': 4.2, 'p2_mpa': 4.1},
     '48': {'gps_fix': 6, 'gps_sats': 12, 'gps_lat': 28.2317257,
            'gps_lon': 112.993114, 'gps_alt_m': 56.83,
-           'gps_sacc': 1.7, 'gps_vacc': 2.1,
+           'gps_pdop': 1.3, 'gps_sacc': 1.7, 'gps_vacc': 2.1,
            'gps_vel_n': 1.0, 'gps_vel_e': 2.0},
     '64': {f'rc{i}': 1000 + i * 50 for i in range(1, 11)},
     '241': {'heading_deg': 90.0, 'motor_front_pct': 40.0, 'motor_rear_pct': 60.0},
@@ -143,8 +143,13 @@ class MavlinkOutContract(unittest.TestCase):
         self.assertEqual(g.fix_type, m2.GPS_FIX_TYPE_RTK_FIXED)  # AnoCom fix=6 直通
         self.assertEqual(g.satellites_visible, 12)
         self.assertEqual(g.lat, 282317257)
-        self.assertEqual(g.eph, 170)                             # 1.7m → cm
-        self.assertEqual(g.epv, 210)
+        # 匿名帧的 PDOP 不用于代填 HDOP 或 VDOP。
+        self.assertEqual(g.eph, 65535)
+        self.assertEqual(g.epv, 65535)
+        # gps_sacc 是速度精度 1.7 m/s → vel_acc 1700 mm/s；gps_vacc 2.1 m → v_acc 2100 mm
+        self.assertEqual(g.vel_acc, 1700)
+        self.assertEqual(g.v_acc, 2100)
+        self.assertEqual(g.h_acc, 0)
 
     def test_raw_imu_mg_and_mrad(self):
         r = self.got.get('RAW_IMU')
@@ -254,6 +259,22 @@ class EdgeCases(unittest.TestCase):
         self.assertEqual(imu.xacc, 0)                    # NaN → 0
         self.assertEqual(imu.ygyro, 32767)               # 1e9 钳到 int16 上限
         self.assertEqual(st['errors'], [])
+
+    def test_single_frame_type_stale_is_dropped(self):
+        """链路在线但姿态帧单独断流：不再发 ATTITUDE，其余新鲜帧照常发。"""
+        class PartialCore:
+            _last_rx_ms = time.time() * 1000.0   # 整条链路仍在收字节
+
+            def telemetry(self):
+                return TELE
+
+            def func_age_ms(self, func):
+                return 5000.0 if func == 3 else 10.0
+
+        got, _ = self._run(PartialCore(), 14683)
+        self.assertNotIn('ATTITUDE', got, '姿态帧已过期却仍在发')
+        self.assertIn('RAW_IMU', got)
+        self.assertIn('HEARTBEAT', got)
 
     def test_port_taken_falls_back(self):
         """端口被占必须真顺延（不靠 SO_REUSEADDR 假绑定）。"""

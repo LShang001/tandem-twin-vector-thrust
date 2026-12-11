@@ -1,6 +1,9 @@
 // 面板：速度矢量（俯视罗盘 + 实际/目标速度矢量对比）
-import { fitCanvas } from '../charts.js';
-import { put } from '../core.js';
+// 坐标：北向上、东向右（NED 水平分量），航向北 0 东 90；符号约定见 MOD-002 §0。
+// 缺测与有效零分开：速度（0x07）、目标速度（0x0B）、航向（0x03）缺测或过期时不画对应矢量/机头线，
+// 读数显示「—」，不按 0 处理。
+import { fitCanvas, markStale } from '../charts.js';
+import { put, isStale } from '../core.js';
 
 export default {
   id: 'velvec', name: '速度矢量', group: '监控', need: 'monitor', w: 4, h: 3,
@@ -15,19 +18,33 @@ export default {
       </div>`;
     const cv = el.querySelector('canvas');
     const q = (k) => el.querySelector(`[data-k=${k}]`);
+    const fin = Number.isFinite;
 
     function draw() {
+      const t = ctx.state.tele || {};
+      const vel = !isStale(7) && t['7'] ? t['7'] : {};
+      const tv = !isStale(11) && t['11'] ? t['11'] : {};
+      const att = !isStale(3) && t['3'] ? t['3'] : {};
+      markStale(el, !!t['7'] && isStale(7));
+      const hasV = fin(vel.vel_n_ms) && fin(vel.vel_e_ms);
+      const hasT = fin(tv.target_vx_ms) && fin(tv.target_vy_ms);
+      const vn = hasV ? vel.vel_n_ms : 0, ve = hasV ? vel.vel_e_ms : 0;
+      const tn = hasT ? tv.target_vx_ms : 0, te = hasT ? tv.target_vy_ms : 0;
+      const gs = hasV ? Math.hypot(vn, ve) : null;
+      const tgs = hasT ? Math.hypot(tn, te) : null;
+      const trk = gs !== null && gs > 0.05 ? (Math.atan2(ve, vn) * 180 / Math.PI + 360) % 360 : null;
+      const yaw = fin(att.heading_deg) ? att.heading_deg : null;
+
+      put(q('gs'), gs === null ? '—' : gs.toFixed(2) + '<i>m/s</i>');
+      put(q('trk'), trk === null ? '—' : trk.toFixed(0) + '<i>°</i>');
+      put(q('vz'), fin(vel.vel_up_ms) ? vel.vel_up_ms.toFixed(2) + '<i>m/s</i>' : '—');
+      put(q('tgs'), tgs === null ? '—' : tgs.toFixed(2) + '<i>m/s</i>');
+
       const { c, w, h } = fitCanvas(cv);
+      if (!w || !h) return;
       const cs = getComputedStyle(document.documentElement);
       const col = (n, fb) => cs.getPropertyValue(n).trim() || fb;
       const light = document.documentElement.dataset.theme === 'light';
-      const t = ctx.state.tele || {};
-      const vel = t['7'] || {}, tv = t['11'] || {}, att = t['3'] || {};
-      const vn = vel.vel_n_ms || 0, ve = vel.vel_e_ms || 0;
-      const tn = tv.target_vx_ms || 0, te = tv.target_vy_ms || 0;
-      const gs = Math.hypot(vn, ve), tgs = Math.hypot(tn, te);
-      const trk = gs > 0.05 ? (Math.atan2(ve, vn) * 180 / Math.PI + 360) % 360 : null;
-      const yaw = att.heading_deg || 0;
 
       c.clearRect(0, 0, w, h);
       const cx = w / 2, cy = h / 2;
@@ -52,17 +69,19 @@ export default {
         const ang = a * Math.PI / 180;
         c.fillText(s, cx + Math.sin(ang) * R * 1.1, cy - Math.cos(ang) * R * 1.1 + 4);
       });
-      // 机头方向
-      const ya = yaw * Math.PI / 180;
-      c.strokeStyle = col('--warn', '#f59e0b');
-      c.lineWidth = 2;
-      c.beginPath();
-      c.moveTo(cx, cy);
-      c.lineTo(cx + Math.sin(ya) * R * 0.3, cy - Math.cos(ya) * R * 0.3);
-      c.stroke();
+      // 机头方向（航向缺测时不画，不假定朝北）
+      if (yaw !== null) {
+        const ya = yaw * Math.PI / 180;
+        c.strokeStyle = col('--warn', '#f59e0b');
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(cx, cy);
+        c.lineTo(cx + Math.sin(ya) * R * 0.3, cy - Math.cos(ya) * R * 0.3);
+        c.stroke();
+      }
 
       // 速度矢量（北向上）
-      const maxV = Math.max(2, gs, tgs) * 1.15;
+      const maxV = Math.max(2, gs || 0, tgs || 0) * 1.15;
       const toPx = (v) => (v / maxV) * R * 0.9;
       const vec = (n, e, color, dashed) => {
         const x = cx + toPx(e), y = cy - toPx(n);
@@ -73,19 +92,24 @@ export default {
         c.fillStyle = color;
         c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fill();
       };
-      if (tgs > 0.05) vec(tn, te, col('--warn', '#f59e0b'), true);
-      if (gs > 0.05) vec(vn, ve, col('--cyan', '#22d3ee'), false);
-
-      put(q('gs'), gs.toFixed(2) + '<i>m/s</i>');
-      put(q('trk'), trk === null ? '—' : trk.toFixed(0) + '<i>°</i>');
-      put(q('vz'), (vel.vel_up_ms || 0).toFixed(2) + '<i>m/s</i>');
-      put(q('tgs'), tgs.toFixed(2) + '<i>m/s</i>');
+      if (tgs !== null && tgs > 0.05) vec(tn, te, col('--warn', '#f59e0b'), true);
+      if (gs !== null && gs > 0.05) vec(vn, ve, col('--cyan', '#22d3ee'), false);
+      if (!hasV) {
+        c.fillStyle = light ? 'rgba(20,40,70,.6)' : 'rgba(233,238,251,.6)';
+        c.font = '12px "Segoe UI",sans-serif';
+        c.fillText(t['7'] ? '速度数据过期' : '等待速度帧（0x07）', cx, cy + R * 0.55);
+      }
+      c.textAlign = 'left';
     }
 
     const off = ctx.onTick(draw);
     const onResize = () => draw();
     window.addEventListener('resize', onResize);
+    // 拖动面板改尺寸立即重绘；断链无 tick 时每秒复查过期
+    const ro = new ResizeObserver(() => draw());
+    ro.observe(cv);
+    const staleTimer = setInterval(() => { if (!document.hidden) draw(); }, 1000);
     draw();
-    return () => { off(); window.removeEventListener('resize', onResize); };
+    return () => { off(); ro.disconnect(); clearInterval(staleTimer); window.removeEventListener('resize', onResize); };
   },
 };

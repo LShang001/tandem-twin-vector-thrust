@@ -28,12 +28,19 @@ export default {
           `/api/analysis/step?cmd_ch=${encodeURIComponent(cmd)}&fb_ch=${encodeURIComponent(fb)}`);
         const waves = d.waves || {};
         const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+        const toPts = (arr) => (arr || [])
+          .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v)).map(([t, v]) => ({ t, v }));
+        const cmdPts = toPts(waves[cmd]), fbPts = toPts(waves[fb]);
+        // 时间窗取波形自身的起止（服务端时间戳），不按「现在往前 60 s」截：阶跃在更早时也能画出来
+        let t0 = Infinity, t1 = -Infinity;
+        for (const p of [cmdPts[0], fbPts[0]]) if (p) t0 = Math.min(t0, p.t);
+        for (const p of [cmdPts.at(-1), fbPts.at(-1)]) if (p) t1 = Math.max(t1, p.t);
+        const range = Number.isFinite(t0) && t1 > t0 ? { tMin: t0, tMax: t1, window: t1 - t0 } : {};
+        // 指令与反馈共用量程：超调与稳态误差在图上直接可见
         drawLines(cv, [
-          { key: 'cmd', color: css('--dim') || '#586684',
-            data: (waves[cmd] || []).map(([t, v]) => ({ t, v })) },
-          { key: 'fb', color: css('--cyan') || '#22d3ee',
-            data: (waves[fb] || []).map(([t, v]) => ({ t, v })) },
-        ], { empty: '无波形' });
+          { key: 'cmd', label: '指令', color: css('--dim') || '#586684', data: cmdPts },
+          { key: 'fb', label: '反馈', color: css('--cyan') || '#22d3ee', data: fbPts },
+        ], { empty: '无波形', shared: true, ...range });
         const steps = d.steps || [];
         const m = d.metrics || d.summary || {};
         const vib = d.vibration;

@@ -143,9 +143,13 @@ py -3.12 -m linkhub.cli doctor                     # 自检
 | `/api/plugins` `/api/plugins/{id}/enable|disable` | 插件清单与启停 |
 | `/api/widgets` | 面板清单（内置扫目录 + 插件声明） |
 | `/api/ext/{id}/{sub}` | 插件接口分发 |
-| `/ws` | 10 Hz 推送：状态、遥测、帧计数、报警、DBG 输出 |
+| `/tiles/{osm\|esri}/{z}/{x}/{y}` | 地图瓦片代理，取过的瓦片缓存在 `%APPDATA%\UniGNC\linkhub\tiles`，断网时显示已缓存区域 |
+| `/api/shutdown` | 仅本机：先关录制与串口再退出服务（桌面壳关窗时调用） |
+| `/ws` | 10 Hz 单一广播：状态、遥测、各功能码数据龄 `ages`（ms）、帧计数、报警（最近 50 条事件 + `events_total`）、DBG 输出 |
 
 模块没开时对应端点返回 403 并提示去哪开。
+
+页面只加载同源资源（响应带 CSP）。写请求带 `Origin` 时必须与服务同源；`Host` 只接受 IP、localhost 和本机主机名。局域网来源的写请求需要 `X-LinkHub-Code` 配对码，界面收到 403 后会提示输入；`GET /api/config` 不返回配对码。
 
 ## 外部接入
 
@@ -242,7 +246,7 @@ MAVLink 出口的原帧回程默认关闭。启用后，串口收到来自本机
 |---|---|---|---|
 | HEARTBEAT | 1 Hz | 0x06 模式帧 | 机型双旋翼 VTOL、bit7 解锁、custom_mode=飞行模式 |
 | SYS_STATUS | 1 Hz | 0x0D | 电压 mV、电流 cA；未接采样给 -1 |
-| GPS_RAW_INT | 1 Hz | 0x30 | fix 0–6 与 MAVLink 同构直通、精度 m→cm |
+| GPS_RAW_INT | 1 Hz | 0x30 | fix 0–6 与 MAVLink 同构直通。HDOP、VDOP 标为未知，速度精度进 vel_acc，垂直位置精度进 v_acc |
 | VFR_HUD | 2 Hz | 0x07+0x05+0xF1 | 地速/高度/爬升；油门取前后电机均值 |
 | GLOBAL_POSITION_INT | 5 Hz | 0x08+0x30+0x07+0x03 | 度→1e7、m→mm、m/s→cm/s、航向→cdeg |
 | LOCAL_POSITION_NED | 5 Hz | 0x08+0x07 | 相对位置 m、速度 m/s，垂向按 NED |
@@ -267,3 +271,5 @@ MAVLink 出口的原帧回程默认关闭。启用后，串口收到来自本机
 - 固件 Serial6 的两种协议互斥。切换 LinkHub 输入时，对端协议要对应切换。
 - 固件未开 `BFS_IMU_PROF` 时 0xF4 帧的六个耗时字段恒为 0；0xF5 链路诊断帧当前固件未发送，界面显示「未上报」。
 - 电池电压为 0 表示没接采样，不是欠压（界面显示「未接」）。
+- 匿名 0x30 帧的 `gps_sacc` 是速度精度（m/s）。LinkHub 转换后的监控快照没有水平位置精度字段，地图省略精度圈。UBX 来源的 `gps_vacc` 为 0 时显示未提供。
+- 录制使用扁平遥测字段，最高每秒写 50 行。`t_ms` 为 Unix 毫秒，正常退出前关闭录制文件。

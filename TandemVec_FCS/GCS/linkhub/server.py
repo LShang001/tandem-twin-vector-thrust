@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import logging
+import math
 import os
 import secrets
+import socket
 import struct
 import subprocess
 import tempfile
@@ -34,9 +37,13 @@ import threading
 from pathlib import Path
 import sys
 from typing import Literal
+from urllib import request as urlrequest
+from urllib.parse import urlsplit
+
+from starlette.concurrency import run_in_threadpool
 
 from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -66,10 +73,13 @@ if getattr(sys, 'frozen', False):
 else:
     OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-APP_VERSION = '0.6.0'
+APP_VERSION = '0.7.0'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
-runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}}
+runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}, 'server': None}
+LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
+# Windows 下子进程不弹控制台窗口（Tauri 壳以无控制台方式拉起服务）
+NO_WINDOW = 0x08000000 if sys.platform == 'win32' else 0
 
 
 # ---------- 配置 ----------
@@ -318,7 +328,12 @@ def api_status():
 
 @app.get('/api/telemetry')
 def api_telemetry():
-    return {'ok': True, 'telemetry': core.telemetry() if core else {}}
+    """@brief 最新遥测快照；ages 为各功能码距最近有效帧的毫秒数"""
+    stamp = time.time()
+    active = core
+    return {'ok': True, 'ts': stamp,
+            'telemetry': active.telemetry() if active else {},
+            'ages': active.ages(stamp) if active else {}}
 
 
 @app.get('/api/functions')
@@ -365,17 +380,33 @@ def api_ports():
     return {'ok': True, 'ports': discovery.list_serial_ports()}
 
 
+# 只有本机可读写的配置键：配对码是局域网写权限本身，写保护开关决定要不要配对码
+_LOCAL_ONLY_KEYS = ('pairing_code', 'write_protect')
+
+
+def _public_config(cfg: dict) -> dict:
+    """@brief 对外返回的配置：去掉配对码，局域网读到它就等于拿到了写权限"""
+    return {k: v for k, v in cfg.items() if k != 'pairing_code'}
+
+
+def _is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ''
+    return host in LOOPBACK_HOSTS
+
+
 @app.get('/api/config')
 def api_config_get():
-    return {'ok': True, 'config': load_config(), 'path': str(_config_path())}
+    return {'ok': True, 'config': _public_config(load_config()), 'path': str(_config_path())}
 
 
 @app.post('/api/config')
-async def api_config_set(cfg: dict):
+async def api_config_set(cfg: dict, request: Request):
+    if not _is_loopback(request) and any(k in cfg for k in _LOCAL_ONLY_KEYS):
+        return _err('配对码与写保护开关只能在本机修改', 403)
     merged = update_config(cfg)
     if merged is None:
         return _err('配置保存失败', 500)
-    return {'ok': True, 'config': merged, 'path': str(_config_path())}
+    return {'ok': True, 'config': _public_config(merged), 'path': str(_config_path())}
 
 
 @app.post('/api/link/connect')
@@ -517,7 +548,12 @@ def api_param_set(pid: int, req: ParamSetReq):
     if gate:
         return gate
     names = pm.expected_names()
-    name = names[pid] if pid < len(names) else f'#{pid}'
+    if pid < 0 or pid >= len(names):
+        return _err(f'参数 ID {pid} 不在参数表内（共 {len(names)} 条），未发送')
+    name = names[pid]
+    # 固件只拒 NaN/Inf；这里先拦，避免 JSON 里的非法数被当成某个值写下去
+    if not math.isfinite(req.value):
+        return _err(f'{name} 的写入值不是有限数，未发送')
     meta = pm.meta_for(name) or {}
     if 'min' in meta and 'max' in meta:
         if req.value < meta['min'] or req.value > meta['max']:
@@ -590,13 +626,14 @@ def api_channels(min_len: int = 20):
 
 
 @app.get('/api/analysis/series')
-def api_series(channels: str = '', n: int = 2000):
-    """@brief 取若干通道的历史点：channels 用逗号分隔"""
+def api_series(channels: str = '', n: int = 2000, since: float | None = None):
+    """@brief 取若干通道的历史点：channels 用逗号分隔；since 为 Unix 秒，只返回更新的点"""
     gate = _need('monitor')
     if gate:
         return gate
     names = [c for c in (channels or '').split(',') if c]
-    return {'ok': True, 'series': core.hist_series(names, max(1, min(n, 20000)))}
+    return {'ok': True, 'ts': round(time.time(), 3),
+            'series': core.hist_series(names, max(1, min(n, 20000)), since)}
 
 
 @app.get('/api/analysis/spectrum')
@@ -1029,29 +1066,98 @@ def _write_guard(request: Request):
     if cfg.get('write_protect', True) is False:
         return None
     host = request.client.host if request.client else ''
-    if host in ('127.0.0.1', '::1', 'localhost'):
+    if host in LOOPBACK_HOSTS:
         return None
-    if request.headers.get('x-linkhub-code', '') == cfg.get('pairing_code'):
+    code = cfg.get('pairing_code')
+    given = request.headers.get('x-linkhub-code', '')
+    if code and given and secrets.compare_digest(str(given), str(code)):
         return None
-    return JSONResponse({'ok': False, 'error': '非回环写操作需要配对码（本机设置页可见）'},
+    return JSONResponse({'ok': False, 'need_code': True,
+                         'error': '局域网写操作需要配对码（在本机设置页查看）'},
                         status_code=403)
 
 
+def _local_names() -> set[str]:
+    """@brief 本机主机名与各网卡地址（小写），用于 Host 头校验，结果缓存在 runtime"""
+    cached = runtime.get('_local_names')
+    if cached is not None and time.time() - cached[0] < 60:
+        return cached[1]
+    names = {'localhost', socket.gethostname().lower()}
+    try:
+        names.add(socket.getfqdn().lower())
+    except OSError:
+        pass
+    runtime['_local_names'] = (time.time(), names)
+    return names
+
+
+def _host_allowed(host_header: str) -> bool:
+    """@brief Host 必须是 IP 字面量、localhost 或本机主机名
+
+    @note 防 DNS 重绑定：恶意网站把自己的域名解析到 127.0.0.1 后，
+          浏览器会认为请求同源，Host 头仍是它的域名，按此拒绝。
+    """
+    host = (host_header or '').strip().lower()
+    if not host:
+        return False
+    if host.startswith('['):                    # IPv6 字面量 [::1]:port
+        host = host[1:host.find(']')] if ']' in host else host[1:]
+    elif host.count(':') == 1:
+        host = host.rsplit(':', 1)[0]
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return host in _local_names()
+
+
+def _origin_allowed(request: Request) -> bool:
+    """@brief 有 Origin 时检查同源，保留无 Origin 的本机 CLI 请求。"""
+    if request.headers.get('sec-fetch-site') in ('cross-site', 'same-site'):
+        return False
+    origin = request.headers.get('origin')
+    if origin is None:
+        return True
+    try:
+        parts = urlsplit(origin)
+        return (parts.scheme == request.url.scheme and not parts.path
+                and not parts.query and not parts.fragment
+                and parts.netloc.lower() == request.headers.get('host', '').lower())
+    except ValueError:
+        return False
+
+
+# 页面只加载同源资源；瓦片走 /tiles 同源缓存，不需要放行外网
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self' data:; "
+       "object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
+
+
 @app.middleware('http')
-async def _write_protect(request: Request, call_next):
-    if (request.method in ('POST', 'PUT', 'DELETE')
-            and request.url.path.startswith('/api/')):
+async def _security(request: Request, call_next):
+    """@brief Host 校验、写请求同源校验与配对码写保护；HTML 响应加 CSP"""
+    if not _host_allowed(request.headers.get('host', '')):
+        return JSONResponse({'ok': False, 'error': 'Host 不被允许'}, status_code=421)
+    path = request.url.path
+    if request.method in ('POST', 'PUT', 'DELETE', 'PATCH') and path.startswith('/api/'):
+        if not _origin_allowed(request):
+            return JSONResponse({'ok': False, 'error': '跨站写请求被拒绝'}, status_code=403)
         g = _write_guard(request)
         if g is not None:
             return g
-    return await call_next(request)
+    resp = await call_next(request)
+    ctype = resp.headers.get('content-type', '')
+    if ctype.startswith('text/html'):
+        resp.headers['Content-Security-Policy'] = CSP
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 @app.get('/api/pairing')
 def api_pairing(request: Request):
     """@brief 配对码与写保护开关：仅回环可看，避免局域网读走写权限"""
-    host = request.client.host if request.client else ''
-    if host not in ('127.0.0.1', '::1', 'localhost'):
+    if not _is_loopback(request):
         return _err('配对码仅本机可看', 403)
     code = _pairing_code()
     if code is None:
@@ -1098,7 +1204,7 @@ def api_link_doc():
                    + ')} | ForEach-Object { "$($_.LocalPort)|$($_.OwningProcess)|'
                    + '$((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)" }')
             ps = subprocess.run(['powershell', '-NoProfile', '-Command', cmd],
-                                capture_output=True, timeout=8)
+                                capture_output=True, timeout=8, creationflags=NO_WINDOW)
             for line in ps.stdout.decode('gbk', 'ignore').splitlines():
                 parts = line.strip().split('|')
                 if len(parts) == 3 and parts[0]:
@@ -1163,34 +1269,199 @@ def api_send(req: SendReq):
     return {'ok': True, 'frame': frame.hex(' ')}
 
 
+# ---------- 地图瓦片缓存 ----------
+# 前端只请求同源 /tiles，CSP 不必放行外网；取过的瓦片落盘，断网时照样能看已缓存区域。
+TILE_SOURCES = {
+    'osm': 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    'esri': ('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/'
+             'MapServer/tile/{z}/{y}/{x}'),
+}
+TILE_MAX_Z = 19
+# OSM 瓦片使用政策要求可识别的 User-Agent
+TILE_UA = f'UniGNC-LinkHub/{APP_VERSION} (ground station tile cache)'
+_tile_fail: dict = {}          # 源 -> 最近一次外网失败时刻；失败后 30 s 内不再回源，避免离线时每块都等超时
+
+
+def _tile_dir() -> Path:
+    return _app_data_dir() / 'tiles'
+
+
+@app.get('/tiles/{src}/{z}/{x}/{y}')
+def tile(src: str, z: int, x: int, y: int):
+    """@brief 瓦片代理：先读本地缓存，没有再回源下载并落盘；x/y 按 slippy 约定"""
+    if src not in TILE_SOURCES or not (0 <= z <= TILE_MAX_Z):
+        return JSONResponse({'error': 'bad tile'}, status_code=400)
+    n = 1 << z
+    if not (0 <= x < n and 0 <= y < n):
+        return JSONResponse({'error': 'bad tile'}, status_code=400)
+    ext = 'png' if src == 'osm' else 'jpg'
+    path = _tile_dir() / src / str(z) / str(x) / f'{y}.{ext}'
+    media = 'image/png' if ext == 'png' else 'image/jpeg'
+    cache_hdr = {'Cache-Control': 'max-age=86400'}
+    if path.is_file():
+        return FileResponse(str(path), media_type=media, headers=cache_hdr)
+    if time.time() - _tile_fail.get(src, 0.0) < 30.0:
+        return JSONResponse({'error': 'offline'}, status_code=404)
+    url = TILE_SOURCES[src].format(z=z, x=x, y=y)
+    try:
+        req = urlrequest.Request(url, headers={'User-Agent': TILE_UA})
+        limit = 2 * 1024 * 1024
+        with urlrequest.urlopen(req, timeout=4) as resp:
+            data = resp.read(limit + 1)
+        signature = b'\x89PNG\r\n\x1a\n' if ext == 'png' else b'\xff\xd8\xff'
+        if len(data) > limit or not data.startswith(signature):
+            return _err('地图源未返回有效瓦片', 502)
+    except Exception:
+        _tile_fail[src] = time.time()
+        return JSONResponse({'error': 'offline'}, status_code=404)
+    staged = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False) as output:
+            staged = Path(output.name)
+            output.write(data)
+        staged.replace(path)
+    except OSError as exc:
+        logging.getLogger(__name__).warning('瓦片缓存写入失败: %s', exc)
+    finally:
+        if staged is not None:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning('瓦片缓存临时文件清理失败')
+    return Response(content=data, media_type=media, headers=cache_hdr)
+
+
+# ---------- 停止服务 ----------
+@app.post('/api/shutdown')
+def api_shutdown(request: Request):
+    """@brief 本机请求优雅退出：先关录制与串口，再让 HTTP 服务退出
+
+    @note 桌面壳关窗时先调它，等子进程自行退出，超时才强杀；
+          直接强杀会让正在录的 CSV 丢掉尾部缓冲。
+    """
+    if not _is_loopback(request):
+        return _err('只允许本机停止服务', 403)
+    threading.Thread(target=_graceful_stop, name='linkhub-shutdown', daemon=True).start()
+    return {'ok': True}
+
+
+def _graceful_stop() -> None:
+    time.sleep(0.1)            # 让 HTTP 响应先发出去
+    _stop_runtime()
+    srv = runtime.get('server')
+    if srv is not None:
+        srv.should_exit = True
+
+
+def _stop_runtime() -> None:
+    """@brief 停 MAVLink 出口与链路（含 CSV 刷盘关闭）；可重复调用"""
+    global mavout
+    try:
+        if mavout is not None:
+            mavout.stop()
+            mavout = None
+    except Exception:
+        pass
+    try:
+        if core is not None:
+            core.stop()
+    except Exception:
+        pass
+
+
 # ---------- WebSocket ----------
+# 单一广播任务：每 100 ms 组装一次快照，序列化一次，发给全部客户端。
+# 原来每个连接各自组装，N 个客户端就有 N 份枚举网卡、N 份 JSON 和 N 次插件钩子。
+WS_PERIOD_S = 0.1
+WS_ALARM_EVENTS = 50          # 每拍只带最近 50 条事件，完整历史走 /api/alarms
+_ws_clients: set[WebSocket] = set()
+_ws_state: dict = {'task': None, 'last': None}
+
+
+def _build_tick() -> dict:
+    """@brief 组装一拍推送内容（在线程池里执行，不占事件循环）"""
+    c = core
+    st = c.status() if c else {'running': False}
+    st['version'] = APP_VERSION
+    st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
+    st['record'] = c.record_state() if c else {'on': False}
+    st['replay'] = c.replay_state() if c else {'on': False}
+    stamp = time.time()
+    return {
+        'type': 'tick',
+        'ts': stamp,
+        'status': st,
+        'telemetry': c.telemetry() if c else {},
+        'ages': c.ages(stamp) if c else {},
+        'functions': c.functions() if c else {},
+        'alarms': (c.alarms_state(WS_ALARM_EVENTS) if (c and 'alarm' in c.modules)
+                   else None),
+        'dbg': (c.dbg_lines(60) if (c and c.mode == 'dbg') else None),
+    }
+
+
+def _tick_once() -> str:
+    payload = _build_tick()
+    PL.HOST.tick(payload)       # 插件钩子每拍只调一次，与客户端数量无关
+    return json.dumps(payload, ensure_ascii=False)
+
+
+async def _ws_send(ws: WebSocket, text: str) -> bool:
+    try:
+        await asyncio.wait_for(ws.send_text(text), timeout=1.0)
+        return True
+    except Exception:
+        return False
+
+
+async def _ws_broadcaster() -> None:
+    """@brief 有客户端时每拍广播；发送超时或失败的客户端被剔除，不拖慢其他客户端"""
+    loop = asyncio.get_running_loop()
+    next_t = loop.time()
+    while _ws_clients:
+        try:
+            text = await asyncio.to_thread(_tick_once)
+        except Exception as exc:
+            logging.getLogger(__name__).warning('WebSocket 快照组装失败: %s', exc)
+            text = None
+        if text is not None:
+            _ws_state['last'] = text
+            clients = list(_ws_clients)
+            results = await asyncio.gather(*(_ws_send(w, text) for w in clients))
+            for w, ok in zip(clients, results):
+                if not ok:
+                    _ws_clients.discard(w)
+        next_t += WS_PERIOD_S
+        delay = next_t - loop.time()
+        if delay < 0:
+            next_t = loop.time()
+            delay = 0
+        await asyncio.sleep(delay)
+    _ws_state['task'] = None
+
+
 @app.websocket('/ws')
 async def ws_endpoint(ws: WebSocket):
+    if not _host_allowed(ws.headers.get('host', '')):
+        await ws.close(code=1008)
+        return
     await ws.accept()
+    _ws_clients.add(ws)
+    if _ws_state['last']:
+        await _ws_send(ws, _ws_state['last'])     # 新连接先拿到上一拍，界面不等 100 ms
+    task = _ws_state['task']
+    if task is None or task.done():
+        _ws_state['task'] = asyncio.create_task(_ws_broadcaster())
     try:
         while True:
-            st = core.status() if core else {'running': False}
-            st['version'] = APP_VERSION
-            st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
-            st['record'] = core.record_state() if core else {'on': False}
-            st['replay'] = core.replay_state() if core else {'on': False}
-            payload = {
-                'type': 'tick',
-                'ts': round(time.time(), 3),
-                'status': st,
-                'telemetry': core.telemetry() if core else {},
-                'functions': core.functions() if core else {},
-                'alarms': (core.alarms_state() if (core and 'alarm' in core.modules)
-                           else None),
-                'dbg': (core.dbg_lines(60) if (core and core.mode == 'dbg') else None),
-            }
-            await ws.send_text(json.dumps(payload, ensure_ascii=False))
-            PL.HOST.tick(payload)
-            await asyncio.sleep(0.1)
+            await ws.receive_text()               # 只为感知断开；客户端消息忽略
     except WebSocketDisconnect:
-        return
+        pass
     except Exception:
-        return
+        pass
+    finally:
+        _ws_clients.discard(ws)
 
 
 # ---------- 插件层 ----------
@@ -1257,7 +1528,7 @@ async def api_ext(mid: str, sub: str, request: Request):
         except Exception:
             body = {}
     req = {**dict(request.query_params), **(body if isinstance(body, dict) else {})}
-    out, msg = PL.HOST.dispatch(mid, sub, request.method, req, core)
+    out, msg = await run_in_threadpool(PL.HOST.dispatch, mid, sub, request.method, req, core)
     if out is None:
         return _err(msg, 404)
     return {'ok': True, **(out if isinstance(out, dict) else {'result': out})}
@@ -1341,16 +1612,17 @@ def resolve_serial(args, cfg: dict) -> tuple[str, dict]:
                                   'candidates': picked['candidates']}
 
 
-def main() -> int:
-    global core, runtime
-    ap = argparse.ArgumentParser(description='UniGNC LinkHub（AnoCom / MAVLink 链路中枢）')
+def build_parser(description: str = 'UniGNC LinkHub（AnoCom / MAVLink 链路中枢）',
+                 default_host: str = '127.0.0.1') -> argparse.ArgumentParser:
+    """@brief 服务、pywebview 桌面版与 Tauri 内置服务共用的命令行参数"""
+    ap = argparse.ArgumentParser(description=description)
     ap.add_argument('--port', default='auto',
                     help="串口名或 auto（自动探测帧率选口，默认 auto）")
     ap.add_argument('--offline', dest='port', action='store_const', const=None,
                     help='启动时跳过串口探测，仍可在界面手动连接')
     ap.add_argument('--baud', type=int, help='串口波特率，默认沿用上次选择')
     ap.add_argument('--protocol', choices=PROTOCOLS, help='串口输入协议，默认沿用上次选择')
-    ap.add_argument('--host', default='127.0.0.1',
+    ap.add_argument('--host', default=default_host,
                     help='HTTP 监听地址；0.0.0.0 允许局域网访问界面')
     ap.add_argument('--http-port', default='auto', help='HTTP 端口或 auto')
     ap.add_argument('--udp', default='auto',
@@ -1369,8 +1641,19 @@ def main() -> int:
     ap.add_argument('--poll-ms', type=float, default=1.0)
     ap.add_argument('--open-browser', action='store_true',
                     help='服务就绪后用系统默认浏览器打开界面（浏览器版启动器用）')
-    args = ap.parse_args()
+    return ap
 
+
+def bootstrap(args, *, log=print) -> dict:
+    """@brief 统一启动流程：解析端口与串口、建 LinkCore、套模块、启链路与 MAVLink 出口、写回配置
+
+    @param args 由 build_parser() 解析出的参数
+    @param log  启动信息输出函数（无控制台宿主传入安全打印）
+    @return {'http_port', 'port', 'evidence', 'modules', 'rejected'}
+    @note  server.main 与 app.py 共用这一份，避免两处各写一遍后漂移
+           （此前 app.py 不写 udp_last，重启后 UDP 端口块会换掉）。
+    """
+    global core
     cfg = load_config()
     if args.baud is None:
         args.baud = int(cfg.get('baud') or 921600)
@@ -1410,7 +1693,8 @@ def main() -> int:
         try:
             core.start()
         except Exception as exc:
-            print(f'链路启动失败（界面仍可用，可稍后在网页里切换串口）: {exc}', flush=True)
+            log(f'链路启动失败（界面仍可用，可稍后在网页里切换串口）: {exc}')
+    PL.HOST.sync_modules(set(core.modules))
     sync_mavlink()
 
     update_config({'port': port or cfg.get('port', ''), 'baud': args.baud, 'protocol': protocol,
@@ -1422,37 +1706,59 @@ def main() -> int:
                  'udp_broadcast': ports['udp_broadcast'], 'udp_cmd': ports['udp_cmd'],
                  'modules': mod_result['modules'], 'profile': args.profile or ''})
 
-    print(f"LinkHub {APP_VERSION} | 串口 {port or '未连接'}@{args.baud} | "
-          f"UDP local={ports['udp_local']} assistant={ports['udp_assistant']} "
-          f"broadcast={ports['udp_broadcast']} cmd={ports['udp_cmd']}", flush=True)
-    print(f"选口依据: {evidence.get('reason', '')}", flush=True)
-    print(f"功能模块: {', '.join(mod_result['modules'])}"
-          + (f"（被拒绝: {mod_result['rejected']}）" if mod_result['rejected'] else ''),
-          flush=True)
+    log(f"LinkHub {APP_VERSION} | 串口 {port or '未连接'}@{args.baud} | "
+        f"UDP local={ports['udp_local']} assistant={ports['udp_assistant']} "
+        f"broadcast={ports['udp_broadcast']} cmd={ports['udp_cmd']}")
+    log(f"选口依据: {evidence.get('reason', '')}")
+    log(f"功能模块: {', '.join(mod_result['modules'])}"
+        + (f"（被拒绝: {mod_result['rejected']}）" if mod_result['rejected'] else ''))
     for url in discovery.advertise_urls(ports['http_port'], args.host):
-        print(f'  界面 {url}', flush=True)
-    print(f"  API  http://127.0.0.1:{ports['http_port']}/api/status", flush=True)
+        log(f'  界面 {url}')
+    log(f"  API  http://127.0.0.1:{ports['http_port']}/api/status")
+    return {'http_port': ports['http_port'], 'port': port, 'evidence': evidence,
+            'modules': mod_result['modules'], 'rejected': mod_result['rejected']}
 
+
+def setup_logging() -> None:
+    """@brief 服务日志轮转：5MB×3 份，跟配置同目录；有控制台时同时输出到控制台"""
+    from logging.handlers import RotatingFileHandler
+    logp = _config_path().parent / 'service.log'
+    logp.parent.mkdir(parents=True, exist_ok=True)
+    handlers: list[logging.Handler] = [RotatingFileHandler(
+        logp, maxBytes=5 * 1024 * 1024, backupCount=3, encoding='utf-8')]
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, handlers=handlers,
+                        format='%(asctime)s %(levelname)s %(name)s %(message)s')
+
+
+def make_server(host: str, port: int):
+    """@brief 建 uvicorn 服务对象并登记到 runtime，供 /api/shutdown 让它退出"""
     import uvicorn
+    # timeout_graceful_shutdown：退出时最多等 2 s 未完成的连接（例如浏览器异常断开留下的
+    # 半开连接、正在回源的瓦片请求），超时直接关闭，避免桌面壳 3 s 后强杀
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port,
+                                           log_level='warning', log_config=None,
+                                           timeout_graceful_shutdown=2))
+    runtime['server'] = server
+    return server
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    setup_logging()
+    info = bootstrap(args, log=lambda m: print(m, flush=True))
     if args.open_browser:
         # 浏览器版：控制台是可见的服务管理器（关控制台即停服务释放串口），
         # 界面交给系统浏览器——标签页/多窗口/开发者工具/扩展全都可用
-        import threading
         import webbrowser
-        url = f'http://127.0.0.1:{ports["http_port"]}/'
+        url = f'http://127.0.0.1:{info["http_port"]}/'
         threading.Timer(1.2, webbrowser.open, args=(url,)).start()
-    # 服务日志轮转：5MB×3 份，跟配置同目录；控制台仍可见（壳/控制台是生命周期负责人）
-    import logging
-    from logging.handlers import RotatingFileHandler
-    logp = _config_path().parent / 'service.log'
-    logging.basicConfig(
-        level=logging.INFO,
-        handlers=[RotatingFileHandler(logp, maxBytes=5 * 1024 * 1024,
-                                      backupCount=3, encoding='utf-8'),
-                  logging.StreamHandler()],
-        format='%(asctime)s %(levelname)s %(name)s %(message)s')
-    uvicorn.run(app, host=args.host, port=ports['http_port'], log_level='warning',
-                log_config=None)
+    server = make_server(args.host, info['http_port'])
+    try:
+        server.run()
+    finally:
+        _stop_runtime()          # Ctrl+C、/api/shutdown 或异常退出都先关录制与串口
     return 0
 
 

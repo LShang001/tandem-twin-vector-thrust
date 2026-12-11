@@ -34,17 +34,58 @@ export function setText(el, s) {
 
 export const state = {
   status: null, tele: {}, funcs: {}, alarms: null, dbg: null,
+  // ages：各功能码距服务端最近一帧的毫秒数；tickTs：最后一拍服务端 Unix 秒；
+  // tickRecvAt：收到该拍时的 performance.now()。三者配合换算任意时刻的数据龄。
+  ages: {}, tickTs: null, tickRecvAt: null,
   modules: [], allModules: null, profiles: [],
   view: null, viewCleanup: null,
 };
+
+// ---------- 数据龄与服务端时间 ----------
+/** @brief 某功能码的数据龄（ms）。从未收到该类帧时返回 null；WebSocket 断开后随本机时间自然增长。 */
+export function funcAge(func) {
+  const base = state.ages?.[String(func)];
+  if (base === undefined || base === null || state.tickRecvAt === null) return null;
+  return Number(base) + (performance.now() - state.tickRecvAt);
+}
+/** @brief 数据龄超过阈值或从未收到即视为过期。 */
+export function isStale(func, maxMs = 2000) {
+  const age = funcAge(func);
+  return age === null || age > maxMs;
+}
+/** @brief 按服务端时钟推算的当前时刻（秒）。首拍前退回本机时间。 */
+export function serverNow() {
+  if (state.tickTs === null || state.tickRecvAt === null) return Date.now() / 1000;
+  return state.tickTs + (performance.now() - state.tickRecvAt) / 1000;
+}
+/** @brief 标记面板过期：加 .is-stale 类，样式层负责去色并显示「数据过期」。 */
+export function setStale(el, stale) {
+  if (!el) return;
+  if (el.classList.contains('is-stale') !== !!stale) el.classList.toggle('is-stale', !!stale);
+}
+
+// ---------- 合并的重排通知 ----------
+// 多处操作（缩放、全屏、拖动、侧栏）都要通知面板重新量尺寸；同一帧内只派发一次 resize。
+let resizeFrame = 0;
+export function requestResize() {
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    window.dispatchEvent(new Event('resize'));
+  });
+}
 
 // ---------- 通知 ----------
 // action 可选：{ label: '撤销', fn: () => {} }，带上一个可点的按钮
 export function toast(msg, kind = '', action = null) {
   const wrap = $('toasts');
   if (!wrap) return;
+  // 同时最多保留 5 条，超出时先移除最早的，避免连续报错把提示堆满屏幕
+  while (wrap.children.length >= 5) wrap.firstElementChild.remove();
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
+  // 错误提示立即播报，普通提示礼貌播报
+  if (kind === 'err') el.setAttribute('role', 'alert');
   el.textContent = msg;
   let life = kind === 'err' ? 6000 : 3200;
   if (action && action.label) {
@@ -70,9 +111,12 @@ const UI_FLAGS = {
   sideHidden: 'ui-side-hidden',
   noStats: 'ui-no-stats',
 };
+/** @brief 读取界面偏好；布局层的「面板」菜单也走这里，不再各自解析存储。 */
+export function readUiPrefs() {
+  try { return JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
 export function loadUiPrefs() {
-  let p = {};
-  try { p = JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {}; } catch (e) { p = {}; }
+  const p = readUiPrefs();
   for (const [k, cls] of Object.entries(UI_FLAGS)) {
     document.body.classList.toggle(cls, !!p[k]);
   }
@@ -82,8 +126,7 @@ export function toggleUiPref(key) {
   if (!cls) return false;
   const on = !document.body.classList.contains(cls);
   document.body.classList.toggle(cls, on);
-  let p = {};
-  try { p = JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {}; } catch (e) { p = {}; }
+  const p = readUiPrefs();
   p[key] = on;
   try { localStorage.setItem(UI_KEY, JSON.stringify(p)); } catch (e) { /* 隐私模式 */ }
   if (key === 'topHidden' || key === 'sideHidden') syncShellButtons();
@@ -152,7 +195,7 @@ export function setUiScale(value) {
   document.documentElement.style.zoom = String(appliedScale);
   document.documentElement.style.setProperty('--ui-scale', String(appliedScale));
   updateZoomControls();
-  window.dispatchEvent(new Event('resize'));
+  requestResize();
   return appliedScale;
 }
 export function setupDisplay() {
@@ -169,7 +212,7 @@ export function setupDisplay() {
   window.addEventListener('storage', e => {
     if (e.key !== SCALE_KEY + '.' + displayProfile() && e.key !== null) return;
     applyUiScale();
-    window.dispatchEvent(new Event('resize'));
+    requestResize();
   });
 }
 export function setupZoomControls(group) {
@@ -195,7 +238,6 @@ function setupSidebarResize() {
   const min = 168;
   let preferred = null;
   let drag = null;
-  let frame = 0;
   try {
     const stored = Number(localStorage.getItem(key));
     if (Number.isFinite(stored) && stored > 0) preferred = stored;
@@ -212,13 +254,7 @@ function setupSidebarResize() {
     handle.setAttribute('aria-valuemax', maxWidth());
     handle.setAttribute('aria-valuenow', width);
   };
-  const reflow = () => {
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      window.dispatchEvent(new Event('resize'));
-    });
-  };
+  const reflow = () => requestResize();
   const save = () => {
     try {
       if (preferred === null) localStorage.removeItem(key);
@@ -285,7 +321,7 @@ export function setupFullscreen() {
       button.setAttribute('aria-label', label);
       button.title = label;
     }
-    window.dispatchEvent(new Event('resize'));
+    requestResize();
   };
   document.addEventListener('fullscreenchange', sync);
   document.addEventListener('click', async (ev) => {
@@ -332,9 +368,100 @@ export async function copyText(text) {
   }
 }
 
+// ---------- 配对码（局域网写保护） ----------
+// 局域网来源的写请求要带 X-LinkHub-Code。码只存在本标签页的 sessionStorage，关页即失效。
+const CODE_KEY = 'linkhub.code';
+let codeBlocked = false;     // 收到 need_code 后置位：布局推送等后台写入暂停，填码后恢复
+let codeNotified = false;    // 同一轮只提示一次，避免每次拖动都弹
+export function getPairCode() {
+  try { return sessionStorage.getItem(CODE_KEY) || ''; } catch (e) { return ''; }
+}
+/** @brief 后台写入是否因缺少配对码而暂停。 */
+export function writeBlocked() { return codeBlocked; }
+/** @brief 写请求的附加头；上传等不走 api() 的请求也用它。 */
+export function authHeaders() {
+  const code = getPairCode();
+  return code ? { 'X-LinkHub-Code': code } : {};
+}
+export function setPairCode(code) {
+  const value = String(code || '').trim();
+  try {
+    if (value) sessionStorage.setItem(CODE_KEY, value);
+    else sessionStorage.removeItem(CODE_KEY);
+  } catch (e) { /* 存储不可用时本次仍可重试 */ }
+  codeBlocked = false;
+  codeNotified = false;
+  document.getElementById('pCode')?.setAttribute('hidden', '');
+  window.dispatchEvent(new Event('linkhub:code'));
+}
+function onNeedCode() {
+  codeBlocked = true;
+  document.getElementById('pCode')?.removeAttribute('hidden');
+  if (codeNotified) return;
+  codeNotified = true;
+  toast(getPairCode() ? '配对码不正确，写操作被拒绝' : '局域网写操作需要配对码', 'err',
+    { label: '填写', fn: () => openPairDialog() });
+}
+/** @brief 配对码输入框。码在本机「设置 → 功能模块 → 访问控制」查看。 */
+export function openPairDialog() {
+  if (document.getElementById('pairDialog')) return;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'confirm-dialog';
+  dialog.id = 'pairDialog';
+  dialog.setAttribute('aria-labelledby', 'pairDialogTitle');
+  dialog.innerHTML = `<form method="dialog" class="confirm-card">
+    <h2 id="pairDialogTitle">填写配对码</h2>
+    <p>局域网设备修改参数、发帧、切模块和保存布局时需要配对码。在 LinkHub 所在电脑的「设置 → 功能模块 → 访问控制」查看。</p>
+    <input type="text" name="code" autocomplete="off" inputmode="numeric" aria-label="配对码">
+    <div class="confirm-actions">
+      <button type="submit" class="primary" value="ok">保存</button>
+      <button type="submit" class="ghost" value="cancel">取消</button>
+    </div></form>`;
+  document.body.appendChild(dialog);
+  const input = dialog.querySelector('input');
+  input.value = getPairCode();
+  const returnFocus = document.activeElement;
+  dialog.addEventListener('close', () => {
+    if (dialog.returnValue === 'ok') {
+      setPairCode(input.value);
+      toast(input.value.trim() ? '配对码已保存，写操作将自动带上' : '已清除配对码');
+    }
+    dialog.remove();
+    returnFocus?.focus?.();
+  }, { once: true });
+  dialog.showModal();
+  input.focus();
+}
+
+// ---------- 确认框 ----------
+// 原生 confirm 在桌面壳和平板上样式不一、会阻塞线程；这里用 <dialog>，返回 Promise<boolean>。
+export function askConfirm(message, { okText = '确定', danger = false, title = '请确认' } = {}) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'confirm-dialog';
+    dialog.setAttribute('aria-labelledby', 'confirmTitle');
+    dialog.innerHTML = `<form method="dialog" class="confirm-card">
+      <h2 id="confirmTitle">${esc(title)}</h2><p></p>
+      <div class="confirm-actions">
+        <button type="submit" class="${danger ? 'danger' : 'primary'}" value="ok">${esc(okText)}</button>
+        <button type="submit" class="ghost" value="cancel" autofocus>取消</button>
+      </div></form>`;
+    dialog.querySelector('p').textContent = message;
+    document.body.appendChild(dialog);
+    const returnFocus = document.activeElement;
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'ok');
+      dialog.remove();
+      returnFocus?.focus?.();
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
 // ---------- API ----------
 export async function api(path, opts = {}) {
-  const init = { method: opts.method || 'GET', headers: {}, signal: opts.signal };
+  const init = { method: opts.method || 'GET', headers: { ...authHeaders() }, signal: opts.signal };
+  if (opts.keepalive) init.keepalive = true;
   if (opts.body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.body);
@@ -347,6 +474,10 @@ export async function api(path, opts = {}) {
     const err = new Error(msg);
     err.status = r.status;
     err.data = data;
+    if (r.status === 403 && data.need_code) {
+      err.needCode = true;
+      onNeedCode();
+    }
     throw err;
   }
   return data;
@@ -360,14 +491,24 @@ function resolvedTheme(mode) {
   }
   return mode === 'light' ? 'light' : 'dark';
 }
-export function applyTheme(mode) {
+// persist=false 用于 URL 指定的临时主题和跨窗口同步：只改本窗口，不回写共享存储
+export function applyTheme(mode, persist = true) {
   const m = ['dark', 'light', 'auto'].includes(mode) ? mode : 'dark';
-  try { localStorage.setItem(THEME_KEY, m); } catch (e) { /* 隐私模式 */ }
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, m); } catch (e) { /* 隐私模式 */ }
+  }
   document.documentElement.dataset.theme = resolvedTheme(m);
   document.querySelectorAll('#themeSeg button, #themeSegSide button').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === m);
+    b.setAttribute('aria-pressed', String(b.dataset.mode === m));
   });
   window.dispatchEvent(new CustomEvent('theme', { detail: { theme: resolvedTheme(m) } }));
+}
+/** @brief 其他窗口改了主题时跟随，主窗口与独立窗共用一份设置。 */
+export function followThemeChanges() {
+  window.addEventListener('storage', (e) => {
+    if (e.key === THEME_KEY && e.newValue) applyTheme(e.newValue, false);
+  });
 }
 export function currentTheme() {
   return document.documentElement.dataset.theme || 'dark';
@@ -408,6 +549,9 @@ export async function showView(id) {
   }
   state.view = id;
   content.className = 'content';
+  // 清掉上一页工作台写入的细网格列宽，加载提示和报错按单列铺满
+  content.style.removeProperty('grid-template-columns');
+  content.style.removeProperty('grid-auto-rows');
   content.innerHTML = '<div class="empty">加载中…</div>';
   markCurrentView();
   try { history.replaceState(null, '', `#/${id}`); } catch (e) { /* file:// */ }
@@ -488,18 +632,29 @@ function closeDrawer() {
 }
 
 // ---------- 模块状态 ----------
+// 启用模块集合变化时派发 linkhub:modules，工作台据此挂上新面板、卸下失去依赖的面板
+function setModules(list) {
+  const next = list.slice().sort();
+  if (next.join(',') === state.modules.join(',')) return false;
+  state.modules = next;
+  window.dispatchEvent(new Event('linkhub:modules'));
+  return true;
+}
+function paintModeChip() {
+  const chip = $('modeChip');
+  if (!chip) return;
+  const n = state.modules.length;
+  const total = state.allModules?.length || 0;
+  const name = n <= 1 ? '纯中转' : (total && n >= total ? '全功能' : `${n} 个模块`);
+  chip.textContent = name;
+  chip.title = `已启用：${state.modules.join(', ')}`;
+}
 export async function loadModules() {
   const d = await api('/api/modules');
-  state.modules = (d.enabled || []).slice().sort();
   state.allModules = d.all?.modules || [];
   state.profiles = d.all?.profiles || [];
-  const chip = $('modeChip');
-  if (chip) {
-    const n = state.modules.length;
-    const name = n <= 1 ? '纯中转' : (n >= 8 ? '全功能' : `${n} 个模块`);
-    chip.textContent = name;
-    chip.title = `已启用：${state.modules.join(', ')}`;
-  }
+  setModules(d.enabled || []);
+  paintModeChip();
   refreshNav();
 }
 
@@ -585,18 +740,37 @@ function paintLink() {
   p.title = h.tip;
 }
 
+// 重连退避：1.5 s 起每次 ×1.6，封顶 15 s；连上后复位。页面在后台时不重连，回到前台立即重连。
+const WS_DELAY_MIN = 1500;
+const WS_DELAY_MAX = 15000;
+let wsDelay = WS_DELAY_MIN;
+let wsEverOpened = false;
+function scheduleConnect() {
+  if (wsTimer || document.hidden) return;
+  wsTimer = setTimeout(() => { wsTimer = null; connectWS(); }, wsDelay);
+  wsDelay = Math.min(WS_DELAY_MAX, Math.round(wsDelay * 1.6));
+}
 function connectWS() {
   if (ws && ws.readyState < WebSocket.CLOSING) return;
   clearTimeout(wsTimer);
+  wsTimer = null;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   try { ws = new WebSocket(`${proto}://${location.host}/ws`); }
-  catch (e) { wsTimer = setTimeout(connectWS, 1500); return; }
+  catch (e) { scheduleConnect(); return; }
   const socket = ws;
-  socket.onopen = () => { if (ws === socket) setLink(true); };
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    wsDelay = WS_DELAY_MIN;
+    const reconnected = wsEverOpened;
+    wsEverOpened = true;
+    setLink(true);
+    // 服务重启或断线期间串口可能热插拔，重连后刷新一次串口列表
+    if (reconnected) window.dispatchEvent(new Event('linkhub:reconnected'));
+  };
   socket.onclose = () => {
     if (ws !== socket) return;
     setLink(false);
-    wsTimer = setTimeout(connectWS, 1500);
+    scheduleConnect();
   };
   socket.onerror = () => socket.close();
   socket.onmessage = (ev) => {
@@ -607,25 +781,40 @@ function connectWS() {
     lastTickAt = performance.now();
     receivedTick = true;
     // 只存数据，重绘交给下一帧
+    state.ages = m.ages || {};
+    state.tickTs = Number.isFinite(Number(m.ts)) ? Number(m.ts) : Date.now() / 1000;
+    state.tickRecvAt = lastTickAt;
     state.status = m.status || {};
     state.tele = m.telemetry || {};
     state.funcs = m.functions || {};
     state.alarms = m.alarms || null;
     state.dbg = m.dbg || null;
+    lastMessage = m;
     renderTop();
     scheduleFlush(m);
   };
 }
+// 断线或快照停发时 tick 不再到来；看门狗用最后一拍重放一次，面板借此按 isStale 置灰
+let lastMessage = null;
 
 /** 启动 WebSocket（主界面与独立窗口共用；重复调用不会建两条连接） */
 export function startWS() {
   if (!ws || ws.readyState > 1) connectWS();
   if (!startWS._timer) {
+    // 看门狗：连接在但 3 s 没有快照就主动断开重来；连接已断且没有排队的重连时补排一次
     startWS._timer = setInterval(() => {
       if (!hasLiveStatus() && wsOn && performance.now() - (lastTickAt ?? wsOpenedAt) > 3000) ws.close();
-      else connectWS();
-      if (!hasLiveStatus()) renderTop();
+      else if (!ws || ws.readyState >= WebSocket.CLOSING) scheduleConnect();
+      if (!hasLiveStatus()) {
+        renderTop();
+        if (lastMessage) scheduleFlush(lastMessage);
+      }
     }, 1500);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || (ws && ws.readyState < WebSocket.CLOSING)) return;
+      wsDelay = WS_DELAY_MIN;
+      connectWS();
+    });
   }
 }
 
@@ -653,13 +842,11 @@ function renderTop() {
   }
   renderConnectBtn();
   paintDiagnostic?.();
-  // 模块在运行中被切换（别的页面或 CLI 改的），同步导航
-  if (live && Array.isArray(s.modules)) {
-    const enabled = s.modules.slice().sort();
-    if (enabled.join(',') !== state.modules.join(',')) {
-      state.modules = enabled;
-      loadModules().catch(() => {});
-    }
+  // 模块在运行中被切换（别的页面或 CLI 改的），同步导航与工作台
+  if (live && Array.isArray(s.modules) && setModules(s.modules)) {
+    paintModeChip();
+    refreshNav();
+    loadModules().catch(() => {});
   }
 }
 
@@ -675,13 +862,20 @@ let connectionAction = '';
 let portsError = '';
 let portsScanned = false;
 
-async function loadPorts(probe = false) {
+// silent：重连后或下拉框获得焦点时的后台刷新，失败不弹错误提示；串口已打开时不刷新
+// 静默刷新不置 portScan：否则 renderConnectBtn 会禁用刚获得焦点的下拉框，把焦点弹走
+let lastPortsAt = 0;
+let silentScan = false;
+let portsSignature = '';
+async function loadPorts(probe = false, silent = false) {
   const sel = $('portSel');
-  if (!sel || portScan || connectionAction) return;
+  if (!sel || portScan || silentScan || connectionAction) return;
+  if (silent && (state.status?.running || performance.now() - lastPortsAt < 3000)) return;
+  lastPortsAt = performance.now();
   const selected = sel.value;
   const baud = $('baudSel');
-  portScan = true;
-  renderTop();
+  if (silent) silentScan = true;
+  else { portScan = true; renderTop(); }
   try {
     const query = new URLSearchParams({ probe, baud: baud.value, protocol: $('protocolSel').value });
     const d = await api('/api/discover?' + query, { signal: AbortSignal.timeout(30000) });
@@ -693,6 +887,10 @@ async function loadPorts(probe = false) {
     if (!portsScanned && d.current?.baud) baud.value = String(d.current.baud);
     if (!portsScanned && d.current?.protocol) $('protocolSel').value = d.current.protocol;
     portsScanned = true;
+    // 静默刷新且列表没变时不重建选项，正展开的下拉框不会被收起
+    const signature = items.map((it) => it.device + '|' + (it.desc || '')).join(',');
+    if (silent && signature === portsSignature) return;
+    portsSignature = probe ? '' : signature;
     sel.replaceChildren(...items.map((it) => {
       const detail = !probe ? '' : it.fps >= 0 ? it.fps + ' fps' : it.error || '';
       const desc = (it.desc || '').replace(/\(COM\d+\)/g, '').trim();
@@ -705,11 +903,13 @@ async function loadPorts(probe = false) {
     if (!items.length) sel.add(new Option('未发现串口', ''));
     if (probe) toast(items.length ? '探测完成 · ' + items.length + ' 个串口' : '未发现串口');
   } catch (e) {
-    portsError = e.message;
-    if (!portsScanned) sel.replaceChildren(new Option('发现失败', ''));
-    toast('串口发现失败 · ' + e.message, 'err');
+    // 只有一次都没成功过才锁住「连接」；之前已拿到的列表继续可用
+    portsError = portsScanned ? '' : e.message;
+    if (!portsScanned) sel.replaceChildren(new Option('发现失败，点「探测」重试', ''));
+    if (!silent) toast('串口发现失败 · ' + e.message, 'err');
   } finally {
-    portScan = false;
+    if (silent) silentScan = false;
+    else portScan = false;
     renderTop();
   }
 }
@@ -774,8 +974,12 @@ export function openLinkDiag() {
 }
 
 // ---------- 通用弹层关闭 ----------
+// <dialog> 走 close()，由 close 事件负责移除和归还焦点；其他弹层直接移除
 export function closeModal(id) {
-  document.getElementById(id)?.remove();
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el.tagName === 'DIALOG' && el.open) el.close();
+  else el.remove();
 }
 
 // ---------- 命令面板（Ctrl+K） ----------
@@ -917,18 +1121,29 @@ export function openHelp() {
     ['Shift+拖拽（曲线）', '选区测量 Δt / Δv'],
     ['单击数值', '复制该数值'],
   ];
-  const m = document.createElement('div');
-  m.className = 'modal';
-  m.id = 'helpModal';
+  const m = modalDialog('helpModal', 'helpTitle');
   m.innerHTML = `<div class="modal-card">
-    <div class="hd"><h3>快捷键与手势</h3><div class="spacer"></div><button class="mini" data-x>✕</button></div>
+    <div class="hd"><h3 id="helpTitle">快捷键与手势</h3><div class="spacer"></div><button class="mini" data-x aria-label="关闭">✕</button></div>
     <div class="bd"><table class="help-table"><tbody>
       ${rows.map(([k, v]) => `<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(v)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
-  document.body.appendChild(m);
   m.addEventListener('click', (ev) => {
-    if (ev.target === m || ev.target.closest('[data-x]')) closeModal('helpModal');
+    if (ev.target === m || ev.target.closest('[data-x]')) m.close();
   });
+  m.showModal();
+  m.querySelector('[data-x]').focus();
+}
+
+/** @brief 建一个模态 <dialog>：浏览器负责焦点限制和 Esc，关闭后移除节点并归还焦点。 */
+function modalDialog(id, labelId) {
+  const m = document.createElement('dialog');
+  m.className = 'modal-dialog';
+  m.id = id;
+  m.setAttribute('aria-labelledby', labelId);
+  const returnFocus = document.activeElement;
+  m.addEventListener('close', () => { m.remove(); returnFocus?.focus?.(); }, { once: true });
+  document.body.appendChild(m);
+  return m;
 }
 
 // ---------- 首跑引导 ----------
@@ -940,11 +1155,13 @@ export function openOnboard(force = false) {
     try { if (localStorage.getItem(ONBOARD_KEY)) return; } catch (e) { return; }
   }
   closeModal('onboard');
-  const m = document.createElement('div');
-  m.className = 'modal';
-  m.id = 'onboard';
+  const m = modalDialog('onboard', 'onboardTitle');
+  // 任意方式关闭（含 Esc）都记为已看过
+  m.addEventListener('close', () => {
+    try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (e) { /* 隐私模式 */ }
+  }, { once: true });
   m.innerHTML = `<div class="modal-card">
-    <div class="hd"><h3>欢迎用 LinkHub</h3><div class="spacer"></div><button class="mini" data-x>✕</button></div>
+    <div class="hd"><h3 id="onboardTitle">欢迎用 LinkHub</h3><div class="spacer"></div><button class="mini" data-x aria-label="关闭">✕</button></div>
     <div class="bd">
       <div class="onb-list">
         <div class="onb-item"><b>串口只归 LinkHub</b><span>它独占数传串口，再分三路 UDP：本机地面站、匿名助手、局域网广播。其他软件别再直接开 COM。</span></div>
@@ -957,29 +1174,29 @@ export function openOnboard(force = false) {
         <button class="ghost" data-act="keys">看快捷键</button>
       </div>
     </div></div>`;
-  document.body.appendChild(m);
   m.addEventListener('click', (ev) => {
     if (ev.target === m || ev.target.closest('[data-x]') || ev.target.closest('[data-act=ok]')) {
-      try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (e) { /* 隐私模式 */ }
-      closeModal('onboard');
-      if (ev.target.closest('[data-act=keys]')) openHelp();
+      m.close();
       return;
     }
     if (ev.target.closest('[data-act=keys]')) {
-      try { localStorage.setItem(ONBOARD_KEY, '1'); } catch (e) { /* 隐私模式 */ }
-      closeModal('onboard');
+      m.close();
       openHelp();
     }
   });
+  m.showModal();
+  m.querySelector('[data-act=ok]').focus();
 }
 
 // ---------- 启动 ----------
 async function boot() {
   const urlTheme = (new URLSearchParams(location.search).get('theme') || '').toLowerCase();
   let saved = 'dark';
-  if (['dark', 'light', 'auto'].includes(urlTheme)) saved = urlTheme;
-  else { try { saved = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ } }
-  applyTheme(saved);
+  try { saved = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ }
+  // URL 指定的主题只作用于本窗口，不改共享设置
+  if (['dark', 'light', 'auto'].includes(urlTheme)) applyTheme(urlTheme, false);
+  else applyTheme(saved);
+  followThemeChanges();
   loadUiPrefs();
   setupDisplay();
   setupSidebarResize();
@@ -1001,7 +1218,7 @@ async function boot() {
       if ($('side').classList.contains('open')) closeDrawer(); else openDrawer();
     } else {
       toggleUiPref('sideHidden');
-      window.dispatchEvent(new Event('resize'));
+      requestResize();
     }
   };
   syncShellButtons();
@@ -1014,7 +1231,7 @@ async function boot() {
   $('sideLink').addEventListener('click', () => { closeDrawer(); $('pLink').click(); });
   $('sideTop').addEventListener('click', () => {
     toggleUiPref('topHidden');
-    window.dispatchEvent(new Event('resize'));
+    requestResize();
   });
   $('scrim').addEventListener('click', closeDrawer);
   $('nav').addEventListener('click', (ev) => {
@@ -1028,6 +1245,10 @@ async function boot() {
   $('btnConnect').addEventListener('click', () => doConnect());
   $('btnPalette').addEventListener('click', openPalette);
   $('pSession').addEventListener('click', () => showView('record'));
+  $('pCode')?.addEventListener('click', openPairDialog);
+  // 串口热插拔：下拉框获得焦点、WebSocket 重连后各静默刷新一次列表（不做帧率探测）
+  $('portSel').addEventListener('focus', () => loadPorts(false, true));
+  window.addEventListener('linkhub:reconnected', () => loadPorts(false, true));
 
   // 全局缩放快捷键 Ctrl+Alt+= / - / 0：不占用浏览器自身的 Ctrl+± 缩放
   // 步进 5%：细粒度调节，配合面板网格 72 列 × 15px 的细步进
@@ -1073,35 +1294,23 @@ async function boot() {
   document.addEventListener('click', async (ev) => {
     if (ev.target.closest('button,input,select,a')) return;
     if ((getSelection() || '').toString()) return;
-    const el = ev.target.closest('.metric b,.kv b,.ang b,.state-chip b,.tl-item b');
+    const el = ev.target.closest('.metric b,.kv b,.ang b,.state-chip b');
     if (!el) return;
     const text = el.textContent.trim();
     if (!text || text === '—') return;
-    try {
-      await navigator.clipboard.writeText(text);
-      toast(`已复制 ${text}`);
-    } catch (e) {
-      // 剪贴板 API 不可用（非安全上下文等）时退回选区 + execCommand
-      const r = document.createRange();
-      r.selectNodeContents(el);
-      const s = getSelection();
-      s.removeAllRanges(); s.addRange(r);
-      try { document.execCommand('copy'); toast(`已复制 ${text}`); }
-      catch (e2) { toast('复制失败，请手动框选', 'err'); }
-      s.removeAllRanges();
-    }
+    // copyText 内部已处理剪贴板 API 不可用时的退路
+    if (await copyText(text)) toast(`已复制 ${text}`);
+    else toast('复制失败，请手动框选', 'err');
   });
 
-  try { await loadModules(); } catch (e) { toast('模块清单读取失败：' + e.message, 'err'); }
-  try {
-    const { syncRemoteWidgets } = await import('./registry.js');
-    await syncRemoteWidgets();
-  } catch (e) { /* 插件面板发现失败不影响内置面板 */ }
-  try {
-    const { pullLayouts } = await import('./layout.js');
-    await pullLayouts();
-  } catch (e) { /* 布局同步失败用本地/默认 */ }
+  // 先连 WebSocket，三份启动数据并行拉取；任何一份失败都不阻塞首屏
   startWS();
+  const [modules] = await Promise.allSettled([
+    loadModules(),
+    import('./registry.js').then((m) => m.syncRemoteWidgets()),
+    import('./layout.js').then((m) => m.pullLayouts()),
+  ]);
+  if (modules.status === 'rejected') toast('模块清单读取失败：' + modules.reason?.message, 'err');
   loadPorts(false);
 
   const hash = (location.hash || '').replace('#/', '');

@@ -16,8 +16,8 @@
 // 显示时按当前屏幕的列数 / 行高换算成网格跨度，所以同一个布局在
 // 桌面、平板、手机上按可用宽度重新排布。
 
-import { esc, toast, api, state, onTick, currentTheme, toggleUiPref,
-  getUiScale, displayProfile, openExternal } from './core.js';
+import { esc, toast, api, state, onTick, currentTheme, toggleUiPref, readUiPrefs,
+  getUiScale, displayProfile, openExternal, requestResize, writeBlocked, serverNow } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 import { packCards } from './auto-layout.js';
 
@@ -25,8 +25,26 @@ const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
 const LEGACY_KEY = page => 'linkhub.layout.' + page;
 const KEY = (page, profile = displayProfile()) => LEGACY_KEY(page) + '.' + profile;
-const UI_KEY = 'linkhub.ui';
 const LAYOUT_VERSION = 5;   // 5：默认布局按屏形精简 + 按屏高自适应铺满
+// 存档迁移链：键为旧版本号，函数把该版本的条目转成下一版本（返回 null 表示无法迁移）。
+// 升级 LAYOUT_VERSION 时在这里补一条 `旧版本: items => 新条目`，用户的自定义布局即可保留。
+// 没有迁移函数的旧版本不静默丢弃：原记录备份到「键 + .bak」，回到预设并提示一次。
+const MIGRATIONS = {};
+function migrate(rec) {
+  let v = rec.v, items = rec.items;
+  while (v < LAYOUT_VERSION && MIGRATIONS[v] && Array.isArray(items)) {
+    items = MIGRATIONS[v](items);
+    v += 1;
+  }
+  return v === LAYOUT_VERSION && Array.isArray(items) ? items : null;
+}
+let migrationNotified = false;
+function backupStale(key, raw) {
+  try { localStorage.setItem(key + '.bak', raw); localStorage.removeItem(key); } catch { /* 存储不可用 */ }
+  if (migrationNotified) return;
+  migrationNotified = true;
+  toast('旧版布局存档已备份并回到默认布局');
+}
 const automatic = new WeakSet();
 // 文本和表单按实际内容定高。画布、示波器和滚动控制台保留明确的绘图区。
 const contentSized = new Set(['flightstate', 'gnss', 'position', 'power', 'actuator', 'rc',
@@ -289,37 +307,63 @@ function savedLayout(page) {
       }
     }
     const rec = JSON.parse(raw);
-    if (rec?.v === LAYOUT_VERSION && Array.isArray(rec.items)) {
-      return rec.items.filter(it => it && widgetDef(it.id) && Number.isFinite(it.w) && Number.isFinite(it.h));
+    if (!rec || !Array.isArray(rec.items)) return null;   // 'null' 表示用户恢复了默认
+    const items = Number.isFinite(rec.v) ? migrate(rec) : null;
+    if (items === null) {
+      backupStale(KEY(page), raw);
+      return null;
     }
+    if (rec.v !== LAYOUT_VERSION) {
+      localStorage.setItem(KEY(page), JSON.stringify({ ...rec, v: LAYOUT_VERSION, items }));
+    }
+    return items.filter(it => it && widgetDef(it.id) && Number.isFinite(it.w) && Number.isFinite(it.h));
   } catch { /* 损坏或缺失的存档使用预设 */ }
   return null;
 }
 
+// 本地存档带 ts（服务端时钟秒），与服务端存档比较新旧；items 为 null 表示「恢复默认」
 function save(page, items) {
   automatic.delete(items);
-  const record = { v: LAYOUT_VERSION, items };
+  const record = { v: LAYOUT_VERSION, items, ts: serverNow() };
   try { localStorage.setItem(KEY(page), JSON.stringify(record)); } catch { /* 存储不可用 */ }
   pushLayout(page, items);
 }
 
-const pendingLayouts = new Map();
+const pendingLayouts = new Map();   // key -> { timer, body }
+function sendLayout(body, keepalive = false) {
+  // 缺配对码时后台写入暂停，免得每次拖动都收到 403；填码后下一次改动照常同步
+  if (writeBlocked()) return;
+  api('/api/layout', { method: 'POST', body, keepalive })
+    .catch((err) => { if (!err.needCode) toast('布局同步失败 · ' + err.message, 'err'); });
+}
 export function pushLayout(page, items) {
   const key = page + '.' + displayProfile();
   const body = { page: key, v: items === null ? 0 : LAYOUT_VERSION,
     items: items?.map(it => ({ ...it })) ?? [] };
   // 以页和屏形分别排队，序列化时即固定内容，避免旋屏后把旧存档写到新档位。
-  clearTimeout(pendingLayouts.get(key));
-  pendingLayouts.set(key, setTimeout(() => {
+  clearTimeout(pendingLayouts.get(key)?.timer);
+  pendingLayouts.set(key, { body, timer: setTimeout(() => {
     pendingLayouts.delete(key);
-    api('/api/layout', { method: 'POST', body })
-      .catch(err => toast('布局同步失败 · ' + err.message, 'err'));
-  }, 600));
+    sendLayout(body);
+  }, 600) });
+}
+// 窗口关闭或切到后台时立即发出排队中的布局，keepalive 保证页面卸载后请求仍能送达
+window.addEventListener('pagehide', () => {
+  for (const [key, { timer, body }] of pendingLayouts) {
+    clearTimeout(timer);
+    pendingLayouts.delete(key);
+    sendLayout(body, true);
+  }
+});
+function localTs(storageKey) {
+  try { return Number(JSON.parse(localStorage.getItem(storageKey))?.ts) || 0; } catch { return 0; }
 }
 export async function pullLayouts() {
-  try {
-    const d = await (await fetch('/api/layout')).json();
-    for (const [key, rec] of Object.entries(d.layouts || {})) {
+  let d;
+  try { d = await api('/api/layout'); } catch { return; /* 离线时使用本地布局 */ }
+  for (const [key, rec] of Object.entries(d.layouts || {})) {
+    // 每个键单独处理：某一条写入失败（如超出存储配额）不影响其他页面
+    try {
       if (!Array.isArray(rec?.items) || (rec.v !== LAYOUT_VERSION && rec.v !== 0)) continue;
       const [name, bucket] = key.split('@');
       const [page, profile] = name.split('.');
@@ -331,20 +375,18 @@ export async function pullLayouts() {
       }
       if (!['desktop','landscape','portrait','phone'].includes(profile)) continue;
       const storageKey = KEY(page, profile);
-      if (localStorage.getItem(storageKey) === null) localStorage.setItem(storageKey, JSON.stringify(rec.v === 0 ? null : rec));
-    }
-  } catch { /* 离线时使用本地布局 */ }
+      // 本地缺失或服务端更新时采用服务端存档；同一页在别的设备上改过也能同步过来
+      if (localStorage.getItem(storageKey) !== null && !(Number(rec.ts) > localTs(storageKey))) continue;
+      const next = rec.v === 0 ? { v: LAYOUT_VERSION, items: null, ts: rec.ts } : { v: rec.v, items: rec.items, ts: rec.ts };
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch { /* 跳过这一条 */ }
+  }
 }
 
 export function resetLayout(page) {
-  try { localStorage.setItem(KEY(page), 'null'); } catch { /* 忽略 */ }
+  try { localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, items: null, ts: serverNow() })); }
+  catch { /* 忽略 */ }
   pushLayout(page, null);
-}
-
-function readUiPrefs() {
-  try {
-    return JSON.parse(localStorage.getItem(UI_KEY) || '{}') || {};
-  } catch (e) { return {}; }
 }
 
 // 每个容器当前这版的卸载函数：重复渲染或切页时先把上一版清干净
@@ -438,11 +480,19 @@ export async function renderWorkbench(container, page, opts = {}) {
   };
   tools.addEventListener('click', onToolClick);
 
+  // 同一帧内的多次 resize（缩放、全屏、侧栏、拖动结束）合并成一次重排
+  let resizeFrame = 0;
   const onWinResize = () => {
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; relayout(); });
+  };
+  const relayout = () => {
     if (done || container.querySelector('.resizing,.dragging')) return;
     const next = displayProfile();
     if (next !== profile) {
       profile = next;
+      // 只有换了屏形（旋屏、跨设备档位）才关菜单；地址栏收起、软键盘弹出不打断操作
+      closeMenu();
       const saved = savedLayout(page);
       if (saved === null) automatic.add(items); else automatic.delete(items);
       const updated = saved ?? defaultsFor(page, widthOf(), heightOf());
@@ -464,7 +514,38 @@ export async function renderWorkbench(container, page, opts = {}) {
       }
     }
     applyGrid();
-    closeMenu();
+  };
+  // 启用模块变化：挂上新满足依赖的面板，卸下失去依赖的面板（停掉它们的轮询）
+  // 挂载是异步的：同步进行中又来一次变化时只记一笔，结束后再跑一轮，避免同一面板挂两次
+  let modulesBusy = false, modulesAgain = false;
+  const onModules = async () => {
+    if (done) return;
+    if (modulesBusy) { modulesAgain = true; return; }
+    modulesBusy = true;
+    try {
+      do {
+        modulesAgain = false;
+        await syncModules();
+      } while (modulesAgain && !done);
+    } finally { modulesBusy = false; }
+  };
+  const syncModules = async () => {
+    const mounted = new Map([...container.querySelectorAll(':scope > .widget')].map(c => [c.dataset.id, c]));
+    for (const it of items) {
+      const def = widgetDef(it.id);
+      const allowed = def && (!def.need || state.modules.includes(def.need));
+      const card = mounted.get(it.id);
+      if (card && !allowed) {
+        card._abortDrag?.();
+        try { card._cleanup?.(); } catch (e) { console.error(e); }
+        card.remove();
+      } else if (!card && allowed) {
+        await mountItem(container, page, items, it);
+        if (done) return;
+      }
+    }
+    orderCards(container, items);
+    applyGrid();
   };
   const cleanup = () => {
     if (done) return;
@@ -472,9 +553,12 @@ export async function renderWorkbench(container, page, opts = {}) {
     active.delete(container);
     tools.removeEventListener('click', onToolClick);
     closeMenu();
+    cancelAnimationFrame(resizeFrame);
     window.removeEventListener('resize', onWinResize);
-    // 每个面板自己的定时器 / 监听
+    window.removeEventListener('linkhub:modules', onModules);
+    // 每个面板自己的定时器 / 监听；正在拖动的卡片先中止，清掉 body 上的拖动态和滚屏循环
     container.querySelectorAll('.widget').forEach((c) => {
+      c._abortDrag?.();
       if (typeof c._cleanup === 'function') {
         try { c._cleanup(); } catch (e) { console.error(e); }
       }
@@ -489,8 +573,10 @@ export async function renderWorkbench(container, page, opts = {}) {
   if (!done) {
     ready = true;
     updateLock();
+    // 卡片全部挂载后再注册监听，回调用到的尺寸计算此时已就绪；首次重排同步执行
     window.addEventListener('resize', onWinResize);
-    onWinResize();
+    window.addEventListener('linkhub:modules', onModules);
+    relayout();
   }
   return () => teardown(container);
 }
@@ -501,8 +587,9 @@ function removeItem(container, page, items, id, silent = false) {
   if (i < 0) return;
   const [it] = items.splice(i, 1);
   save(page, items);
-  const card = container.querySelector(`.widget[data-id="${id}"]`);
+  const card = container.querySelector(`.widget[data-id="${CSS.escape(id)}"]`);
   if (card) {
+    card._abortDrag?.();
     if (typeof card._cleanup === 'function') {
       try { card._cleanup(); } catch (e) { console.error(e); }
     }
@@ -526,7 +613,7 @@ async function addItem(container, page, items, it) {
   items.push(it);
   save(page, items);
   await mountItem(container, page, items, it);
-  container.querySelector(`.widget[data-id="${it.id}"]`)
+  container.querySelector(`.widget[data-id="${CSS.escape(it.id)}"]`)
     ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
@@ -696,41 +783,53 @@ function enableDrag(card, container, page, items) {
       card.after(st.placeholder);
       card.classList.add('dragging');
       document.body.classList.add('wb-dragging');
-      card.style.width = `${r.width}px`;
-      card.style.height = `${r.height}px`;
+      // 根节点有 CSS zoom：几何读数与指针坐标是缩放后的视口像素，写回 style 前除以比例，
+      // 与缩放手柄（enableResize 的 geometry）同一套换算
+      const z = getUiScale();
+      st.z = z;
+      card.style.width = `${r.width / z}px`;
+      card.style.height = `${r.height / z}px`;
       card.style.position = 'fixed';
-      card.style.left = `${r.left}px`;
-      card.style.top = `${r.top}px`;
+      card.style.left = `${r.left / z}px`;
+      card.style.top = `${r.top / z}px`;
       card.style.zIndex = '80';
       card.style.pointerEvents = 'none';
       st.lx = ev.clientX; st.ly = ev.clientY;
       st.raf = requestAnimationFrame(edgeScroll);
     }
-    card.style.transform = `translate(${dx}px, ${dy}px) scale(1.015)`;
+    card.style.transform = `translate(${dx / st.z}px, ${dy / st.z}px) scale(1.015)`;
     place(ev.clientX, ev.clientY, false);
   });
 
-  const finish = (ev) => {
+  // commit=false：切页或卸载时中止拖动，放回原位、不保存
+  const finish = (ev, commit = true) => {
     if (!st) return;
     const s = st;
     st = null;
     cancelAnimationFrame(s.raf);
-    try { hd.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+    if (ev) { try { hd.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ } }
     if (!s.active) return;
     card.classList.remove('dragging');
     document.body.classList.remove('wb-dragging');
     card.style.cssText = '';
-    if (s.placeholder) s.placeholder.replaceWith(card);
+    if (s.placeholder) {
+      if (commit) s.placeholder.replaceWith(card);
+      else s.placeholder.remove();
+    }
+    const g = gridFor(container.clientWidth || window.innerWidth);
+    applySpan(card, items.find((x) => x.id === card.dataset.id), g);
+    if (!commit) return;
     // 数据顺序跟 DOM 走
     const order = [...container.querySelectorAll('.widget')].map((c) => c.dataset.id);
     items.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     save(page, items);
-    applySpan(card, items.find((x) => x.id === card.dataset.id),
-      gridFor(container.clientWidth || window.innerWidth));
-    window.dispatchEvent(new Event('resize'));
+    requestResize();
   };
-  hd.addEventListener('pointerup', finish);
-  hd.addEventListener('pointercancel', finish);
+  hd.addEventListener('pointerup', (ev) => finish(ev));
+  hd.addEventListener('pointercancel', (ev) => finish(ev));
+  // 指针捕获被系统收回（切窗、弹出对话框）时同样结束拖动，避免页面卡在拖动态
+  hd.addEventListener('lostpointercapture', (ev) => finish(ev));
+  card._abortDrag = () => finish(null, false);
 }
 
 function nearestCard(container, x, y, self) {
@@ -788,7 +887,7 @@ function enableResize(card, page, items, item) {
       ev.preventDefault();
       resize(...delta, geometry(), { x: [], y: [] }, false);
       save(page, items);
-      window.dispatchEvent(new Event('resize'));
+      requestResize();
     });
     handle.addEventListener('pointerdown', (ev) => {
       if (locked() || ev.button !== 0 || !ev.isPrimary) return;
@@ -819,7 +918,7 @@ function enableResize(card, page, items, item) {
         else { Object.assign(item, original); applySpan(card, item, gridFor(container.clientWidth)); }
         card.classList.remove('resizing');
         handle.classList.remove('on');
-        window.dispatchEvent(new Event('resize'));
+        requestResize();
       };
       handle.addEventListener('pointermove', onMove);
       for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(event, onUp);
@@ -843,7 +942,7 @@ function openMenu(container, page, items, opts) {
     for (const d of list) {
       const on = have.has(d.id);
       html += `<label class="wb-mi ${on ? '' : 'off'}">
-        <input type="checkbox" data-w="${d.id}" ${on ? 'checked' : ''}>
+        <input type="checkbox" data-w="${esc(d.id)}" ${on ? 'checked' : ''}>
         <span>${esc(d.name)}</span></label>`;
     }
   }
@@ -897,14 +996,18 @@ function openMenu(container, page, items, opts) {
       return;
     }
     if (ev.target.closest('button[data-act=allwin]')) {
-      // 每个面板一个独立窗：浏览器里是可拖出的标签/窗，壳里是独立 WebView 窗
-      let n = 0;
+      // 每个面板一个独立窗：浏览器里是可拖出的标签/窗，壳里是独立 WebView 窗。
+      // 浏览器的弹窗拦截通常一次点击只放行第一个窗口，按 window.open 的返回值统计实际打开数。
+      let opened = 0;
       for (const it of items) {
-        window.open(`widget.html?w=${encodeURIComponent(it.id)}`, `lh_${it.id}`,
+        const w = window.open(`widget.html?w=${encodeURIComponent(it.id)}`, `lh_${it.id}`,
           'width=560,height=440');
-        n++;
+        if (w) opened++;
       }
-      toast(`已开 ${n} 个独立窗口`);
+      const blocked = items.length - opened;
+      toast(blocked
+        ? `已开 ${opened} 个独立窗口，${blocked} 个被浏览器拦截；请在地址栏允许本站弹出窗口后重试`
+        : `已开 ${opened} 个独立窗口`, blocked ? 'err' : '');
       menu.close();
       return;
     }

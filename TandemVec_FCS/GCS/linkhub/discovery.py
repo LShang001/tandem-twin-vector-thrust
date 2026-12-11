@@ -24,6 +24,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 import anocom  # noqa: E402
 from .mavlink_input import MavlinkStream, mavlink2
+# 探测与实时链路共用同一套切帧规则（双校验 + 坏帧 1 字节重同步）；core 不依赖 discovery，无循环导入
+from .core import split_frames
 
 try:
     import serial
@@ -80,7 +82,7 @@ def probe_port(device: str, baud: int = 921600, seconds: float | None = None,
                 bad = mav.bad
                 continue
             buf += chunk
-            fs, bad_now, consumed = _split(buf)
+            fs, bad_now, consumed = split_frames(buf)
             buf = buf[consumed:]
             frames += len(fs)
             bad += bad_now
@@ -93,25 +95,6 @@ def probe_port(device: str, baud: int = 921600, seconds: float | None = None,
     result.update(ok=frames > 0, frames=frames, fps=round(frames / dt, 1),
                   bad=bad)
     return result
-
-
-def _split(buf: bytes):
-    """本地帧切分（避免 discovery 反向依赖 core）"""
-    out, bad, i, n = [], 0, 0, len(buf)
-    while i + 8 <= n:
-        if buf[i] != 0xAB:
-            i += 1
-            continue
-        length = buf[i + 4] | (buf[i + 5] << 8)
-        end = i + 6 + length + 2
-        if end > n:
-            break
-        if (sum(buf[i:end - 2]) & 0xFF) == buf[end - 2]:
-            out.append(bytes(buf[i:end]))
-        else:
-            bad += 1
-        i = end
-    return out, bad, i
 
 
 def auto_pick_port(baud: int = 921600, min_fps: float | None = None,
@@ -187,13 +170,25 @@ def _guess_broadcast(ip: str) -> str:
     return '255.255.255.255'
 
 
-def advertise_urls(http_port: int, host: str) -> list[str]:
-    """@brief 生成可访问的界面 URL 列表（本机 + 各网卡地址）"""
+_URL_CACHE: dict = {'key': None, 'ts': 0.0, 'urls': []}
+
+
+def advertise_urls(http_port: int, host: str, max_age_s: float = 30.0) -> list[str]:
+    """@brief 生成可访问的界面 URL 列表（本机 + 各网卡地址）
+
+    @note 结果缓存 max_age_s 秒：WebSocket 每 100 ms 推一次状态，
+          每次都枚举网卡（getaddrinfo + socket）会阻塞事件循环。
+    """
+    key = (http_port, host)
+    now = time.time()
+    if _URL_CACHE['key'] == key and now - _URL_CACHE['ts'] < max_age_s:
+        return list(_URL_CACHE['urls'])
     urls = [f'http://127.0.0.1:{http_port}/']
     if host in ('0.0.0.0', '::'):
         for it in local_ipv4s():
             urls.append(f"http://{it['ip']}:{http_port}/")
-    return urls
+    _URL_CACHE.update(key=key, ts=now, urls=urls)
+    return list(urls)
 
 
 # ---------- 端口 ----------

@@ -1,6 +1,12 @@
 // 面板：遥控输入（10 通道条形图 + 解锁/模式通道高亮）
-// 数据源：0x40 遥控帧（1000-2000 us，0 = 无通信）
-import { esc } from '../core.js';
+// 数据源：0x40 遥控帧（1000-2000 us，0 = 无通信）。
+// ★ 固件 CRSF 读数 999 表示该通道无信号（项目约定），与 0 同样按「无信号」显示；
+//   ELRS 正常行程为 988–2012，988 等低于 1000 的值仍是有效读数，只有恰好 999 视为无信号。
+// 过期：0x40 帧过期时整面板标「数据过期」，读数不再当实时值高亮。
+import { esc, isStale } from '../core.js';
+import { markStale } from '../charts.js';
+
+const NO_SIGNAL = new Set([0, 999]);
 
 // 通道语义按手册：THR/YAW/ROL/PIT/AUX1-6
 const CH = [
@@ -34,18 +40,22 @@ export default {
     const note = el.querySelector('[data-k=note]');
 
     const render = () => {
-      const rc = (ctx.state.tele || {})['64'] || {};
+      const frame = (ctx.state.tele || {})['64'];
+      const stale = !!frame && isStale(64);
+      markStale(el, stale);
+      const rc = frame && !stale ? frame : {};
       let lost = 0;
       CH.forEach((c) => {
         const row = rows[c.k];
         const v = rc[c.k];
         const bar = row.querySelector('i');
         const val = row.querySelector('b');
-        if (v === undefined || v === 0) {
+        if (!Number.isFinite(v) || NO_SIGNAL.has(v)) {
           bar.style.width = '0%';
-          val.textContent = '无信号';
+          val.textContent = v === undefined ? '—' : `无信号${v === 999 ? '（999）' : ''}`;
           row.classList.add('lost');
-          if (v === 0) lost++;
+          row.classList.remove('active');
+          if (Number.isFinite(v)) lost++;
           return;
         }
         row.classList.remove('lost');
@@ -57,11 +67,14 @@ export default {
         else if (c.role === 'thr') row.classList.toggle('active', v > 1500);
         else if (c.role === 'mode') row.classList.toggle('active', v > 1500);
       });
-      note.textContent = lost ? `${lost} 个通道无信号（0 = 接收机未连接）` : '全部通道有信号';
-      note.classList.toggle('bad', lost > 0);
+      note.textContent = !frame ? '未收到遥控帧（0x40）'
+        : stale ? '遥控帧超过 2 秒未更新'
+        : lost ? `${lost} 个通道无信号（0 = 接收机未连接，999 = 该通道无信号）` : '全部通道有信号';
+      note.classList.toggle('bad', lost > 0 || stale);
     };
     const off = ctx.onTick(render);
+    const staleTimer = setInterval(() => { if (!document.hidden) render(); }, 1000);
     render();
-    return () => off();
+    return () => { off(); clearInterval(staleTimer); };
   },
 };

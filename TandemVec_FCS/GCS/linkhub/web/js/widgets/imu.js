@@ -1,6 +1,9 @@
 // 面板：IMU 六轴（三轴陀螺 + 三轴加速度，实时小图 + 数值）
-import { num, put } from '../core.js';
-import { drawLines } from '../charts.js';
+// 数据：小图走 /api/analysis/series 高密度原始采样（0x01 约 100 Hz），每 300 ms 增量拉取；
+//   不再按 10 Hz tick 抽取快照，避免振动频率折叠成低频假波形（混叠）。
+//   数值读数仍取 tick 快照。时间轴一律服务端秒。0x01 帧过期时面板去色并标「数据过期」。
+import { num, put, isStale, serverNow } from '../core.js';
+import { drawLines, markStale } from '../charts.js';
 
 const AXES = [
   { key: 'gyro_x_dps', label: '陀螺 X', unit: '°/s', color: '--cyan' },
@@ -10,6 +13,10 @@ const AXES = [
   { key: 'acc_y_ms2', label: '加速度 Y', unit: 'm/s²', color: '--ok' },
   { key: 'acc_z_ms2', label: '加速度 Z', unit: 'm/s²', color: '--bad' },
 ];
+const WIN_S = 10;        // 小图时窗
+const KEEP_S = 12;       // 缓冲保留时长
+const PULL_MS = 300;     // 增量拉取节奏
+const RATE = 220;        // 估算点数用的采样率上限（0x01 当前 100 Hz，调试版可到 200 Hz）
 
 export default {
   id: 'imu', name: 'IMU 六轴', group: '监控', need: 'monitor', w: 4, h: 3,
@@ -25,31 +32,77 @@ export default {
     const buf = {};
     AXES.forEach((a) => { buf[a.key] = []; });
     const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+    const canvases = {};
+    AXES.forEach((a) => { canvases[a.key] = el.querySelector(`canvas[data-c="${a.key}"]`); });
+    let alive = true, timer = 0, lastPull = 0;
+
     const draw = () => {
-      const now = Date.now() / 1000;
+      const now = serverNow();
       AXES.forEach((a) => {
-        const cv = el.querySelector(`canvas[data-c="${a.key}"]`);
+        const cv = canvases[a.key];
         if (!cv) return;
         drawLines(cv, [{ key: a.key, color: css(a.color) || '#22d3ee', data: buf[a.key] }],
-          { compact: true, smooth: false, window: 10, tMax: now, tMin: now - 10, empty: '' });
+          { compact: true, smooth: false, window: WIN_S, tMax: now, tMin: now - WIN_S, empty: '' });
       });
     };
-    const off = ctx.onTick(() => {
-      const imu = (ctx.state.tele || {})['1'] || {};
-      const now = Date.now() / 1000;
+    /** 合并增量：只收晚于末点的样本；按时间批量裁掉 KEEP_S 以前的（一次 splice，不逐点 shift） */
+    const merge = (key, raw) => {
+      if (!Array.isArray(raw)) return;
+      const arr = buf[key];
+      let tail = arr.length ? arr[arr.length - 1].t : -Infinity;
+      for (const [t, v] of raw) {
+        if (t > tail && Number.isFinite(v)) { arr.push({ t, v }); tail = t; }
+      }
+      const cut = serverNow() - KEEP_S;
+      let i = 0;
+      while (i < arr.length && arr[i].t < cut) i++;
+      if (i) arr.splice(0, i);
+    };
+    const pull = async () => {
+      if (!alive) return;
+      if (!document.hidden) {
+        const now = serverNow();
+        const since = lastPull ? Math.min(KEEP_S, now - lastPull) : KEEP_S;
+        const n = Math.max(60, Math.ceil(since * RATE) + 40);
+        try {
+          const r = await ctx.api(`/api/analysis/series?channels=${AXES.map((a) => a.key).join(',')}&n=${n}`);
+          if (!alive) return;
+          if (r && r.series) {
+            AXES.forEach((a) => merge(a.key, r.series[a.key]));
+            lastPull = now;
+          }
+        } catch (e) { /* 分析端点不可用：小图保持现状，读数照常 */ }
+        draw();
+      }
+      if (alive) timer = setTimeout(pull, PULL_MS);
+    };
+
+    const render = () => {
+      const tele = ctx.state.tele || {};
+      const imu = tele['1'] || {};
+      const stale = !!tele['1'] && isStale(1);
+      markStale(el, stale);
       AXES.forEach((a) => {
         const v = imu[a.key];
         const b = el.querySelector(`[data-k="${a.key}"]`);
-        if (!Number.isFinite(v)) { if (b) b.textContent = '—'; return; }
-        if (b) put(b, `${num(v, 2)}<i>${a.unit}</i>`);
-        buf[a.key].push({ t: now, v });
-        while (buf[a.key].length && buf[a.key][0].t < now - 12) buf[a.key].shift();
+        if (!b) return;
+        if (!Number.isFinite(v)) { put(b, '—'); return; }
+        put(b, `${num(v, 2)}<i>${a.unit}</i>`);
       });
-      draw();
-    });
+    };
+    const off = ctx.onTick(render);
     const onResize = () => draw();
     window.addEventListener('resize', onResize);
+    const staleTimer = setInterval(() => { if (!document.hidden) render(); }, 1000);
+    render();
     draw();
-    return () => { off(); window.removeEventListener('resize', onResize); };
+    pull();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      clearInterval(staleTimer);
+      off();
+      window.removeEventListener('resize', onResize);
+    };
   },
 };

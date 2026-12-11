@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import types
 import unittest
 from unittest.mock import patch
+from urllib import request
 from urllib.error import HTTPError
 
 from server_fixture import LinkHubServerTest
@@ -101,6 +102,58 @@ class ServerContract(LinkHubServerTest):
         self.addCleanup(self.post, '/api/config', {'write_protect': True})
         self.post('/api/config', {'write_protect': False})
         self.assertIsNone(service._write_guard(_req('10.1.2.3')))
+
+    def test_config_hides_pairing_code(self):
+        self.get('/api/pairing')                          # 确保配对码已生成
+        self.assertIn('pairing_code', self.service.load_config())
+        self.assertNotIn('pairing_code', self.get('/api/config')['config'])
+        _, body = self.post('/api/config', {'write_protect': True})
+        self.assertNotIn('pairing_code', body['config'])
+
+    def _raw_post(self, path, headers):
+        req = request.Request(self.base + path, data=b'{}', method='POST',
+                              headers={'Content-Type': 'application/json', **headers})
+        try:
+            with request.urlopen(req, timeout=5) as response:
+                return response.status
+        except HTTPError as exc:
+            with exc:
+                return exc.code
+
+    def test_cross_origin_write_rejected(self):
+        """本机任意网页跨站 POST 到回环服务：带外站 Origin 一律拒绝"""
+        self.assertEqual(self._raw_post('/api/dbg/clear', {'Origin': 'https://evil.example'}), 403)
+        self.assertEqual(self._raw_post('/api/dbg/clear', {'Origin': 'null'}), 403)
+        self.assertEqual(self._raw_post('/api/dbg/clear', {'Origin': self.base}), 200)
+        self.assertEqual(self._raw_post('/api/dbg/clear', {}), 200)      # CLI 不带 Origin
+
+    def test_dns_rebinding_host_rejected(self):
+        req = request.Request(self.base + '/api/status', headers={'Host': 'evil.example:80'})
+        with self.assertRaises(HTTPError) as raised:
+            request.urlopen(req, timeout=5)
+        with raised.exception as response:
+            self.assertEqual(response.code, 421)
+
+    def test_html_has_csp(self):
+        with request.urlopen(self.base + '/', timeout=5) as response:
+            csp = response.headers.get('Content-Security-Policy', '')
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn('unsafe-eval', csp)
+
+    def test_lan_need_code_flag(self):
+        g = self.service._write_guard(_req('10.1.2.3'))
+        self.assertIn(b'need_code', g.body)
+
+    def test_telemetry_has_ages(self):
+        d = self.get('/api/telemetry')
+        self.assertIn('ages', d)
+        self.assertIn('ts', d)
+
+    def test_tile_bad_request(self):
+        with self.assertRaises(HTTPError) as raised:
+            self.get('/tiles/osm/2/9/0')                  # z=2 时 x 只能取 0..3
+        with raised.exception as response:
+            self.assertEqual(response.code, 400)
 
     def test_module_gating_403(self):
         # core=None 时分析端点应 403/503 而非 200 假数据（spectrum 是 GET）

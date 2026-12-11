@@ -17,19 +17,25 @@ export default {
     const st = q('st');
     let on = false;
     let timer = null;
+    let pulling = false;
     const lines = [];
 
+    const stopTimer = () => { clearInterval(timer); timer = null; };
     const pull = async () => {
-      if (!on) return;
+      // 上一次请求未返回时跳过本拍，慢链路上不会堆积并发请求
+      if (!on || pulling) return;
+      pulling = true;
       try {
         const d = await ctx.api('/api/hex/take?max_bytes=512');
-        if (d.n) {
-          lines.push(`<div><b>${d.n}B</b> ${esc(d.hex)}</div><div class="hint">${esc(d.ascii)}</div>`);
+        if (on && d.n) {
+          lines.push(`<div><b>${esc(d.n)}B</b> ${esc(d.hex)}</div><div class="hint">${esc(d.ascii)}</div>`);
           while (lines.length > 80) lines.shift();
+          const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24;
           logEl.innerHTML = lines.join('');
-          logEl.scrollTop = logEl.scrollHeight;
+          if (atBottom) logEl.scrollTop = logEl.scrollHeight;
         }
       } catch (e) { st.textContent = e.message; }
+      finally { pulling = false; }
     };
 
     el.addEventListener('click', async (ev) => {
@@ -38,14 +44,16 @@ export default {
       const act = b.dataset.act;
       try {
         if (act === 'on') {
+          if (on) return;     // 重复点击不再叠加定时器
           await ctx.api('/api/hex/on', { method: 'POST' });
           on = true;
           st.textContent = '监听中';
+          stopTimer();
           timer = setInterval(pull, 400);
         } else if (act === 'off') {
-          await ctx.api('/api/hex/off', { method: 'POST' });
           on = false;
-          clearInterval(timer);
+          stopTimer();
+          await ctx.api('/api/hex/off', { method: 'POST' });
           st.textContent = '已停止';
         } else {
           lines.length = 0;
@@ -55,6 +63,12 @@ export default {
     });
     logEl.innerHTML = '<div class="hint">开始监听后显示串口原始字节：'
       + 'AB 开头 = AnoCom 帧；可打印文本 = DBG 输出；乱码 = 波特率不对</div>';
-    return () => { on = false; clearInterval(timer); };
+    return () => {
+      const wasOn = on;
+      on = false;
+      stopTimer();
+      // 关面板或切页时通知服务端停止抓字节；失败不影响卸载
+      if (wasOn) ctx.api('/api/hex/off', { method: 'POST' }).catch(() => {});
+    };
   },
 };

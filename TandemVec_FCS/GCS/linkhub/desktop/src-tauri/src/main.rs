@@ -54,13 +54,20 @@ fn drain_log<R: std::io::Read + Send + 'static>(stream: R, path: PathBuf) {
     });
 }
 
+/// 启动日志单份上限；超过就在启动时轮转成 .1（只留一份旧日志），避免只追加无限增长
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 fn log_path() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
     let dir = base.join("UniGNC").join("linkhub");
     let _ = std::fs::create_dir_all(&dir);
-    dir.join("desktop-service.log")
+    let path = dir.join("desktop-service.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+        let _ = std::fs::rename(&path, dir.join("desktop-service.log.1"));
+    }
+    path
 }
 
 fn spawn_service(app: &AppHandle) -> Result<Child, String> {
@@ -130,9 +137,33 @@ fn wait_ready(service: &Service) -> bool {
     false
 }
 
+/// 请服务自行退出：POST /api/shutdown 让它先关录制文件与串口
+fn request_shutdown() -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], HTTP_PORT));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let req = format!(
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{HTTP_PORT}\r\n\
+         Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    stream.write_all(req.as_bytes()).is_ok()
+}
+
+/// 关窗回收服务：先请求优雅退出，最多等 3 s，仍未退出才强杀
 fn kill_service(state: &Service) {
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut child) = guard.take() {
+            if matches!(child.try_wait(), Ok(None)) && request_shutdown() {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -164,14 +195,15 @@ fn open_external(url: String) -> Result<(), String> {
     if !(url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) {
         return Err("只允许打开本机 LinkHub 地址".into());
     }
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/c", "start", "", &url]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // 不闪黑窗
+    // 不能经 cmd /c start 转交：URL 里的 & | ^ 会被 cmd 当成命令分隔符执行。
+    // explorer 直接收参数，不经命令解释器，由系统按默认浏览器打开。
+    if url.chars().any(|c| c.is_control() || c == '"') {
+        return Err("地址含非法字符".into());
     }
-    cmd.spawn().map_err(|e| e.to_string())?;
+    Command::new("explorer")
+        .arg(&url)
+        .spawn()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

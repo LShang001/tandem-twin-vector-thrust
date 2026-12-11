@@ -20,6 +20,8 @@
 """
 from __future__ import annotations
 
+import itertools
+import math
 import socket
 import threading
 import time
@@ -39,11 +41,22 @@ except ImportError:  # pragma: no cover
     serial = None
 
 
+# 单帧负载上限：与固件 AnoComProtocol.h 的 ANO_MAX_DATA_LEN 一致（发送端超长会截断）。
+# 长度字段被干扰成大数时，不设上限会一直等满约 64 KB 才继续，921600 波特率下约 0.7 s 不出帧。
+MAX_FRAME_PAYLOAD = 256
+# 链路陈旧阈值（毫秒）：状态灯、报警和 MAVLink 出口统一使用。
+LINK_STALE_MS = 2000.0
+# CSV 记录最小行间隔（秒）：50 Hz，与固件遥测推送周期一致（COMM-001 §4）。
+RECORD_PERIOD_S = 0.02
+
+
 def split_frames(buf: bytes):
     """按 AnoCom 帧边界切完整帧。
 
     @brief  返回 (完整帧 bytes 列表, 校验失败数, 已消费字节数)
-    @note   半帧留在缓冲等下一块；校验失败按帧长跳过，不在帧内重同步。
+    @note   和校验与附加校验都通过才算完整帧。校验失败或长度超限时只前移
+            1 字节重新找帧头，避免把紧跟在坏帧后面的好帧一起跳过。
+            半帧留在缓冲等下一块。
     """
     out, bad, i, n = [], 0, 0, len(buf)
     while i + 8 <= n:
@@ -51,14 +64,20 @@ def split_frames(buf: bytes):
             i += 1
             continue
         length = buf[i + 4] | (buf[i + 5] << 8)
+        if length > MAX_FRAME_PAYLOAD:
+            bad += 1
+            i += 1
+            continue
         end = i + 6 + length + 2
         if end > n:
             break
-        if (sum(buf[i:end - 2]) & 0xFF) == buf[end - 2]:
+        body = buf[i:end - 2]
+        if anocom.sum_check(body) == buf[end - 2] and anocom.add_check(body) == buf[end - 1]:
             out.append(bytes(buf[i:end]))
+            i = end
         else:
             bad += 1
-        i = end
+            i += 1
     return out, bad, i
 
 
@@ -112,6 +131,8 @@ class LinkCore:
         # 最新解码值：功能码 -> dict
         self._latest: dict[int, dict] = {}
         self._funcs: dict[int, int] = {}
+        # 各功能码最近一次有效帧的接收时刻（Unix 秒），供前端逐类判断数据是否过期
+        self._func_rx: dict[int, float] = {}
         self._last_rx_ms = 0.0
         self._last_error = ''
 
@@ -142,14 +163,18 @@ class LinkCore:
 
         # 报警引擎（复用 GCS 的规则与阈值，事件历史在服务端，切页不丢）
         self._alarms = None
-        self._alarm_prev_ts = 0.0
         self._alarm_events: deque[dict] = deque(maxlen=500)
 
-        # 记录器（CSV）与回放源
+        # 记录器（CSV）与回放源。读线程写行、HTTP 线程启停，用独立锁串行化。
         self._recorder = None
+        self._rec_lock = threading.Lock()
+        self._rec_last = 0.0          # 上一行写入时刻（秒），按 RECORD_PERIOD_S 限速
+        self._rec_flush_ts = 0.0
         self._replay = None
         self._replay_thread = None
+        self._replay_cancel = threading.Event()
         self._replay_speed = 0.5
+        self._replay_id = 0
         self._replay_snap: dict = {}
 
         self._rx_sock = None
@@ -199,7 +224,9 @@ class LinkCore:
             t.start()
 
     def stop(self) -> None:
-        """@brief 停止线程并释放串口与 UDP 端口"""
+        """@brief 停止线程并释放串口与 UDP 端口；正在录制的 CSV 先刷盘关闭"""
+        self.record_stop()
+        self.replay_stop()
         self._stop.set()
         for t in self._threads:
             t.join(timeout=1.0)
@@ -251,9 +278,10 @@ class LinkCore:
                 if self._mav_input is not None:
                     self._mav_input = MavlinkStream()
                     self._mav_convert = AnoTelemetry()
-                    with self._lock:
-                        self._mav_pending.clear()
-                        self._latest.clear()
+                with self._lock:
+                    self._mav_pending.clear()
+                    self._latest.clear()
+                    self._func_rx.clear()
                 pending.clear()
                 pending_bytes = 0
                 continue
@@ -314,7 +342,8 @@ class LinkCore:
                 self._bad_total += bad
                 self._bytes_total += len(chunk)
                 self._frames_total += len(frames)
-                self._last_rx_ms = now_s * 1000.0
+                if frames:
+                    self._last_rx_ms = now_s * 1000.0
                 for _ in frames:
                     self._fps_window.append(now_s)
             for raw in frames:
@@ -381,7 +410,10 @@ class LinkCore:
         try:
             import re
             import subprocess
-            out = subprocess.run(['ipconfig'], capture_output=True, timeout=5)
+            # CREATE_NO_WINDOW：无控制台宿主（Tauri 子进程）下不闪黑窗
+            flags = 0x08000000 if sys.platform == 'win32' else 0
+            out = subprocess.run(['ipconfig'], capture_output=True, timeout=5,
+                                 creationflags=flags)
             text = out.stdout.decode('gbk', 'ignore')
             ips = re.findall(r'IPv4[^\n:]*:\s*([\d.]+)', text)
             masks = re.findall(r'(?:子网掩码|Subnet Mask)[^\n:]*:\s*([\d.]+)', text)
@@ -423,7 +455,7 @@ class LinkCore:
         self._send_to(payload, ('127.0.0.1', self.udp_assistant), 'assistant')
         if self.enable_broadcast:
             self._send_to(payload, ('255.255.255.255', self.udp_broadcast), 'broadcast')
-            self._refresh_directed()
+            # 定向广播地址由历史采样线程刷新；读线程里跑 ipconfig 会让转发停顿十几到几十毫秒
             for ip in self._directed:
                 self._send_to(payload, (ip, self.udp_broadcast), f'directed:{ip}')
         with self._lock:
@@ -459,9 +491,18 @@ class LinkCore:
 
     # ---------- 历史采样 ----------
     def _hist_loop(self) -> None:
-        """@brief 10Hz 采样姿态/高度/速度，供前端刷新或重连后回填曲线"""
+        """@brief 10Hz 采样姿态/高度/速度，供前端刷新或重连后回填曲线
+
+        @note 同一线程还负责：10 Hz 评估报警（链路断开时没有新帧，只有定时评估
+              才能报「遥测中断」）、30 s 刷新定向广播地址、1 Hz 把 CSV 刷盘。
+        """
         while not self._stop.is_set():
             time.sleep(0.1)
+            if self.enable_broadcast:
+                self._refresh_directed()
+            if 'alarm' in self.modules and self._replay is None:
+                self._feed_alarms()
+            self._flush_record()
             with self._lock:
                 att = self._latest.get(anocom.FUNC_ATTITUDE_EULER, {})
                 alt = self._latest.get(anocom.FUNC_ALTITUDE_DATA, {})
@@ -470,8 +511,9 @@ class LinkCore:
                 while self._fps_window and self._fps_window[0] < cutoff:
                     self._fps_window.popleft()
                 fps = float(len(self._fps_window))
+                # 融合高度 0 m 是有效读数，只有缺测（None）才退回气压高度
                 alt_m = alt.get('alt_fu_m')
-                if not alt_m:
+                if alt_m is None:
                     alt_m = alt.get('alt_bar_m')
                 self._history.append({
                     'ts': round(time.time(), 3),
@@ -528,37 +570,38 @@ class LinkCore:
         return count
 
     def _ingest_frame(self, raw: bytes) -> None:
-        """@brief 记录功能码计数与解码快照，写时序缓冲、喂报警与记录器，
-        并唤醒等待中的参数请求"""
+        """@brief 记录功能码计数与解码快照，写时序缓冲与记录器，
+        并唤醒等待中的参数请求
+
+        @param raw 一帧完整且两项校验都已通过的匿名帧（split_frames 或
+                   MAVLink 转换器产出），这里直接取字段，不再重新切帧。
+        @note  报警不在这里评估，改由 _hist_loop 按 10 Hz 定时评估。
+        """
+        # 与 anocom.extract_frames 一致：只认飞控(0x05)发往地面站(0xFF)的帧，其余照常转发但不解码
+        if len(raw) < 8 or raw[1] != anocom.LOCAL_ADDR or raw[2] != anocom.GND_ADDR:
+            return
+        f = anocom.Frame(raw[3], bytes(raw[6:-2]), raw[-2], raw[-1], True)
         try:
-            frames, _ = anocom.extract_frames(raw)
+            dec = anocom.decode_frame(f)
         except Exception:
-            frames = []
-        for f in frames:
-            if not f.valid:
-                continue
-            with self._lock:
-                self._funcs[f.func] = self._funcs.get(f.func, 0) + 1
-            try:
-                dec = anocom.decode_frame(f)
-            except Exception:
-                dec = None
+            dec = None
+        now = time.time()
+        with self._lock:
+            self._funcs[f.func] = self._funcs.get(f.func, 0) + 1
             if dec:
-                with self._lock:
-                    self._latest[f.func] = dec
-                if 'monitor' in self.modules:
-                    self._record_hist(dec)
-                if 'alarm' in self.modules:
-                    self._feed_alarms()
-                if 'record' in self.modules:
-                    self._write_record()
+                self._func_rx[f.func] = now
+                self._latest[f.func] = dec
             # 唤醒参数请求（持续收集，批量读参数时要收多帧）
-            with self._lock:
-                for w in self._waiters:
-                    if w['func'] == f.func:
-                        w['frames'].append(f)
-                        w['hit'] = True
-                        w['event'].set()
+            for w in self._waiters:
+                if w['func'] == f.func:
+                    w['frames'].append(f)
+                    w['hit'] = True
+                    w['event'].set()
+        if dec:
+            if 'monitor' in self.modules and self._replay is None:
+                self._record_hist(dec, ts=now)
+            if 'record' in self.modules:
+                self._write_record(now)
 
     # ---------- 时序缓冲 ----------
     def _record_hist(self, dec: dict, ts: float | None = None) -> None:
@@ -578,14 +621,29 @@ class LinkCore:
                     self._hist[k] = dq
                 dq.append((now, float(v)))
 
-    def hist_series(self, channels: list[str], n: int = 2000) -> dict:
-        """@brief 取若干通道最近 n 个点：{通道: [[t, v], ...]}"""
+    def hist_series(self, channels: list[str], n: int = 2000,
+                    since: float | None = None) -> dict:
+        """@brief 取若干通道最近 n 个点：{通道: [[t, v], ...]}
+
+        @param since 只取时间戳大于 since（Unix 秒）的点；前端增量拉取用，
+                     从尾部向前扫，追平后每次只复制几十个点，不再在锁内复制整条缓冲
+        """
         out = {}
         with self._lock:
             for name in channels:
                 dq = self._hist.get(name)
-                if dq:
-                    out[name] = [[round(t, 3), v] for t, v in list(dq)[-n:]]
+                if not dq:
+                    continue
+                if since is None:
+                    pts = list(itertools.islice(dq, max(0, len(dq) - n), None))
+                else:
+                    pts = []
+                    for t, v in reversed(dq):
+                        if t <= since or len(pts) >= n:
+                            break
+                        pts.append((t, v))
+                    pts.reverse()
+                out[name] = [[round(t, 3), v] for t, v in pts]
         return out
 
     def hist_raw(self, channel: str) -> list:
@@ -607,36 +665,56 @@ class LinkCore:
             self._history.clear()
 
     # ---------- 报警 ----------
+    def flat_snapshot(self) -> dict:
+        """@brief 把按功能码分组的最新解码值合并成一层字段字典
+
+        @note 报警引擎和 CSV 记录器按 roll_deg、gps_sats 这类字段名取值，
+              直接传 {功能码: {...}} 会让它们一个字段都读不到。
+              同名字段按功能码升序覆盖。
+        """
+        with self._lock:
+            flat: dict = {}
+            for func in sorted(self._latest):
+                flat.update(self._latest[func])
+        return flat
+
     def _feed_alarms(self) -> None:
-        if self._alarms is None:
+        """@brief 定时评估报警；link_age_s 取距最近一次收到串口字节的秒数"""
+        alarms = self._alarms
+        if alarms is None:
             return
         now = time.time()
+        with self._lock:
+            last_rx_ms = self._last_rx_ms
+        link_age = (now - last_rx_ms / 1000.0) if last_rx_ms else None
         try:
-            with self._lock:
-                snap = dict(self._latest)
-            evs = self._alarms.feed(snap,
-                                    link_age_s=(now - self._alarm_prev_ts)
-                                    if self._alarm_prev_ts else None,
-                                    now=now)
+            evs = alarms.feed(self.flat_snapshot(), link_age_s=link_age, now=now)
         except Exception:
             evs = []
-        self._alarm_prev_ts = now
         if evs:
             with self._lock:
                 for ev in evs:
                     self._alarm_events.append({**ev, 'ts': round(now, 3)})
 
-    def alarms_state(self) -> dict:
-        """@brief 报警引擎状态 + 事件历史（切页不丢）"""
+    def alarms_state(self, events_limit: int | None = None) -> dict:
+        """@brief 报警引擎状态 + 事件历史（切页不丢）
+
+        @param events_limit 只返回最近若干条事件；None 返回全部。
+                            WebSocket 每拍推送只带最近 50 条，完整历史走 /api/alarms。
+        """
         if self._alarms is None:
-            return {'enabled': False, 'events': [], 'active': [], 'thresholds': {}}
+            return {'enabled': False, 'events': [], 'events_total': 0,
+                    'active': [], 'thresholds': {}}
         try:
             snap = self._alarms.snapshot()
         except Exception:
             snap = {}
         with self._lock:
             events = list(self._alarm_events)
-        return {'enabled': True, **snap, 'events': events}
+        total = len(events)
+        if events_limit is not None:
+            events = events[-events_limit:]
+        return {'enabled': True, **snap, 'events': events, 'events_total': total}
 
     def alarms_clear(self) -> None:
         with self._lock:
@@ -656,33 +734,64 @@ class LinkCore:
             self._last_error = f'报警引擎不可用: {exc}'
 
     # ---------- 记录 ----------
-    def _write_record(self) -> None:
-        rec = self._recorder
-        if rec is None or self._replay is not None:
+    def _write_record(self, now: float | None = None) -> None:
+        """@brief 按 50 Hz 限速写一行扁平快照，t_ms 为 Unix 毫秒
+
+        @note 回放按 t_ms 还原时间轴，缺 t_ms 的文件无法按原速回放。
+        """
+        if self._recorder is None or self._replay is not None:
             return
-        try:
-            with self._lock:
-                snap = dict(self._latest)
-            rec.write(snap)
-        except Exception:
-            pass
+        now = time.time() if now is None else now
+        if now - self._rec_last < RECORD_PERIOD_S:
+            return
+        snap = self.flat_snapshot()
+        snap['t_ms'] = round(now * 1000.0, 1)
+        with self._rec_lock:
+            rec = self._recorder
+            if rec is None:
+                return
+            try:
+                rec.write(snap)
+                self._rec_last = now
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = f'CSV 写入失败: {exc}'
+
+    def _flush_record(self) -> None:
+        """@brief 每秒把 CSV 缓冲刷到磁盘，进程被强制结束时最多丢 1 s"""
+        now = time.time()
+        if now - self._rec_flush_ts < 1.0:
+            return
+        self._rec_flush_ts = now
+        with self._rec_lock:
+            f = getattr(self._recorder, '_f', None)
+            if f is not None:
+                try:
+                    f.flush()
+                except Exception:
+                    pass
 
     def record_start(self, path: str) -> str:
         """@brief 开始把遥测快照写 CSV"""
         from datalog import CsvRecorder
+        self.replay_stop()
         self.record_stop()
-        self._recorder = CsvRecorder(path)
-        self._recorder.start()
+        rec = CsvRecorder(path)
+        rec.start()
+        with self._rec_lock:
+            self._recorder = rec
+            self._rec_last = 0.0
         return path
 
     def record_stop(self) -> None:
-        rec = self._recorder
-        self._recorder = None
-        if rec is not None:
-            try:
-                rec.stop()
-            except Exception:
-                pass
+        with self._rec_lock:
+            rec = self._recorder
+            self._recorder = None
+            if rec is not None:
+                try:
+                    rec.stop()
+                except Exception:
+                    pass
 
     def record_state(self) -> dict:
         rec = self._recorder
@@ -707,23 +816,28 @@ class LinkCore:
         src = TlogReplaySource(str(p)) if is_tlog else ReplaySource(str(p))
         src.open()
         self.clear_hist()
+        self._replay_cancel = threading.Event()
         self._replay = src
+        self._replay_id = time.time_ns()
         self._replay_speed = max(0.0, min(50.0, float(speed)))
         self._replay_thread = threading.Thread(
-            target=self._replay_loop, name='link-replay', daemon=True)
+            target=self._replay_loop, args=(src, self._replay_cancel, self._replay_speed),
+            name='link-replay', daemon=True)
         self._replay_thread.start()
         return {'on': True, 'file': p.name, 'speed': self._replay_speed}
 
     def replay_stop(self) -> None:
-        src = self._replay
-        self._replay = None
+        self._replay_cancel.set()
+        thread = self._replay_thread
+        if thread is not None:
+            thread.join(timeout=1)
         with self._lock:
+            if self._replay is not None:
+                self._hist.clear()
+                self._history.clear()
+            self._replay = None
             self._replay_snap = {}
-        if src is not None:
-            try:
-                src.close()
-            except Exception:
-                pass
+        self._replay_thread = None
 
     def replay_state(self) -> dict:
         src = self._replay
@@ -735,35 +849,38 @@ class LinkCore:
                 prog = src.progress()
         except Exception:
             prog = {}
-        return {'on': True, 'speed': self._replay_speed, **prog}
+        thread = self._replay_thread
+        return {'on': True, 'id': str(self._replay_id), 'speed': self._replay_speed, **prog,
+                'finished': thread is not None and not thread.is_alive()}
 
-    def _replay_loop(self) -> None:
-        src = self._replay
-        if src is None:
-            return
+    def _replay_loop(self, src, cancel: threading.Event, speed: float) -> None:
         t_last = None
-        n = 0
-        while self._replay is src:
-            try:
+        try:
+            while not cancel.is_set():
                 row = src.next_row()
-            except Exception:
-                break
-            if row is None:
-                break
-            t_now = row.get('t_ms')
-            if t_last is not None and t_now is not None and self._replay_speed > 0:
-                dt = (t_now - t_last) / 1000.0
-                if dt > 0:
-                    time.sleep(max(0.0, dt / max(0.01, self._replay_speed)))
-            t_last = t_now
-            snap = {k: v for k, v in row.items() if v is not None}
-            ts = (float(t_now) / 1000.0) if t_now else None
-            # 回放数据按字段名进时序缓冲（与实时同一入口，频域分析才成立）
-            self._record_hist(snap, ts=ts)
+                if row is None:
+                    break
+                t_now = row.get('t_ms')
+                if not isinstance(t_now, (int, float)) or not math.isfinite(t_now):
+                    continue
+                if t_last is not None and speed > 0:
+                    delay = (t_now - t_last) / 1000.0 / max(0.01, speed)
+                    if delay > 0 and cancel.wait(delay):
+                        break
+                if cancel.is_set():
+                    break
+                t_last = t_now
+                snap = {k: v for k, v in row.items() if v is not None}
+                # 记录原始时标，频谱与统计保持原采样间隔。
+                self._record_hist(snap, ts=t_now / 1000.0)
+                with self._lock:
+                    if self._replay is src:
+                        self._replay_snap = snap
+        except Exception as exc:
             with self._lock:
-                self._replay_snap = snap
-            n += 1
-        self.replay_stop()
+                self._last_error = f'回放失败: {exc}'
+        finally:
+            src.close()
 
     # ---------- 模块开关 ----------
     def set_modules(self, requested: list[str]) -> dict:
@@ -779,9 +896,12 @@ class LinkCore:
         if 'monitor' not in self.modules:
             with self._lock:
                 self._latest.clear()
+                self._func_rx.clear()
                 self._hist.clear()
                 self._history.clear()
+        if 'record' not in self.modules:
             self.record_stop()
+            self.replay_stop()
         if 'alarm' not in self.modules:
             self._alarms = None
         elif self._alarms is None:
@@ -991,7 +1111,7 @@ class LinkCore:
                 'link_state': ('reconnecting' if self._link_state == 'reconnecting'
                                else ('down' if not self.running
                                      else ('stalled' if (self._last_rx_ms
-                                           and now * 1000.0 - self._last_rx_ms > 3000)
+                                           and now * 1000.0 - self._last_rx_ms > LINK_STALE_MS)
                                            else 'ok'))),
                 'reconnects': self._reconnects,
                 'udp_tx': {k: dict(v) for k, v in self._tx_counts.items()},
@@ -1012,6 +1132,23 @@ class LinkCore:
             if self._replay_snap:
                 out['replay'] = dict(self._replay_snap)
             return out
+
+    def ages(self, now: float | None = None) -> dict:
+        """@brief 各功能码距最近一次有效帧的毫秒数：{"3": 12.5, ...}
+
+        @note 前端据此逐类判断数据是否过期。整条链路在线不代表每类帧都在更新，
+              例如姿态帧单独断流时，其余帧仍在刷新。
+        """
+        with self._lock:
+            stamp = time.time() if now is None else now
+            return {str(k): round(max(0.0, stamp - t) * 1000.0, 3)
+                    for k, t in sorted(self._func_rx.items())}
+
+    def func_age_ms(self, func: int) -> float | None:
+        """@brief 单个功能码距最近一次有效帧的毫秒数；从未收到返回 None"""
+        with self._lock:
+            t = self._func_rx.get(func)
+        return None if t is None else (time.time() - t) * 1000.0
 
     def functions(self) -> dict:
         with self._lock:

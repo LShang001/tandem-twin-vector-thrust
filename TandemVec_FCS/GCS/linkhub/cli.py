@@ -278,8 +278,7 @@ def cmd_doctor(a) -> int:
     print(f"✓ 本机地址: " + ', '.join(i['ip'] for i in ips) if ips else '✗ 未取得本机地址')
     alive = _alive(a.url)
     print(f"{'✓' if alive else '·'} 服务 {a.url} {'在运行' if alive else '未运行'}")
-    cfg_path = Path(discovery.__file__).parent.parent.parent / 'linkhub-config.json'
-    print(f"· 配置文件路径由服务端维护（/api/config 可查）")
+    print("· 配置文件路径由服务端维护（/api/config 可查）")
     return 0 if ok else 1
 
 

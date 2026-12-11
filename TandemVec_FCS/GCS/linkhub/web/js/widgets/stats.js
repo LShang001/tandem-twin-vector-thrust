@@ -1,5 +1,5 @@
 // 面板：选区统计（RMS/峰峰值/均值/标准差/峰因素 + 主频与频带）
-import { esc, num } from '../core.js';
+import { esc, num, serverNow } from '../core.js';
 
 export default {
   id: 'stats', name: '选区统计', group: '分析', need: 'analysis', w: 6, h: 2,
@@ -8,8 +8,14 @@ export default {
     el.innerHTML = `
       <div class="toolbar">
         <select data-k="ch" style="min-width:150px"></select>
-        <input type="text" data-k="t0" placeholder="起点 Unix 秒（留空=全部）" style="max-width:190px">
-        <input type="text" data-k="t1" placeholder="终点 Unix 秒" style="max-width:170px">
+        <select data-k="win" title="统计区间：相对服务端当前时刻">
+          <option value="">全部缓冲</option>
+          <option value="5">最近 5 s</option><option value="10" selected>最近 10 s</option>
+          <option value="30">最近 30 s</option><option value="60">最近 60 s</option>
+          <option value="300">最近 5 min</option><option value="custom">自定义…</option>
+        </select>
+        <input type="text" data-k="t0" placeholder="起点：秒前 或 HH:MM:SS" style="max-width:170px" hidden>
+        <input type="text" data-k="t1" placeholder="终点：秒前 或 HH:MM:SS（空=现在）" style="max-width:200px" hidden>
         <button class="primary" data-act="run">统计</button>
         <span class="hint" data-k="st"></span>
       </div>
@@ -19,12 +25,38 @@ export default {
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const st = q('st');
 
+    // 时刻输入解析为服务端 Unix 秒：纯数字 = 多少秒前；HH:MM[:SS] = 今天该时刻（本地时区）；
+    // 大于 1e9 的数字按 Unix 秒原样使用（兼容旧用法）。无法解析返回 NaN。
+    const parseT = (s, now) => {
+      s = String(s || '').trim();
+      if (!s) return null;
+      if (/^\d+(\.\d+)?$/.test(s)) { const v = Number(s); return v > 1e9 ? v : now - v; }
+      const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?$/);
+      if (!m) return NaN;
+      const d = new Date(now * 1000);
+      d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+      return d.getTime() / 1000 + Number(m[3] || 0);
+    };
+    q('win').addEventListener('change', () => {
+      const custom = q('win').value === 'custom';
+      q('t0').hidden = !custom; q('t1').hidden = !custom;
+    });
     const run = async () => {
       const ch = q('ch').value;
       if (!ch) { st.textContent = '先选通道'; return; }
       const p = new URLSearchParams({ channel: ch });
-      if (q('t0').value) p.set('t0', q('t0').value);
-      if (q('t1').value) p.set('t1', q('t1').value);
+      const now = serverNow();
+      const win = q('win').value;
+      if (win === 'custom') {
+        const t0 = parseT(q('t0').value, now), t1 = parseT(q('t1').value, now);
+        if (Number.isNaN(t0) || Number.isNaN(t1)) { st.textContent = '时刻格式：秒前（如 30）或 HH:MM:SS'; return; }
+        if (t0 !== null) p.set('t0', t0.toFixed(3));
+        if (t1 !== null) p.set('t1', t1.toFixed(3));
+        if (t0 !== null && t1 !== null && t1 <= t0) { st.textContent = '终点须晚于起点'; return; }
+      } else if (win) {
+        p.set('t0', (now - Number(win)).toFixed(3));
+        p.set('t1', now.toFixed(3));
+      }
       st.textContent = '统计中…';
       try {
         const d = await ctx.api(`/api/analysis/stats?${p}`);
@@ -40,7 +72,8 @@ export default {
           + cell('主频', d.main_freq_hz === null || d.main_freq_hz === undefined
             ? '低频主导' : num(d.main_freq_hz, 2), d.main_freq_hz ? 'Hz' : '');
         q('res').innerHTML = html;
-        st.textContent = d.main_freq_note || `区间 ${num(d.t0, 1)} – ${num(d.t1, 1)}`;
+        const clock = (t) => (Number.isFinite(t) ? new Date(t * 1000).toLocaleTimeString() : '—');
+        st.textContent = d.main_freq_note || `区间 ${clock(d.t0)} – ${clock(d.t1)}`;
       } catch (e) { st.textContent = e.message; }
     };
 

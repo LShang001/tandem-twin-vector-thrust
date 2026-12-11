@@ -10,10 +10,13 @@
 //   sat_*          饱和标记（告警灯）
 //   其余数值        归一化/其他（双向条）
 
-import { num, esc } from '../core.js';
+import { num, esc, isStale } from '../core.js';
+import { markStale } from '../charts.js';
 
 const SRC_FUNCS = ['241', '32', '33'];   // 0xF1 / 0x20 / 0x21
-const ANGLE_REF = 15;                    // 摆角参考限位（仅用于画参考线，不做校验）
+// 角度条满量程：起始 15°（纵列摆角 ±15°），本会话出现更大角度时按通道自动扩到实测峰值，
+// 不同机型（燃气舵等）角度量程不同也不会长期顶格。仅用于条长比例，不做校验。
+const ANGLE_REF_MIN = 15;
 
 function classify(key, v) {
   if (typeof v === 'boolean') return key.startsWith('sat_') ? 'sat' : 'flag';
@@ -108,21 +111,27 @@ export default {
           ? `${channels.length} 个执行器通道` : '未收到执行器帧（0xF1/0x20/0x21）';
       }
       const t = ctx.state.tele || {};
+      // 过期帧的字段按缺测处理，不把旧输出当实时值
       const flat = {};
-      SRC_FUNCS.forEach((f) => { if (t[f]) Object.assign(flat, t[f]); });
+      const staleSrc = SRC_FUNCS.filter((f) => t[f] && isStale(Number(f)));
+      SRC_FUNCS.forEach((f) => { if (t[f] && !staleSrc.includes(f)) Object.assign(flat, t[f]); });
+      markStale(el, staleSrc.length > 0 && staleSrc.length === SRC_FUNCS.filter((f) => t[f]).length);
       Object.entries(rows).forEach(([key, r]) => {
         const v = flat[key];
         if (r.kind === 'sat' || r.kind === 'flag') {
-          r.row.classList.toggle('on', !!v);
+          r.row.classList.toggle('on', v === true);
+          r.row.classList.toggle('lost', v === undefined);
           return;
         }
-        if (v === undefined) { r.val.textContent = '—'; return; }
+        if (!Number.isFinite(v)) { r.val.textContent = '—'; r.bar.style.width = '0%'; return; }
         if (r.kind === 'pct') {
           const max = key.includes('pwm') ? 10000 : 100;
           r.bar.style.width = `${Math.max(0, Math.min(1, v / max)) * 100}%`;
           r.val.textContent = key.includes('pwm') ? `${(v / 100).toFixed(1)}%` : `${num(v, 1)}%`;
         } else if (r.kind === 'angle') {
-          const frac = Math.max(-1, Math.min(1, v / ANGLE_REF));
+          r.ref = Math.max(r.ref || ANGLE_REF_MIN, Math.ceil(Math.abs(v)));
+          r.bar.parentElement.title = `满量程 ±${r.ref}°`;
+          const frac = Math.max(-1, Math.min(1, v / r.ref));
           const w = Math.abs(frac) * 50;
           r.bar.style.width = `${w}%`;
           r.bar.style.left = frac >= 0 ? '50%' : `${50 - w}%`;
@@ -168,7 +177,9 @@ export default {
     });
 
     const off = ctx.onTick(render);
+    // 断链无 tick 时每秒复查一次过期
+    const staleTimer = setInterval(() => { if (!document.hidden) render(); }, 1000);
     render();
-    return () => off();
+    return () => { off(); clearInterval(staleTimer); };
   },
 };

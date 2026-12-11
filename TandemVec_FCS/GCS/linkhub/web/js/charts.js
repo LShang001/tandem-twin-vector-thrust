@@ -1,18 +1,84 @@
-// 画布绘制公共件：按 devicePixelRatio 适配尺寸、折线/面积图、柱状图。
+// 画布绘制公共件：按 devicePixelRatio 与界面缩放适配尺寸、折线/面积图、频谱、柱状图。
 
-import { currentTheme } from './core.js';
+import { currentTheme, getUiScale, serverNow } from './core.js';
 
+/**
+ * 画布适配：物理像素 = CSS 像素 × 设备像素比 × 全局界面缩放（根元素 CSS zoom 不计入 devicePixelRatio）。
+ * 面板隐藏或尚未布局时 clientWidth 为 0：不改画布，返回 w=h=0，调用方据此跳过绘制。
+ */
 export function fitCanvas(canvas) {
-  const dpr = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth || 600;
-  const h = canvas.clientHeight || 120;
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-  }
+  const k = (window.devicePixelRatio || 1) * (getUiScale() || 1);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
   const c = canvas.getContext('2d');
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  return { c, w, h };
+  if (!w || !h) return { c, w: 0, h: 0, k };
+  if (canvas.width !== Math.round(w * k) || canvas.height !== Math.round(h * k)) {
+    canvas.width = Math.round(w * k);
+    canvas.height = Math.round(h * k);
+  }
+  c.setTransform(k, 0, 0, k, 0, 0);
+  return { c, w, h, k };
+}
+
+/**
+ * 某功能码最近一帧的服务端时刻（秒）= 本拍服务端时间 − 该帧距今毫秒。
+ * 用作采样时间戳：同一帧在多拍里重复出现时时间戳不变，调用方按「时间必须前进」去重。
+ * 后端尚未下发 ages 时退回本拍时间。
+ */
+export function frameTime(state, func) {
+  const ts = state && Number.isFinite(state.tickTs) ? state.tickTs : serverNow();
+  const age = state && state.ages ? state.ages[String(func)] : undefined;
+  return Number.isFinite(age) ? ts - age / 1000 : ts;
+}
+
+/**
+ * 面板过期标记：根元素切换 .is-stale（样式由 css 定义），并显示/隐藏一枚「数据过期」角标。
+ * 角标用 textContent 写入，状态没变不碰 DOM。
+ * @param el    面板根元素（mount 传入的 el）
+ * @param stale 是否过期
+ * @param text  角标文字（默认「数据过期」）
+ */
+export function markStale(el, stale, text = '数据过期') {
+  if (!el) return;
+  if (el.classList.contains('is-stale') !== !!stale) el.classList.toggle('is-stale', !!stale);
+  let tag = el.__staleTag;
+  if (!tag) {
+    tag = document.createElement('span');
+    tag.className = 'stale-tag';
+    tag.setAttribute('role', 'status');
+    const base = 'pointer-events:none;font:600 10.5px "Segoe UI",sans-serif;padding:1px 6px;'
+      + 'border-radius:5px;background:rgba(245,158,11,.18);color:var(--warn,#f59e0b);white-space:nowrap;';
+    tag.hidden = true;
+    // 角标放进标题栏（工作台卡片的 .hd、独立窗的标题行），不压住内容区的读数和按钮
+    const head = el.closest('.wcard')?.querySelector(':scope > .hd > h3')
+      || (el.id === 'body' ? document.getElementById('ttl') : null);
+    if (head) {
+      tag.style.cssText = base + 'margin-left:8px;align-self:center;';
+      head.after(tag);
+    } else {
+      tag.style.cssText = base + 'position:absolute;right:6px;bottom:6px;z-index:30;';
+      if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+      el.appendChild(tag);
+    }
+    el.__staleTag = tag;
+    el.classList.add('has-stale-tag');   // 有自带角标，样式层不再叠加 ::after 徽标
+  }
+  if (tag.textContent !== text) tag.textContent = text;
+  if (tag.hidden !== !stale) tag.hidden = !stale;
+}
+
+/**
+ * 断线阈值：窗口内相邻采样间隔中位数的 5 倍（下限 0.25 s）。
+ * 间隔超过阈值视为数据缺口，折线在此断开，不把掉数据画成一条直线。
+ */
+export function gapLimit(data, i0, i1) {
+  const n = i1 - i0;
+  if (n < 3) return Infinity;
+  const step = Math.max(1, Math.floor(n / 64));
+  const dts = [];
+  for (let i = i0 + 1; i < i1; i += step) dts.push(data[i].t - data[i - 1].t);
+  dts.sort((a, b) => a - b);
+  return Math.max(0.25, 5 * dts[dts.length >> 1]);
 }
 
 function cssVar(name, fallback) {
@@ -50,11 +116,14 @@ function seriesColor(color) {
  * 画多通道时序曲线（专业版）：坐标轴刻度、网格、单调三次平滑、按像素列抽稀保尖峰。
  * @param canvas 目标画布
  * @param series [{key, color, data:[{t,v}]}]  data 按时间升序
- * @param opts   { window, tMin, tMax, unit, empty, area, smooth, crosshair }
- *               crosshair=false 关闭十字光标读数与选区测量（默认开启）
+ * @param opts   { window, tMin, tMax, unit, empty, area, smooth, crosshair, shared }
+ *               crosshair=false 关闭十字光标读数与选区测量（默认开启）；
+ *               shared=true 所有通道共用一套量程（指令与反馈比对用，误差在图上可见）
+ *               时间一律为服务端秒；未给 tMax 时取 serverNow()
  */
 export function drawLines(canvas, series, opts = {}) {
   const { c, w, h } = fitCanvas(canvas);
+  if (!w || !h) return;   // 面板隐藏或未布局：不画
   const pal = palette();
   // 十字光标/选区测量交互状态（每画布惰性安装一次）；opts.crosshair=false 可关闭
   const xh = opts.crosshair === false ? null : installCrosshair(canvas);
@@ -93,7 +162,7 @@ export function drawLines(canvas, series, opts = {}) {
   }
 
   const win = opts.window || 60;
-  const tMax = opts.tMax ?? Date.now() / 1000;
+  const tMax = opts.tMax ?? serverNow();
   const winMin = tMax - win;
   // 数据还没攒够一个窗口时，时间轴收缩到数据起点，避免左边一大片空白
   let dataStart = Infinity;
@@ -119,32 +188,44 @@ export function drawLines(canvas, series, opts = {}) {
   if (pw >= 134) c.fillText('-' + tickOf(shown / 2), x0 + pw / 2, h - 4);
   c.textAlign = 'right';
   // 平移离开实时后右端不再是"现在"，标视口右端的绝对时刻
-  const live = !Number.isFinite(opts.tMax) || opts.tMax > Date.now() / 1000 - 1;
+  const live = !Number.isFinite(opts.tMax) || opts.tMax > serverNow() - 1;
   c.fillText(live ? '现在' : new Date(tMax * 1000).toLocaleTimeString(), x0 + pw, h - 4);
 
-  // 量程：每通道各自铺满高度。
+  // 量程：默认每通道各自铺满高度。
   // 共用一套量程时，航向 106° 这种大范围和横滚 0.06° 会被压成一条直线，
   // 曲线形状完全看不出来；y 轴数值按第一条通道标，图例各自显示当前值。
+  // opts.shared=true（指令/反馈比对）时所有通道共用一套量程，跟踪误差直接可见。
   const ranges = new Map();
-  for (const s of all) {
+  const extent = (s) => {
     let lo = Infinity, hi = -Infinity;
     for (const p of s.data) {
       if (p.t < tMin || p.t > tMax) continue;
       if (p.v < lo) lo = p.v;
       if (p.v > hi) hi = p.v;
     }
+    return [lo, hi];
+  };
+  const finish = (lo, hi) => {
     if (!Number.isFinite(lo)) { lo = -1; hi = 1; }
     if (hi - lo < 1e-9) { const m = Math.abs(hi) || 1; lo = hi - m * 0.5; hi = hi + m * 0.5; }
     const pad = (hi - lo) * 0.14;
-    ranges.set(s.key, { lo: lo - pad, hi: hi + pad });
+    return { lo: lo - pad, hi: hi + pad };
+  };
+  if (opts.shared) {
+    let lo = Infinity, hi = -Infinity;
+    for (const s of all) { const [a, b] = extent(s); lo = Math.min(lo, a); hi = Math.max(hi, b); }
+    const r = finish(lo, hi);
+    for (const s of all) ranges.set(s.key, r);
+  } else {
+    for (const s of all) { const [a, b] = extent(s); ranges.set(s.key, finish(a, b)); }
   }
 
   const pr = ranges.get(all[0].key);
   const yOfIn = (v, r) => y0 + ph - (v - r.lo) / Math.max(1e-9, r.hi - r.lo) * ph;
 
-  // 多通道时每条线各自量程，y 轴只能代表第一条，标数值会误导；
-  // 只画单条时才标刻度，多条靠图例里的当前值读数。
-  if (all.length === 1) {
+  // 各自量程时 y 轴只能代表第一条，标数值会误导；
+  // 只画单条或共用量程时才标刻度，其余靠图例里的当前值读数。
+  if (all.length === 1 || opts.shared) {
     c.textAlign = 'left';
     for (let i = 0; i <= 4; i += ph >= 44 ? 2 : 4) {
       const v = pr.hi - (pr.hi - pr.lo) * i / 4;
@@ -164,12 +245,51 @@ export function drawLines(canvas, series, opts = {}) {
   const solo = all.length === 1;
   for (const s of all) {
     const r = ranges.get(s.key);
-    const pts = [];
-    for (const p of s.data) {
-      if (p.t < tMin || p.t > tMax) continue;
-      pts.push([xOf(p.t), yOfIn(p.v, r)]);
+    // 取窗口内点，相邻间隔超过断线阈值处切段：缺口不连线
+    const i0 = xhLowerBound(s.data, tMin);
+    let i1 = xhLowerBound(s.data, tMax);
+    if (i1 < s.data.length && s.data[i1].t === tMax) i1++;
+    const gap = gapLimit(s.data, i0, i1);
+    const runs = [];
+    let cur = [];
+    for (let i = i0; i < i1; i++) {
+      const p = s.data[i];
+      if (cur.length && p.t - s.data[i - 1].t > gap) { runs.push(cur); cur = []; }
+      cur.push([xOf(p.t), yOfIn(p.v, r)]);
     }
-    if (pts.length < 2) continue;
+    if (cur.length) runs.push(cur);
+    let end = null;
+    for (const pts of runs) {
+      if (pts.length < 2) {
+        // 孤立点：画一个小点，不丢信息
+        if (pts.length === 1) {
+          c.fillStyle = s.color;
+          c.beginPath(); c.arc(pts[0][0], pts[0][1], 1.6, 0, Math.PI * 2); c.fill();
+          end = pts[0];
+        }
+        continue;
+      }
+      end = drawRun(c, pts, pw, s.color, solo, opts, y0, ph, pal);
+    }
+    if (!end) continue;
+    // 端点：光晕 + 实心点，一眼看到最新值落在哪
+    c.fillStyle = s.color + '33';
+    c.beginPath(); c.arc(end[0], end[1], 5.5, 0, Math.PI * 2); c.fill();
+    c.fillStyle = s.color;
+    c.beginPath(); c.arc(end[0], end[1], 2.4, 0, Math.PI * 2); c.fill();
+  }
+  // 十字光标读数与选区测量覆盖层：在曲线之后绘制，不改动上面任何原有绘制输出
+  if (xh) {
+    xh.geom = { x0, y0, pw, ph, w, h, tMin, tMax, span, live, series: all, ranges };
+    xhOverlay(xh, c, pal);
+  }
+  c.textAlign = 'left';
+}
+
+/** 画一段连续曲线（包络带 / 面积 + 两层描边），返回末点屏幕坐标 */
+function drawRun(c, pts, pw, color, solo, opts, y0, ph, pal) {
+  {
+    const s = { color };
     const { line: raw, band } = decimate(pts, pw);
     // 平滑放在按列聚合之后：原始数据 550Hz 时，按点数滚动只覆盖几毫秒，等于没做；
     // 按像素列平滑一列约 70ms，两三列才有肉眼可见的顺滑
@@ -212,20 +332,8 @@ export function drawLines(canvas, series, opts = {}) {
     c.beginPath();
     monoPath(c, dec);
     c.stroke();
-
-    // 端点：光晕 + 实心点，一眼看到最新值落在哪
-    const end = dec[dec.length - 1];
-    c.fillStyle = s.color + '33';
-    c.beginPath(); c.arc(end[0], end[1], 5.5, 0, Math.PI * 2); c.fill();
-    c.fillStyle = s.color;
-    c.beginPath(); c.arc(end[0], end[1], 2.4, 0, Math.PI * 2); c.fill();
+    return dec[dec.length - 1];
   }
-  // 十字光标读数与选区测量覆盖层：在曲线之后绘制，不改动上面任何原有绘制输出
-  if (xh) {
-    xh.geom = { x0, y0, pw, ph, w, h, tMin, tMax, span, live, series: all, ranges };
-    xhOverlay(xh, c, pal);
-  }
-  c.textAlign = 'left';
 }
 
 /** 刻度数值：按量级切换小数位，避免出现 0.30000000000000004 */
@@ -330,67 +438,108 @@ function monoPath(c, pts) {
 }
 
 /**
- * 画频谱（频率轴）。
- * @param spec { freqs:[...], psd:[...] }
+ * 画频谱（频率轴，纵轴 dB）。
+ * 线性纵轴会把比主峰低 20 dB 的小峰压成贴底的直线，这里改 10·log10(PSD/峰值)，
+ * 下限 opts.floorDb（默认 −60 dB），并标频率刻度与 dB 刻度。
+ * @param spec 单条 { freqs:[...], psd:[...] }，或多条 { series:[{name,color,freqs,psd}] }
  */
 export function drawSpectrum(canvas, spec, opts = {}) {
   const { c, w, h } = fitCanvas(canvas);
+  if (!w || !h) return;
   const pal = palette();
   c.clearRect(0, 0, w, h);
-  c.strokeStyle = pal.grid; c.lineWidth = 1;
-  for (let i = 1; i < 4; i++) {
-    const y = h * i / 4;
-    c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke();
-  }
-  const fr = spec?.freqs || [];
-  const ps = spec?.psd || [];
-  if (fr.length < 2) {
+  const list = Array.isArray(spec?.series) ? spec.series
+    : [{ name: opts.label || '', color: opts.color, freqs: spec?.freqs || [], psd: spec?.psd || [] }];
+  const valid = list.filter((s) => (s.freqs || []).length >= 2);
+  const padL = 36, padR = 8, padT = 16, padB = 16;
+  const pw = Math.max(20, w - padL - padR), ph = Math.max(20, h - padT - padB);
+  if (!valid.length) {
     c.fillStyle = pal.dim;
     c.font = '13px "Segoe UI",sans-serif';
     c.fillText(opts.empty || '等待数据…', 10, h / 2);
     return;
   }
-  const fMax = fr[fr.length - 1];
-  let pMax = Math.max(...ps);
-  if (pMax <= 0) pMax = 1;
-  const color = opts.color || cssVar('--cyan', '#22d3ee');
-  c.beginPath();
-  c.moveTo(0, h);
-  fr.forEach((f, i) => {
-    const x = f / fMax * w;
-    const y = h - (ps[i] / pMax) * (h - 8);
-    c.lineTo(x, y);
+  const floorDb = Number.isFinite(opts.floorDb) ? opts.floorDb : -60;
+  let fMax = 0, pMax = 0;
+  for (const s of valid) {
+    fMax = Math.max(fMax, s.freqs[s.freqs.length - 1]);
+    for (const p of s.psd) if (p > pMax) pMax = p;
+  }
+  if (!(fMax > 0)) fMax = 1;
+  if (!(pMax > 0)) pMax = 1;
+  const xOf = (f) => padL + f / fMax * pw;
+  const yOf = (p) => {
+    const db = p > 0 ? Math.max(floorDb, 10 * Math.log10(p / pMax)) : floorDb;
+    return padT + (db / floorDb) * ph;
+  };
+  // 网格：dB 每 10 dB 一条横线，频率按 1-2-5 步进竖线
+  c.strokeStyle = pal.grid; c.lineWidth = 1;
+  c.fillStyle = pal.dim;
+  c.font = '10px "Cascadia Mono",Consolas,monospace';
+  c.textAlign = 'right';
+  for (let db = 0; db >= floorDb; db -= 10) {
+    const y = Math.round(padT + (db / floorDb) * ph) + 0.5;
+    c.beginPath(); c.moveTo(padL, y); c.lineTo(padL + pw, y); c.stroke();
+    if (ph >= 60 || db % 20 === 0) c.fillText(`${db}`, padL - 4, y + 3);
+  }
+  c.fillText('dB', padL - 4, padT - 5);
+  let fStep = 1;
+  for (const m of [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]) { fStep = m; if (fMax / m <= Math.max(2, pw / 70)) break; }
+  c.textAlign = 'center';
+  for (let f = 0; f <= fMax + 1e-9; f += fStep) {
+    const x = Math.round(xOf(f)) + 0.5;
+    c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
+    const label = fStep < 1 ? f.toFixed(1) : String(Math.round(f));
+    c.fillText(label, Math.min(Math.max(x, padL + 8), padL + pw - 10), h - 4);
+  }
+  c.textAlign = 'right';
+  c.fillText('Hz', padL + pw, padT - 5);
+  c.textAlign = 'left';
+  const defaults = [cssVar('--cyan', '#22d3ee'), cssVar('--ok', '#22c55e'), cssVar('--warn', '#f59e0b'), cssVar('--bad', '#ef4444')];
+  valid.forEach((s, k) => {
+    const color = s.color || defaults[k % defaults.length];
+    if (valid.length === 1) {
+      // 单条：面积填充补体量
+      c.beginPath();
+      c.moveTo(xOf(s.freqs[0]), padT + ph);
+      s.freqs.forEach((f, i) => c.lineTo(xOf(f), yOf(s.psd[i])));
+      c.lineTo(xOf(s.freqs[s.freqs.length - 1]), padT + ph);
+      c.closePath();
+      const grad = c.createLinearGradient(0, padT, 0, padT + ph);
+      grad.addColorStop(0, color + '55');
+      grad.addColorStop(1, color + '08');
+      c.fillStyle = grad; c.fill();
+    }
+    c.beginPath();
+    c.strokeStyle = color; c.lineWidth = 1.6;
+    s.freqs.forEach((f, i) => { const x = xOf(f), y = yOf(s.psd[i]); i ? c.lineTo(x, y) : c.moveTo(x, y); });
+    c.stroke();
   });
-  c.lineTo(w, h);
-  c.closePath();
-  const grad = c.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, color + '55');
-  grad.addColorStop(1, color + '08');
-  c.fillStyle = grad; c.fill();
-  c.beginPath();
-  c.strokeStyle = color; c.lineWidth = 1.6;
-  fr.forEach((f, i) => {
-    const x = f / fMax * w;
-    const y = h - (ps[i] / pMax) * (h - 8);
-    i ? c.lineTo(x, y) : c.moveTo(x, y);
-  });
-  c.stroke();
   // 峰值标注
   (opts.peaks || []).slice(0, 3).forEach((pk) => {
-    const x = pk.freq_hz / fMax * w;
-    if (x > w) return;
+    const x = xOf(pk.freq_hz);
+    if (x > padL + pw) return;
     c.strokeStyle = pal.axis; c.lineWidth = 1;
     c.setLineDash([3, 3]);
-    c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
+    c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
     c.setLineDash([]);
     c.fillStyle = pal.fg;
     c.font = '11px "Cascadia Mono",Consolas,monospace';
-    c.fillText(`${pk.freq_hz.toFixed(1)}Hz`, Math.min(x + 4, w - 46), 12);
+    c.fillText(`${pk.freq_hz.toFixed(1)}Hz`, Math.min(x + 4, padL + pw - 46), padT + 12);
   });
-  c.fillStyle = pal.dim;
-  c.font = '10px "Cascadia Mono",Consolas,monospace';
-  c.fillText('0', 2, h - 3);
-  c.fillText(`${fMax.toFixed(1)} Hz`, w - 52, h - 3);
+  // 多条时画图例（左上角）
+  if (valid.length > 1) {
+    c.font = '10.5px "Cascadia Mono",Consolas,monospace';
+    let lx = padL + 6;
+    valid.forEach((s, k) => {
+      const color = s.color || defaults[k % defaults.length];
+      const label = s.name || `#${k + 1}`;
+      c.fillStyle = color;
+      c.fillRect(lx, padT + 4, 10, 3);
+      c.fillText(label, lx + 13, padT + 9);
+      lx += 13 + c.measureText(label).width + 12;
+    });
+  }
 }
 
 /**
@@ -399,6 +548,7 @@ export function drawSpectrum(canvas, spec, opts = {}) {
  */
 export function drawBars(canvas, items, opts = {}) {
   const { c, w, h } = fitCanvas(canvas);
+  if (!w || !h) return;
   const pal = palette();
   c.clearRect(0, 0, w, h);
   if (!items.length) {
@@ -415,9 +565,11 @@ export function drawBars(canvas, items, opts = {}) {
     c.fillStyle = pal.fg;
     c.fillText(it.label, 0, y + 4);
     const x0 = opts.labelW || 120;
-    const bw = (w - x0 - 54) * (it.value / max);
-    c.fillStyle = (it.color || cssVar('--blue', '#3b82f6')) + '33';
-    c.fillRect(x0, y - 4, bw, 8);
+    const full = Math.max(0, w - x0 - 54);
+    const bw = full * (it.value / max);
+    // 底槽（满量程浅色）+ 实际值实色条
+    c.fillStyle = (it.color || cssVar('--blue', '#3b82f6')) + '22';
+    c.fillRect(x0, y - 4, full, 8);
     c.fillStyle = it.color || cssVar('--cyan', '#22d3ee');
     c.fillRect(x0, y - 4, bw, 8);
     c.fillStyle = pal.dim;
@@ -465,6 +617,7 @@ function xhClock(t) {
 
 /** 二分：升序时序里离 t 最近的点 */
 function xhNearest(data, t) {
+  if (!data || !data.length) return null;   // 空通道（尚无数据）不参与吸附
   let lo = 0, hi = data.length - 1;
   if (t <= data[0].t) return data[0];
   if (t >= data[hi].t) return data[hi];
@@ -901,8 +1054,10 @@ export function xhOverlay(st, c, pal) {
   if (st.hover) {
     const hx = Math.max(g.x0, Math.min(g.x0 + g.pw, st.hover.x));
     const tH = g.tMin + (hx - g.x0) / g.pw * g.span;
-    const s0 = g.series[0];
-    const p0 = xhNearest(s0.data, tH);
+    // 首条有数据的通道定十字线；全部为空时收起读数框
+    const s0 = g.series.find((s) => s.data && s.data.length);
+    const p0 = s0 ? xhNearest(s0.data, tH) : null;
+    if (!p0) { xhHideTip(st); if (st.sel) xhPlaceSel(st); return; }
     const sx = xOf(p0.t);
     const sy = yOf(p0.v, g.ranges.get(s0.key));
     c.strokeStyle = pal.fg;
@@ -918,6 +1073,7 @@ export function xhOverlay(st, c, pal) {
     for (const s of g.series) {
       const p = xhNearest(s.data, tH);
       picks.set(s.key, p);
+      if (!p) continue;
       const px = xOf(p.t), py = yOf(p.v, g.ranges.get(s.key));
       c.fillStyle = s.color;
       c.beginPath(); c.arc(px, py, 3, 0, Math.PI * 2); c.fill();

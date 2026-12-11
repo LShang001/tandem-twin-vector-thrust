@@ -12,6 +12,20 @@ const OUTPUTS = [
   ['local', '本机地面站'], ['assistant', '本机匿名助手'], ['broadcast', '局域网广播'],
 ];
 
+/**
+ * @brief 合并「对话框关闭」与「超时」两个中止条件。
+ * @details AbortSignal.any 需要 Chromium 116+ / Safari 17.4+，旧平板上退回手动转发。
+ */
+function anySignal(signal, timeoutMs) {
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  signal.addEventListener('abort', () => { clearTimeout(timer); ctl.abort(); }, { once: true });
+  return ctl.signal;
+}
+
 /** @brief 创建诊断对话框并返回由工作台调用的快照渲染函数。 */
 export function mountLinkDiagnostic(ctx) {
   const { api, copyText, setText, num, state, hasLiveStatus, linkHealth } = ctx;
@@ -26,7 +40,7 @@ export function mountLinkDiagnostic(ctx) {
     + '<p data-field="summary"></p></div>'
     + '<div class="link-lanes">'
     + '<section class="link-lane"><h3>串口接收</h3><b data-field="serial"></b><p data-field="bytes"></p></section>'
-    + '<section class="link-lane"><h3>AnoCom 帧解析</h3><b data-field="parser"></b><p data-field="frames"></p></section>'
+    + '<section class="link-lane"><h3 data-field="parserTitle">帧解析</h3><b data-field="parser"></b><p data-field="frames"></p></section>'
     + '<section class="link-lane"><h3>UDP 回程</h3><b data-field="command"></b><p data-field="written"></p></section></div>'
     + '<section class="link-outputs"><h3>UDP 分发</h3>'
     + OUTPUTS.map(([key, label]) => '<div class="link-output"><b>' + label + '</b><span data-field="' + key
@@ -66,6 +80,8 @@ export function mountLinkDiagnostic(ctx) {
     write('summary', h.tip);
     write('serial', live && running && s.port ? s.port + ' @ ' + s.baud : live ? '未打开' : '—');
     write('bytes', running ? num(s.bytes_total, 0) + ' B 累计 · ' + (receiveAge == null ? '等待首批字节' : num(receiveAge, 0) + ' ms 数据龄') : '—');
+    // 标题随当前串口输入协议变化：MAVLink 输入时解析的是 MAVLink 帧
+    write('parserTitle', (s.protocol === 'mavlink' ? 'MAVLink' : 'AnoCom') + ' 帧解析');
     write('parser', !running ? '—' : s.mode === 'dbg' ? '调试期间暂停' : decoding ? num(s.fps, 0) + ' 帧/秒' : '纯中转');
     write('frames', decoding ? num(s.frames_total, 0) + ' 帧累计 · 校验失败 ' + num(s.bad_total, 0) : '—');
     write('command', formatPort(u.cmd));
@@ -131,7 +147,7 @@ export function mountLinkDiagnostic(ctx) {
     fields.check.hidden = false;
     render();
     try {
-      const d = await api('/api/link/doc', { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]) });
+      const d = await api('/api/link/doc', { signal: anySignal(abort.signal, 10000) });
       if (!hasLiveStatus() || key !== JSON.stringify(state.status?.udp || {})) {
         fields.check.hidden = true;
         return;

@@ -19,8 +19,6 @@
 """
 from __future__ import annotations
 
-import argparse
-import os
 import socket
 import sys
 import threading
@@ -33,7 +31,6 @@ import uvicorn  # noqa: E402
 
 from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
-from . import modules as M  # noqa: E402
 from . import server as srv  # noqa: E402
 
 
@@ -76,74 +73,25 @@ class DesktopApp:
 
     # ---------- 服务 ----------
     def start_service(self) -> None:
-        if self.args.baud is None:
-            self.args.baud = int(self.cfg.get('baud') or 921600)
-        ports = srv.resolve_ports(self.args, self.cfg)
-        for key in ('udp_local', 'udp_assistant', 'udp_broadcast', 'udp_cmd'):
-            override = getattr(self.args, key, None)
-            if override:
-                ports[key] = override
-        self.http_port = ports['http_port']
-        if _port_in_use(self.http_port):
-            raise RuntimeError(f'端口 {self.http_port} 已被占用（可能已有实例在运行）')
+        """@brief 走与 server.main 相同的 bootstrap，再在后台线程起 HTTP 服务"""
+        if str(self.args.http_port).lower() != 'auto' and _port_in_use(int(self.args.http_port)):
+            raise RuntimeError(f'端口 {self.args.http_port} 已被占用（可能已有实例在运行）')
+        srv.setup_logging()
+        info = srv.bootstrap(self.args, log=_log)
+        self.http_port = info['http_port']
+        self.port = info['port']
+        self.evidence = info['evidence'].get('reason', '')
+        self.core = srv.core
 
-        self.port, self.evidence = srv.resolve_serial(self.args, self.cfg)
-        protocol = srv.serial_protocol(self.args.protocol, self.cfg)
-        self.core = LinkCore(
-            port=self.port or 'auto', baud=self.args.baud,
-            udp_local=ports['udp_local'], udp_assistant=ports['udp_assistant'],
-            udp_broadcast=ports['udp_broadcast'], udp_cmd=ports['udp_cmd'],
-            enable_broadcast=not self.args.no_broadcast,
-            agg_ms=self.args.agg_ms, poll_ms=self.args.poll_ms, protocol=protocol)
-
-        # 模块：命令行 > 配置 > 默认全功能（与 server.py 同一套规则）
-        if self.args.modules:
-            wanted = [m.strip() for m in self.args.modules.split(',') if m.strip()]
-        elif self.args.profile:
-            wanted = M.profile_modules(self.args.profile)
-        elif self.cfg.get('modules'):
-            wanted = list(self.cfg['modules'])
-        else:
-            wanted = M.profile_modules('full')
-        mod_result = self.core.set_modules(wanted)
-        if 'alarm' in self.core.modules:
-            self.core.enable_alarms()
-
-        if self.port:
-            try:
-                self.core.start()
-            except Exception as exc:
-                _log(f'链路启动失败（窗口仍可用，可在界面里换串口）: {exc}')
-
-        srv.core = self.core
-        srv.runtime['http_port'] = self.http_port
-        srv.runtime['host'] = self.args.host
-        srv.runtime['config'] = self.cfg
-        srv.update_config({
-            'port': self.port or self.cfg.get('port', ''),
-            'baud': self.args.baud, 'http_port': self.http_port, 'protocol': protocol,
-            'udp_base': self.core.udp_cmd,
-            'udp_local': self.core.udp_local, 'udp_assistant': self.core.udp_assistant,
-            'udp_broadcast': self.core.udp_broadcast, 'udp_cmd': self.core.udp_cmd,
-            'modules': mod_result['modules'], 'profile': self.args.profile or '',
-        })
-        srv.sync_mavlink()
-
-        config = uvicorn.Config(srv.app, host=self.args.host, port=self.http_port,
-                                log_level='warning')
-        self.server = uvicorn.Server(config)
+        self.server = srv.make_server(self.args.host, self.http_port)
         threading.Thread(target=self.server.run, name='linkhub-http', daemon=True).start()
 
         deadline = time.time() + 10
         while time.time() < deadline:
-            if socket.socket().connect_ex(('127.0.0.1', self.http_port)) == 0:
-                break
+            with socket.socket() as probe:
+                if probe.connect_ex(('127.0.0.1', self.http_port)) == 0:
+                    break
             time.sleep(0.1)
-
-        _log(f'LinkHub {srv.APP_VERSION} | 串口 {self.port or "未连接"}@{self.args.baud} | '
-             f'HTTP {self.http_port}')
-        _log(f'选口依据: {self.evidence}')
-        _log(f"功能模块: {', '.join(mod_result['modules'])}")
 
     def stop_service(self) -> None:
         try:
@@ -151,13 +99,7 @@ class DesktopApp:
                 self.server.should_exit = True
         except Exception:
             pass
-        try:
-            if srv.mavout:
-                srv.mavout.stop()
-            if srv.core:
-                srv.core.stop()
-        except Exception:
-            pass
+        srv._stop_runtime()
 
     # ---------- 窗口 ----------
     def run(self) -> int:
@@ -192,26 +134,8 @@ class DesktopApp:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description='UniGNC LinkHub 桌面版')
-    ap.add_argument('--port', default='auto', help='串口名或 auto')
-    ap.add_argument('--baud', type=int, help='串口波特率，默认沿用上次选择')
-    ap.add_argument('--protocol', choices=srv.PROTOCOLS, help='串口输入协议，默认沿用上次选择')
-    ap.add_argument('--host', default='0.0.0.0',
-                    help='监听地址；默认 0.0.0.0 让手机/平板也能访问（只监听本机用 127.0.0.1）')
-    ap.add_argument('--http-port', default='auto', help='本地窗口服务端口或 auto')
-    ap.add_argument('--udp', default='auto', help='UDP 基准端口或 auto')
-    ap.add_argument('--udp-local', type=int, default=None)
-    ap.add_argument('--udp-assistant', type=int, default=None)
-    ap.add_argument('--udp-broadcast', type=int, default=None)
-    ap.add_argument('--udp-cmd', type=int, default=None)
-    ap.add_argument('--profile', default=None,
-                    choices=list(M.PROFILES.keys()),
-                    help='运行模式：relay-only=纯中转 / monitor=地面站监控 / full=全功能')
-    ap.add_argument('--modules', default=None,
-                    help='直接指定模块列表（逗号分隔），优先于 --profile')
-    ap.add_argument('--no-broadcast', action='store_true')
-    ap.add_argument('--agg-ms', type=float, default=10.0)
-    ap.add_argument('--poll-ms', type=float, default=1.0)
+    # 参数与 server.py 同源；桌面版默认监听 0.0.0.0，让手机/平板也能访问
+    ap = srv.build_parser('UniGNC LinkHub 桌面版', default_host='0.0.0.0')
     ap.add_argument('--debug', action='store_true', help='打开 WebView 调试')
     ap.add_argument('--console', action='store_true', help='保留控制台窗口（调试用）')
     args = ap.parse_args()

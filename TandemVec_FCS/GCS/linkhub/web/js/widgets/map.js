@@ -8,27 +8,32 @@
  * @units 经纬度为度，画布位置为 CSS px。
  */
 // 面板：GNSS 地图（纯 Canvas slippy map，零依赖，不引 leaflet）。
-// 瓦片源：OSM 标准图 https://tile.openstreetmap.org/{z}/{x}/{y}.png，
-//   可切 Esri 影像 https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}。
-//   遵守 OSM 瓦片政策：并发 ≤4、缓存命中不重复请求、zoom 整数 2..19、只请求可见瓦片。
-// 数据源（键名以 GCS/server/anocom.py 解码表为准）：
-//   GNSS 帧 func 48：gps_fix / gps_sats / gps_lat / gps_lon / gps_alt_m / gps_sacc / gps_vacc。
-//   ★ 解码表没有 hacc 键，精度圈用 gps_sacc（SACC，最接近的水平精度量）。
-//   轨迹与 trail3d 同源：func 8 的 rel_n_m / rel_e_m / rel_h_m 环形缓冲，
-//   经 home 锚点（首个有效 GNSS 位置）换算经纬度；无 func 8 时退回 GNSS 经纬度轨迹。
+// 瓦片源：同源 /tiles/{osm|esri}/{z}/{x}/{y}（约定 §5），服务端带磁盘缓存并代为请求上游，
+//   离线且无缓存返回 404 → 本面板降级为经纬网格。前端不直连外网（CSP 禁止）。
+//   并发 ≤4、缓存命中不重复请求、zoom 整数 2..19、只请求当前视野与当前 zoom 的瓦片。
+// 数据源（键名以 GCS/server/anocom.py 解码表为准，语义见约定 §6）：
+//   GNSS 帧 func 48：gps_fix / gps_sats / gps_lat / gps_lon / gps_alt_m / gps_pdop / gps_sacc / gps_vacc。
+//   ★ gps_sacc 是速度精度 m/s，不是位置精度，地图不画米制精度圈；精度指示用 PDOP。
+//   轨迹与当前位置一律用 GNSS 经纬度：func 8 的 rel_n/rel_e 相对固件导航原点，
+//   而前端拿不到该原点的经纬度，拿首个 GNSS 点当原点会让整条轨迹平移，故地图不用 NED。
+// 时间：采样时间 = 帧的服务端时刻（本拍 ts − 帧龄），回填用 series 的服务端时间戳，同一时钟。
 // 离线 / 瓦片全失败降级：纯色底 + 经纬 graticule + 比例尺，轨迹与标记照画，顶栏「离线底图」。
-// 渲染：rAF 与 tick 解耦、document.hidden 停绘、读数条 setText 增量写、指针坐标除 getUiScale()。
+// 渲染：rAF 与 tick 解耦、有变化才重绘、document.hidden 停绘、读数条 setText 增量写、指针坐标除 getUiScale()。
 
-import { num, setText, getUiScale } from '../core.js';
-import { fitCanvas } from '../charts.js';
+import { num, setText, getUiScale, isStale } from '../core.js';
+import { fitCanvas, frameTime, markStale } from '../charts.js';
+import { fixInfo } from './gnss.js';
 
-const CAP = 2400;            // 轨迹环形缓冲容量（与 trail3d 一致，≥2000 点）
+const CAP = 2400;            // 轨迹环形缓冲容量（≥2000 点）
 const FADE_S = 60;           // 轨迹年龄淡出窗口（秒）
 const MIN_ALPHA = 0.15;
-const MAX_TILES = 480;       // 内存瓦片缓存上限（LRU 淘汰）
-const MAX_CONC = 4;          // OSM 政策：并发 ≤4
+const ALPHA_BINS = 10;       // 轨迹按透明度分档合并描边（每档一条路径）
+const MAX_TILES = 150;       // 内存瓦片缓存上限（LRU 淘汰）；150×256²×4 ≈ 39 MB 解码图像
+const MAX_CONC = 4;          // 并发 ≤4
+const RETRY_BASE_S = 15;     // 瓦片失败重试退避起点（秒），每次翻倍
+const RETRY_MAX_S = 300;     // 退避上限
 const Z_MIN = 2, Z_MAX = 19; // zoom 整数范围
-const M_PER_DEG = 111320;    // 每纬度米数（地图显示级近似）
+const ATTRIB = { osm: '© OpenStreetMap contributors', esri: 'Tiles © Esri' };
 
 // 独立窗口 / 主界面尚未引用 widgets.css 时运行时兜底注入（lead 加了 <link> 就跳过）
 function ensureWidgetsCss() {
@@ -67,14 +72,6 @@ function y2lat(y, z) {
   return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
 }
 
-// fix 文本与配色（语义与 widgets/gnss.js 一致）
-function fixInfo(fix) {
-  if (fix >= 6) return { txt: fix === 6 ? 'RTK 固定' : 'RTK 浮点', cls: 'rtk' };
-  if (fix >= 3) return { txt: fix === 4 ? 'DGPS' : '3D 定位', cls: 'ok' };
-  if (fix === 2) return { txt: '2D 定位', cls: 'd2' };
-  return { txt: '无定位', cls: 'no' };
-}
-
 // graticule 间距按视野跨度自适应（度）：从小到大找第一个使线数 ≤8 的间距；
 // 世界视野（跨度>240°）用最大档 30°，避免降序写法在大地跨度下返回极小间距炸线
 function gratStep(spanDeg) {
@@ -108,7 +105,7 @@ export default {
         <div class="map-stage">
           <canvas class="map-cv"></canvas>
           <div class="map-empty" hidden>
-            <b>未收到 GNSS 帧（func 48）</b>
+            <b class="map-empty-ttl">未收到 GNSS 帧（func 48）</b>
             <small class="map-empty-sub">等待遥测链路的 GNSS 帧</small>
           </div>
         </div>
@@ -117,7 +114,7 @@ export default {
           <span>经度 <b data-k="lon">—</b></span>
           <span>海拔 <b data-k="alt">—</b></span>
           <span class="map-fix no" data-k="fix">无定位</span>
-          <span>精度 <b data-k="acc">—</b></span>
+          <span title="位置精度因子，越小越好">PDOP <b data-k="acc">—</b></span>
           <span>卫星 <b data-k="sats">—</b></span>
         </div>
       </div>`;
@@ -126,6 +123,7 @@ export default {
     const stage = el.querySelector('.map-stage');
     const emptyEl = el.querySelector('.map-empty');
     const emptySub = el.querySelector('.map-empty-sub');
+    const emptyTtl = el.querySelector('.map-empty-ttl');
     const badge = el.querySelector('.map-badge');
     const followBtn = el.querySelector('[data-act=follow]');
     const srcBtns = [...el.querySelectorAll('.map-src button')];
@@ -133,43 +131,40 @@ export default {
 
     // ---------- 视图与数据状态 ----------
     const view = { lat: 0, lon: 0, zoom: 3, follow: true, src: 'osm' };
-    let home = null;            // home 锚点 = 首个有效 GNSS 位置（会话级）
+    let home = null;            // HOME 标记 = 本会话首个 3D 定位点（仅作标记，不参与坐标换算）
     let homeJumped = false;
-    let lastGnss = null;        // 最近一帧 func 48（读数条用，fix=0 也显示星数）
     let lastHdg = null;
     let dirty = true;
     let offline = false;
-    const nedRing = new Ring(CAP);    // 与 trail3d 同源：func 8 NED 点
-    const gnssRing = new Ring(CAP);   // 兜底：GNSS 经纬度点
+    const gnssRing = new Ring(CAP);   // GNSS 经纬度轨迹（时间 = 服务端秒）
     let backfillDone = false;
-    const pendingNed = [], pendingGnss = [];
+    const pendingGnss = [];
 
-    // ---------- 瓦片引擎：缓存 + 限流 + 失败重试一次 ----------
-    const tiles = new Map();    // key -> {img, ok, failed, tries, used}
+    // ---------- 瓦片引擎：同源缓存接口 + 限流 + 指数退避重试 ----------
+    const tiles = new Map();    // key -> {img, ok, failed, tries, retryAt, used, loading}
     let tickCounter = 0;
     const queue = [];
     let active = 0;
-    function tileUrl(src, z, x, y) {
-      return src === 'esri'
-        ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`
-        : `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
-    }
+    let wanted = new Set();     // 当前帧可见瓦片键：队列里不在其中的任务直接丢弃
+    const tileUrl = (src, z, x, y) => `/tiles/${src}/${z}/${x}/${y}`;
     function pump() {
       while (active < MAX_CONC && queue.length) {
         const job = queue.shift();
         const t = job.t;
-        if (t.ok || t.failed) continue;   // 缓存命中 / 已重试过：不重复请求
+        if (t.ok || t.loading) continue;
+        // 已离开视野或换了 zoom/底图：不再请求，等再次可见时由 getTile 重新入队
+        if (!wanted.has(job.key)) { t.queued = false; continue; }
+        t.queued = false; t.loading = true;
         active++;
         const img = new Image();
-        img.crossOrigin = 'anonymous';    // OSM / Esri 均回 CORS *，画布不被污染
         img.onload = () => {
-          t.img = img; t.ok = true; active--;
+          t.img = img; t.ok = true; t.loading = false; active--;
           dirty = true; pump();
         };
         img.onerror = () => {
-          active--; t.tries++;
-          if (t.tries < 2 && navigator.onLine) queue.push(job);  // 失败重试一次
-          else t.failed = true;
+          // 404 = 离线且无缓存；其他错误同样按退避重试，不在本会话内永久放弃
+          active--; t.loading = false; t.tries++; t.failed = true;
+          t.retryAt = performance.now() / 1000 + Math.min(RETRY_MAX_S, RETRY_BASE_S * 2 ** (t.tries - 1));
           dirty = true; pump();
         };
         img.src = tileUrl(job.src, job.z, job.x, job.y);
@@ -177,22 +172,34 @@ export default {
     }
     function getTile(src, z, x, y) {
       const key = `${src}/${z}/${x}/${y}`;
+      wanted.add(key);
       let t = tiles.get(key);
-      if (t) { t.used = ++tickCounter; return t; }
-      t = { img: null, ok: false, failed: false, tries: 0, used: ++tickCounter };
-      tiles.set(key, t);
-      if (tiles.size > MAX_TILES) {
-        // LRU：淘汰最久未用的（跳过在途请求，避免 onload 写回已淘汰对象）
-        let oldestKey = null, oldest = Infinity;
-        for (const [k, v] of tiles) {
-          if (v.used < oldest && (v.ok || v.failed)) { oldest = v.used; oldestKey = k; }
+      if (!t) {
+        t = { img: null, ok: false, failed: false, tries: 0, retryAt: 0, used: 0, loading: false, queued: false };
+        tiles.set(key, t);
+        if (tiles.size > MAX_TILES) {
+          // LRU：淘汰最久未用的（跳过在途请求与当前可见的，避免 onload 写回已淘汰对象）
+          let oldestKey = null, oldest = Infinity;
+          for (const [k, v] of tiles) {
+            if (v.used < oldest && !v.loading && !wanted.has(k)) { oldest = v.used; oldestKey = k; }
+          }
+          if (oldestKey) tiles.delete(oldestKey);
         }
-        if (oldestKey) tiles.delete(oldestKey);
       }
-      if (navigator.onLine) { queue.push({ t, src, z, x, y }); pump(); }
-      else t.failed = true;
+      t.used = ++tickCounter;
+      const due = !t.failed || performance.now() / 1000 >= t.retryAt;
+      if (!t.ok && !t.loading && !t.queued && due) {
+        t.queued = true;
+        queue.push({ t, key, src, z, x, y });
+        pump();
+      }
       return t;
     }
+    // 失败瓦片到了退避时刻要重绘一次以触发重试
+    const retryTimer = setInterval(() => {
+      const now = performance.now() / 1000;
+      for (const k of wanted) { const t = tiles.get(k); if (t && t.failed && !t.ok && now >= t.retryAt) { dirty = true; break; } }
+    }, 5000);
 
     // ---------- 数据入口 ----------
     function validGnss(g) {
@@ -200,8 +207,9 @@ export default {
         && (g.gps_fix >= 2) && (g.gps_lat !== 0 || g.gps_lon !== 0)
         && Math.abs(g.gps_lat) <= 85 && Math.abs(g.gps_lon) <= 180;
     }
-    function setHome(lat, lon) {
-      if (home) return;
+    // HOME 标记：本会话首个 3D 定位点（与固件判 GNSS 有效的 fix≥3 一致），只用于画标记
+    function setHome(lat, lon, fix) {
+      if (home || !(fix >= 3)) return;
       home = { lat, lon };
       if (!homeJumped) {
         homeJumped = true;
@@ -209,55 +217,48 @@ export default {
         if (view.follow) { view.lat = lat; view.lon = lon; }
       }
     }
+    // 只在该帧是新帧时入轨迹：时间戳 = 帧的服务端时刻，同一帧在多拍里重复出现时时间不前进，被丢弃
+    function pushGnss(p) {
+      const last = gnssRing.last();
+      if (last && p.t <= last.t) return false;
+      gnssRing.push(p);
+      return true;
+    }
     function ingest() {
       const t = ctx.state.tele || {};
       const att = t['3'];
-      if (att && Number.isFinite(att.heading_deg)) lastHdg = att.heading_deg;
+      if (att && Number.isFinite(att.heading_deg) && !isStale(3)) lastHdg = att.heading_deg;
       const g = t['48'];
-      if (g && Number.isFinite(g.gps_fix)) lastGnss = g;
-      if (validGnss(g)) {
-        setHome(g.gps_lat, g.gps_lon);
-        const p = { t: Date.now() / 1000, lat: g.gps_lat, lon: g.gps_lon,
+      let changed = false;
+      if (validGnss(g) && !isStale(48)) {
+        setHome(g.gps_lat, g.gps_lon, g.gps_fix);
+        const p = { t: frameTime(ctx.state, 48), lat: g.gps_lat, lon: g.gps_lon,
           alt: g.gps_alt_m, hdg: lastHdg };
-        if (backfillDone) gnssRing.push(p); else pendingGnss.push(p);
+        if (backfillDone) changed = pushGnss(p);
+        else if (!pendingGnss.length || p.t > pendingGnss[pendingGnss.length - 1].t) pendingGnss.push(p);
       }
-      const pos = t['8'];
-      if (pos && Number.isFinite(pos.rel_n_m) && Number.isFinite(pos.rel_e_m)) {
-        const p = { t: Date.now() / 1000, n: pos.rel_n_m, e: pos.rel_e_m,
-          h: Number.isFinite(pos.rel_h_m) ? pos.rel_h_m : 0, hdg: lastHdg };
-        if (backfillDone) nedRing.push(p); else pendingNed.push(p);
-      }
-      if (view.follow) {
+      if (changed && view.follow) {
         const cp = currentPos();
         if (cp) { view.lat = cp.lat; view.lon = cp.lon; }
       }
-      dirty = true;
+      // 只在 GNSS 帧更新（读数可能变化）或有新轨迹点时重绘；过期状态由 1 s 定时器刷新
+      const ft = g ? frameTime(ctx.state, 48) : null;
+      if (changed || ft !== lastFrameT) { lastFrameT = ft; dirty = true; }
     }
+    let lastFrameT = null;
 
-    // NED → 经纬度（home 锚点，等距圆柱近似，地图显示级精度足够）
-    function ned2lla(n, e) {
-      return {
-        lat: home.lat + n / M_PER_DEG,
-        lon: home.lon + e / (M_PER_DEG * Math.cos(home.lat * D2R)),
-      };
-    }
-    // 当前位置：优先 NED（与 trail3d 同源），无 func 8 时退回 GNSS
+    // 当前位置：GNSS 经纬度（与地图同一坐标，不经 NED 换算）
     function currentPos() {
-      const ln = nedRing.last();
-      if (ln && home) {
-        const ll = ned2lla(ln.n, ln.e);
-        return { lat: ll.lat, lon: ll.lon, h: ln.h, hdg: ln.hdg, t: ln.t };
-      }
       const lg = gnssRing.last();
       if (lg) return { lat: lg.lat, lon: lg.lon, h: lg.alt, hdg: lg.hdg, t: lg.t };
       return null;
     }
 
-    // 首屏回填：位置与 GNSS 通道走 /api/analysis/series，/api/history 补 yaw 兜底
+    // 首屏回填：GNSS 通道走 /api/analysis/series（服务端时间戳），/api/history 补 yaw 兜底
     async function backfill() {
       let series = null, hist = null;
       try {
-        const d = await ctx.api('/api/analysis/series?channels=rel_n_m,rel_e_m,rel_h_m,'
+        const d = await ctx.api('/api/analysis/series?channels='
           + 'gps_lat,gps_lon,gps_alt_m,gps_fix,heading_deg&n=2000');
         series = d.series || null;
       } catch (e) { /* 端点不可用则只走实时 */ }
@@ -265,6 +266,7 @@ export default {
         const d = await ctx.api('/api/history?n=1200');
         hist = d.history || null;
       } catch (e) { /* 忽略 */ }
+      if (!alive) return;
       const near = (arr, t) => {
         if (!arr || !arr.length) return null;
         let lo = 0, hi = arr.length - 1;
@@ -276,14 +278,19 @@ export default {
         if (lo > 0 && Math.abs(arr[lo - 1][0] - t) < Math.abs(best[0] - t)) best = arr[lo - 1];
         return Math.abs(best[0] - t) <= 0.25 ? best[1] : null;
       };
+      // history 按 ts 升序：二分找最近行，O(log n)（原线性扫描在 2000×1200 时上百万次比较）
       const histYaw = (t) => {
-        if (!hist) return null;
-        let best = null, bd = 0.25;
-        for (const row of hist) {
-          const d = Math.abs(row.ts - t);
-          if (d <= bd && Number.isFinite(row.yaw)) { bd = d; best = row.yaw; }
+        if (!hist || !hist.length) return null;
+        let lo = 0, hi = hist.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (hist[mid].ts < t) lo = mid + 1; else hi = mid;
         }
-        return best;
+        for (const i of [lo, lo - 1]) {
+          const row = hist[i];
+          if (row && Math.abs(row.ts - t) <= 0.25 && Number.isFinite(row.yaw)) return row.yaw;
+        }
+        return null;
       };
       if (series) {
         // GNSS 轨迹：以 gps_lat 时间戳为基准
@@ -295,30 +302,16 @@ export default {
             if (lon === null || !Number.isFinite(lat) || !(fix >= 2)) continue;
             if (lat === 0 && lon === 0) continue;
             if (Math.abs(lat) > 85 || Math.abs(lon) > 180) continue;
-            setHome(lat, lon);
+            setHome(lat, lon, fix);
             let hdg = near(series.heading_deg, t);
             if (hdg === null) hdg = histYaw(t);
-            gnssRing.push({ t, lat, lon, alt: near(series.gps_alt_m, t), hdg });
-          }
-        }
-        // NED 轨迹：以 rel_n_m 时间戳为基准
-        const ns = series.rel_n_m;
-        if (ns && ns.length) {
-          for (const [t, n] of ns) {
-            const e = near(series.rel_e_m, t);
-            if (e === null || !Number.isFinite(n)) continue;
-            let hdg = near(series.heading_deg, t);
-            if (hdg === null) hdg = histYaw(t);
-            nedRing.push({ t, n, e, h: near(series.rel_h_m, t) || 0, hdg });
+            pushGnss({ t, lat, lon, alt: near(series.gps_alt_m, t), hdg });
           }
         }
       }
-      // 合并回填期间的实时点（只收晚于回填末尾的）
-      const lastN = nedRing.len ? nedRing.last().t : -Infinity;
-      for (const p of pendingNed) if (p.t > lastN) nedRing.push(p);
-      const lastG = gnssRing.len ? gnssRing.last().t : -Infinity;
-      for (const p of pendingGnss) if (p.t > lastG) gnssRing.push(p);
-      pendingNed.length = 0; pendingGnss.length = 0;
+      // 合并回填期间的实时点（两者同为服务端时间，只收晚于回填末尾的）
+      for (const p of pendingGnss) pushGnss(p);
+      pendingGnss.length = 0;
       backfillDone = true;
       if (view.follow) {
         const cp = currentPos();
@@ -335,12 +328,17 @@ export default {
       const z = view.zoom, n = Math.pow(2, z);
       const cx = lon2x(view.lon, z) * 256, cy = lat2y(view.lat, z) * 256;
       const ox = w / 2 - cx, oy = h / 2 - cy;   // 世界像素 → 屏幕偏移
+      const tele = ctx.state.tele || {};
+      const lastGnss = tele['48'] && typeof tele['48'] === 'object' ? tele['48'] : null;
+      const gnssStale = !!lastGnss && isStale(48);
+      markStale(el, gnssStale);
 
       // 底色先铺满：瓦片失败 / 未加载的区域露出底色而不是黑洞
       c.fillStyle = light ? '#dfe8f2' : '#0a101c';
       c.fillRect(0, 0, w, h);
 
-      // 可见瓦片网格（x 环绕，y 夹在墨卡托范围内）
+      // 可见瓦片网格（x 环绕，y 夹在墨卡托范围内）；wanted 每帧重建，队列据此丢弃视野外任务
+      wanted = new Set();
       const x0 = Math.floor((cx - w / 2) / 256), x1 = Math.floor((cx + w / 2) / 256);
       const y0 = Math.max(0, Math.floor((cy - h / 2) / 256));
       const y1 = Math.min(n - 1, Math.floor((cy + h / 2) / 256));
@@ -354,35 +352,43 @@ export default {
           else if (t.failed) failed++;
         }
       }
-      offline = !navigator.onLine || (visible > 0 && loaded === 0 && failed >= visible);
+      // 离线判定：全部可见瓦片都失败（服务端无缓存且上游不可达 → 404）
+      offline = visible > 0 && loaded === 0 && failed >= visible;
       badge.hidden = !offline;
       if (offline) drawGraticule(c, w, h, z, ox, oy, light);
 
       const cp = currentPos();
       const mpp = 156543.03392 * Math.cos(view.lat * D2R) / n;  // 米/像素
 
-      // 轨迹折线（NED 优先，与 trail3d 同源；按年龄淡出）
-      const useNed = nedRing.len > 1 && home;
-      const ring = useNed ? nedRing : gnssRing;
+      // 轨迹折线（GNSS 经纬度；按年龄淡出）。按透明度分 ALPHA_BINS 档，每档合并为一条路径描边；
+      // 相邻点时间间隔超过 5 s 视为缺口，不连线。
+      const ring = gnssRing;
       if (ring.len > 1) {
         const tNew = ring.last().t;
-        let prev = null;
-        c.lineWidth = 2.4; c.lineCap = 'round'; c.lineJoin = 'round';
+        const bins = Array.from({ length: ALPHA_BINS }, () => new Path2D());
+        const used = new Array(ALPHA_BINS).fill(false);
+        let prev = null, prevT = 0;
         ring.forEach((pt, i) => {
-          const ll = useNed ? ned2lla(pt.n, pt.e) : pt;
-          const sx = lon2x(ll.lon, z) * 256 + ox, sy = lat2y(ll.lat, z) * 256 + oy;
+          const sx = lon2x(pt.lon, z) * 256 + ox, sy = lat2y(pt.lat, z) * 256 + oy;
+          if (prev && pt.t - prevT > 5) prev = null;   // 数据缺口：断开
           if (prev) {
             const d = Math.hypot(sx - prev[0], sy - prev[1]);
             if (d >= 0.8 || i === ring.len - 1) {
               const age = Math.max(0, tNew - pt.t);
-              const alpha = MIN_ALPHA + (1 - MIN_ALPHA) * Math.max(0, 1 - age / FADE_S);
-              c.strokeStyle = light ? `rgba(14,116,144,${alpha.toFixed(3)})`
-                : `rgba(34,211,238,${alpha.toFixed(3)})`;
-              c.beginPath(); c.moveTo(prev[0], prev[1]); c.lineTo(sx, sy); c.stroke();
-              prev = [sx, sy];
+              const u = Math.max(0, 1 - age / FADE_S);
+              const b = Math.min(ALPHA_BINS - 1, Math.floor(u * ALPHA_BINS));
+              bins[b].moveTo(prev[0], prev[1]); bins[b].lineTo(sx, sy); used[b] = true;
+              prev = [sx, sy]; prevT = pt.t;
             }
-          } else prev = [sx, sy];
+          } else { prev = [sx, sy]; prevT = pt.t; }
         });
+        c.lineWidth = 2.4; c.lineCap = 'round'; c.lineJoin = 'round';
+        for (let b = 0; b < ALPHA_BINS; b++) {
+          if (!used[b]) continue;
+          const alpha = MIN_ALPHA + (1 - MIN_ALPHA) * (b + 1) / ALPHA_BINS;
+          c.strokeStyle = light ? `rgba(14,116,144,${alpha.toFixed(3)})` : `rgba(34,211,238,${alpha.toFixed(3)})`;
+          c.stroke(bins[b]);
+        }
       }
 
       // home 标记（⌂ 形：屋顶三角 + 房体）
@@ -401,55 +407,64 @@ export default {
         c.fillText('HOME', hx + 10, hy + 4);
       }
 
-      // 精度圈（gps_sacc；解码表无 hacc 键）
-      if (cp && lastGnss && lastGnss.gps_fix > 0 && Number.isFinite(lastGnss.gps_sacc)
-        && lastGnss.gps_sacc > 0) {
-        const px = lon2x(cp.lon, z) * 256 + ox, py = lat2y(cp.lat, z) * 256 + oy;
-        const r = lastGnss.gps_sacc / mpp;
-        if (r > 2 && r < Math.max(w, h) * 2) {
-          c.strokeStyle = light ? 'rgba(180,83,9,.65)' : 'rgba(245,158,11,.65)';
-          c.fillStyle = light ? 'rgba(180,83,9,.10)' : 'rgba(245,158,11,.10)';
-          c.lineWidth = 1.2;
-          c.beginPath(); c.arc(px, py, r, 0, Math.PI * 2); c.fill(); c.stroke();
-        }
-      }
+      // 不画精度圈：gps_sacc 是速度精度（m/s），协议里没有水平位置精度；精度指示看读数条 PDOP
 
-      // 当前位置箭头（航向旋转：北 0 东 90，箭头默认朝北）
+      // 当前位置箭头（航向旋转：北 0 东 90，箭头默认朝北）。航向缺测时画圆点，不假定朝北
       if (cp) {
         const px = lon2x(cp.lon, z) * 256 + ox, py = lat2y(cp.lat, z) * 256 + oy;
         c.save();
         c.translate(px, py);
-        c.rotate((Number.isFinite(cp.hdg) ? cp.hdg : 0) * D2R);
+        if (gnssStale) c.globalAlpha = 0.45;
         c.fillStyle = light ? '#0e7490' : '#22d3ee';
         c.strokeStyle = light ? '#ffffff' : '#070b14';
         c.lineWidth = 1.6;
         c.beginPath();
-        c.moveTo(0, -10); c.lineTo(6.5, 8); c.lineTo(0, 3.6); c.lineTo(-6.5, 8);
-        c.closePath(); c.fill(); c.stroke();
+        if (Number.isFinite(cp.hdg)) {
+          c.rotate(cp.hdg * D2R);
+          c.moveTo(0, -10); c.lineTo(6.5, 8); c.lineTo(0, 3.6); c.lineTo(-6.5, 8);
+          c.closePath();
+        } else {
+          c.arc(0, 0, 5, 0, Math.PI * 2);
+        }
+        c.fill(); c.stroke();
         c.restore();
       }
 
       drawScale(c, w, h, mpp, light);
+      // 底图署名（OSM / Esri 使用政策要求）：仅在有瓦片画出时显示
+      if (loaded > 0) {
+        c.font = '9px "Segoe UI",sans-serif';
+        const txt = ATTRIB[view.src] || '';
+        const tw = c.measureText(txt).width;
+        c.fillStyle = light ? 'rgba(255,255,255,.75)' : 'rgba(7,11,20,.6)';
+        c.fillRect(w - tw - 8, h - 13, tw + 8, 13);
+        c.fillStyle = light ? 'rgba(22,35,58,.85)' : 'rgba(233,238,251,.8)';
+        c.fillText(txt, w - tw - 4, h - 3);
+      }
 
-      // 空态：fix=0 或无 func 48（home 与网格照画）
-      const fix = lastGnss ? (lastGnss.gps_fix ?? 0) : 0;
-      const noGnss = !lastGnss || fix === 0;
+      // 空态：fix<2 或无 func 48（home 与网格照画）
+      const fix = lastGnss && Number.isFinite(lastGnss.gps_fix) ? lastGnss.gps_fix : null;
+      const located = fix !== null && fix >= 2 && (lastGnss.gps_lat !== 0 || lastGnss.gps_lon !== 0);
+      const noGnss = !lastGnss || !located;
       emptyEl.hidden = !noGnss;
       if (noGnss) {
+        // 标题与说明同步：收到了帧但没定位时，标题不能再写「未收到」
+        setText(emptyTtl, lastGnss ? 'GNSS 未定位' : '未收到 GNSS 帧（func 48）');
         emptySub.textContent = lastGnss
-          ? `已收到帧但无定位（fix=${fix}）· 等待搜星锁定`
+          ? `已收到帧但无定位（fix=${fix ?? '—'}）· 等待搜星锁定`
           : '等待遥测链路的 GNSS 帧 · 网格与 home 不受影响';
       }
 
-      // 读数条：textContent 增量写
-      setText(q('lat'), lastGnss && Number.isFinite(lastGnss.gps_lat) ? lastGnss.gps_lat.toFixed(6) : '—');
-      setText(q('lon'), lastGnss && Number.isFinite(lastGnss.gps_lon) ? lastGnss.gps_lon.toFixed(6) : '—');
-      setText(q('alt'), lastGnss ? num(lastGnss.gps_alt_m, 2) + ' m' : '—');
+      // 读数条：textContent 增量写；0,0 与 fix<2 时坐标不显示
+      setText(q('lat'), located && Number.isFinite(lastGnss.gps_lat) ? lastGnss.gps_lat.toFixed(6) : '—');
+      setText(q('lon'), located && Number.isFinite(lastGnss.gps_lon) ? lastGnss.gps_lon.toFixed(6) : '—');
+      setText(q('alt'), located ? num(lastGnss.gps_alt_m, 2) + ' m' : '—');
       const fi = fixInfo(fix);
-      setText(fixEl, lastGnss ? fi.txt : '无定位');
-      fixEl.className = 'map-fix ' + (lastGnss ? fi.cls : 'no');
-      setText(q('acc'), lastGnss && Number.isFinite(lastGnss.gps_sacc) ? '±' + num(lastGnss.gps_sacc, 1) + ' m' : '—');
-      setText(q('sats'), lastGnss ? String(lastGnss.gps_sats ?? 0) : '—');
+      setText(fixEl, lastGnss ? fi.txt : '未收到');
+      const cls = 'map-fix ' + (lastGnss ? fi.cls : 'no');
+      if (fixEl.className !== cls) fixEl.className = cls;
+      setText(q('acc'), lastGnss && Number.isFinite(lastGnss.gps_pdop) && lastGnss.gps_pdop > 0 ? num(lastGnss.gps_pdop, 1) : '—');
+      setText(q('sats'), lastGnss && Number.isFinite(lastGnss.gps_sats) ? String(lastGnss.gps_sats) : '—');
       setText(q('z'), String(z));
     }
 
@@ -518,11 +533,23 @@ export default {
       try { draw(); } catch (e) { console.error(e); }
     }
     raf = requestAnimationFrame(loop);
-    const onVis = () => { if (!document.hidden) dirty = true; };
+    let alive = true;
+    // 后台期间 tick 被丢弃：回到前台超过 1 s 时重新回填一次（补拉期间实时点先暂存，完成后按时间序合并）
+    let hiddenAt = 0;
+    const onVis = () => {
+      if (document.hidden) { hiddenAt = performance.now(); return; }
+      dirty = true;
+      if (hiddenAt && backfillDone && performance.now() - hiddenAt > 1000) {
+        backfillDone = false;
+        gnssRing.len = 0; gnssRing.head = 0;   // 回填按时间序整段重建，含后台缺口期间的点
+        backfill();
+      }
+      hiddenAt = 0;
+    };
     document.addEventListener('visibilitychange', onVis);
     const onOnline = () => {
-      // 恢复在线：清掉失败标记，给瓦片一次重来的机会（缓存命中的不动）
-      for (const t of tiles.values()) { if (t.failed) { t.failed = false; t.tries = 0; } }
+      // 浏览器报告恢复在线：失败瓦片立即到期重试（缓存命中的不动）
+      for (const t of tiles.values()) { if (t.failed) { t.retryAt = 0; t.tries = 0; } }
       dirty = true;
     };
     const onOffline = () => { dirty = true; };
@@ -652,11 +679,17 @@ export default {
     window.addEventListener('theme', onTheme);
 
     const off = ctx.onTick(ingest);
+    // 断链时没有 tick：每秒置脏一次，让「数据过期」标记能显示出来
+    const staleTimer = setInterval(() => { dirty = true; }, 1000);
     backfill();
     draw();
 
     return () => {
+      alive = false;
       off();
+      clearInterval(staleTimer);
+      clearInterval(retryTimer);
+      queue.length = 0;
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('online', onOnline);

@@ -109,11 +109,14 @@ class AlarmEngine:
         self._add('gps_fix', 'warn', 'GNSS 定位', _gpsfix, cooldown_s=30.0)
 
         def _sacc(snap, ctx):
-            sacc = snap.get('gps_sacc')
-            if sacc is None:
+            # 只认水平位置精度 gps_eph（米，MAVLink 链路由 mavlink_service 写入）。
+            # 匿名 0x30 帧的 gps_sacc 是速度精度（m/s，固件填 ubx.spd_acc_mps()），
+            # 不能拿来判水平定位精度；匿名链路没有水平位置精度字段，此规则不触发。
+            hacc = snap.get('gps_eph')
+            if hacc is None:
                 return False
-            if sacc > GPS_SACC_WARN_M:
-                return f'水平定位精度差 {sacc:.1f} m（>{GPS_SACC_WARN_M} m）'
+            if hacc > GPS_SACC_WARN_M:
+                return f'水平定位精度差 {hacc:.1f} m（>{GPS_SACC_WARN_M} m）'
             return False
 
         self._add('gps_sacc', 'warn', 'GNSS 精度', _sacc, cooldown_s=30.0)

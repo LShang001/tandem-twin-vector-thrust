@@ -1,12 +1,12 @@
 // 面板：记录与回放（CSV 录制、文件列表、上传、tlog/CSV 回放与倍速）
-import { esc } from '../core.js';
+import { esc, put, authHeaders, openPairDialog } from '../core.js';
 
 export default {
   id: 'record', name: '记录与回放', group: '分析', need: 'record', w: 6, h: 3,
   mount(el, ctx) {
     el.innerHTML = `
       <div class="toolbar">
-        <input type="text" data-k="fn" placeholder="文件名（留空=时间戳）" style="max-width:200px">
+        <input type="text" data-k="fn" placeholder="文件名（留空=时间戳）" style="max-width:200px" aria-label="录制文件名">
         <button class="primary" data-act="rec">开始录制</button>
         <button class="ghost" data-act="stop">停止</button>
         <label class="mini" style="cursor:pointer">上传日志
@@ -14,7 +14,7 @@ export default {
         <span class="hint" data-k="st"></span>
       </div>
       <div class="toolbar">
-        <select data-k="spd" style="max-width:130px">
+        <select data-k="spd" style="max-width:130px" aria-label="回放倍速">
           <option value="0">最快（灌数据）</option>
           <option value="0.5" selected>0.5×</option>
           <option value="1">1×（原始）</option>
@@ -24,41 +24,58 @@ export default {
         <button class="ghost" data-act="rstop">停止回放</button>
       </div>
       <div class="table-wrap" style="max-height:calc(100% - 96px)">
-        <table><thead><tr><th>文件</th><th>大小</th><th>操作</th></tr></thead>
-        <tbody data-k="rows"><tr><td colspan="3" class="hint">读取中…</td></tr></tbody></table>
+        <table><thead><tr><th scope="col"><span class="sr-only">选择</span></th><th>文件</th><th>大小</th><th>操作</th></tr></thead>
+        <tbody data-k="rows"><tr><td colspan="4" class="hint">读取中…</td></tr></tbody></table>
       </div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const st = q('st');
     let files = [];
+    let selected = '';       // 当前选中的文件名；默认最新一份
+    let loading = false;
+    let alive = true;
+    const nameOf = (f) => (typeof f === 'string' ? f : f.name);
 
     const refresh = async () => {
+      // 上一次请求未返回时跳过，慢链路上不叠加并发
+      if (loading || !alive) return;
+      loading = true;
       try {
         const d = await ctx.api('/api/record/list');
+        if (!alive) return;
         files = d.files || [];
+        if (!files.some((f) => nameOf(f) === selected)) selected = files.length ? nameOf(files[0]) : '';
         const rec = d.state || {}, rep = d.replay || {};
         st.textContent = (rec.on ? `录制中：${rec.file}` : '未录制')
-          + (rep.on ? ` · 回放中 ${rep.speed}×` : '');
-        q('rows').innerHTML = files.length ? files.map((f) => {
-          const name = typeof f === 'string' ? f : f.name;
+          + (rep.finished ? ' · 回放结束，可查看分析' : rep.on ? ` · 回放中 ${rep.speed}×` : '');
+        // 内容没变就不重写 DOM：3 s 一次的轮询不打断框选和滚动
+        put(q('rows'), files.length ? files.map((f) => {
+          const name = nameOf(f);
           const size = typeof f === 'string' ? '' : `${((f.size || 0) / 1024).toFixed(0)} KB`;
-          return `<tr><td class="mono">${esc(name)}</td><td class="mono hint">${size}</td>
+          return `<tr><td><input type="radio" name="rec-pick" value="${esc(name)}" ${name === selected ? 'checked' : ''}
+              aria-label="选择 ${esc(name)}"></td>
+            <td class="mono">${esc(name)}</td><td class="mono hint">${esc(size)}</td>
             <td><button class="mini" data-play="${esc(name)}">回放</button>
             <a class="mini" href="/download/${encodeURIComponent(name)}" download>下载</a></td></tr>`;
-        }).join('') : '<tr><td colspan="3" class="hint">还没有录制文件</td></tr>';
-      } catch (e) { st.textContent = e.message; }
+        }).join('') : '<tr><td colspan="4" class="hint">还没有录制文件</td></tr>');
+      } catch (e) { if (alive) st.textContent = e.message; }
+      finally { loading = false; }
+    };
+    const replay = async (name) => {
+      await ctx.api('/api/record/replay', {
+        method: 'POST', body: { file: name, speed: Number(q('spd').value) },
+      });
+      ctx.toast(`开始回放 ${name}`);
     };
 
+    el.addEventListener('change', (ev) => {
+      const pick = ev.target.closest('input[name="rec-pick"]');
+      if (pick) selected = pick.value;
+    });
     el.addEventListener('click', async (ev) => {
       const play = ev.target.closest('[data-play]');
       if (play) {
-        try {
-          await ctx.api('/api/record/replay', {
-            method: 'POST',
-            body: { file: play.dataset.play, speed: Number(q('spd').value) },
-          });
-          ctx.toast(`开始回放 ${play.dataset.play}`);
-          refresh();
-        } catch (e) { ctx.toast(e.message, 'err'); }
+        try { await replay(play.dataset.play); refresh(); }
+        catch (e) { ctx.toast(e.message, 'err'); }
         return;
       }
       const b = ev.target.closest('button[data-act]');
@@ -72,13 +89,8 @@ export default {
           await ctx.api('/api/record/stop', { method: 'POST' });
           ctx.toast('已停止录制');
         } else if (act === 'replay') {
-          const first = files[0];
-          if (!first) { ctx.toast('没有可回放的文件', 'err'); return; }
-          const name = typeof first === 'string' ? first : first.name;
-          await ctx.api('/api/record/replay', {
-            method: 'POST', body: { file: name, speed: Number(q('spd').value) },
-          });
-          ctx.toast(`回放 ${name}`);
+          if (!selected) { ctx.toast('没有可回放的文件', 'err'); return; }
+          await replay(selected);
         } else if (act === 'rstop') {
           await ctx.api('/api/record/replay_stop', { method: 'POST' });
           ctx.toast('已停止回放');
@@ -88,22 +100,35 @@ export default {
     });
 
     q('up').addEventListener('change', async () => {
-      const f = q('up').files[0];
+      const input = q('up');
+      const f = input.files[0];
       if (!f) return;
       const fd = new FormData();
       fd.append('file', f);
       st.textContent = '上传中…';
       try {
-        const r = await fetch('/api/record/upload', { method: 'POST', body: fd });
-        const d = await r.json();
-        if (!d.ok) throw new Error(d.error || '上传失败');
+        // 上传不走 api()（FormData 不能 JSON 序列化），需手动带上配对码头
+        const r = await fetch('/api/record/upload', { method: 'POST', body: fd, headers: authHeaders() });
+        let d = {};
+        try { d = await r.json(); } catch (e) { /* 非 JSON 响应 */ }
+        if (r.status === 403 && d.need_code) {
+          ctx.toast('上传需要配对码', 'err', { label: '填写', fn: () => openPairDialog() });
+          throw new Error(d.error || '需要配对码');
+        }
+        if (!r.ok || !d.ok) throw new Error(d.error || d.detail || `上传失败（HTTP ${r.status}）`);
         ctx.toast(`已上传 ${d.name}（${(d.bytes / 1024).toFixed(0)} KB）`);
+        selected = d.name || selected;
         refresh();
-      } catch (e) { st.textContent = e.message; }
+      } catch (e) {
+        st.textContent = e.message;
+      } finally {
+        // 清空选择：失败后再选同一个文件也能重新触发 change
+        input.value = '';
+      }
     });
 
     refresh();
     const timer = setInterval(refresh, 3000);
-    return () => clearInterval(timer);
+    return () => { alive = false; clearInterval(timer); };
   },
 };

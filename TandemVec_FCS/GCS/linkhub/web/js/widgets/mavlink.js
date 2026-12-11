@@ -8,16 +8,19 @@
  */
 import { esc, setText, put, copyText, toast } from '../core.js';
 
+// 频率与 README「AnoCom 输入时的 MAVLink 镜像」表一致
 const MSG_HINT = {
   HEARTBEAT: '1 Hz 心跳（机型/解锁/模式）',
   SYS_STATUS: '1 Hz 电压电流',
   GPS_RAW_INT: '1 Hz 定位与卫星',
   VFR_HUD: '2 Hz 空速/地速/油门/高度',
   GLOBAL_POSITION_INT: '5 Hz 经纬度/相对高度/速度/航向',
+  LOCAL_POSITION_NED: '5 Hz 相对位置与速度（NED）',
   RC_CHANNELS: '5 Hz 遥控十通道',
   ATTITUDE: '10 Hz 姿态与角速率',
+  ATTITUDE_QUATERNION: '10 Hz 四元数（有数据时）',
   RAW_IMU: '10 Hz 原始 IMU',
-  HOME_POSITION: '10 Hz 起飞点',
+  HOME_POSITION: '1 Hz 起飞点',
 };
 
 export default {
@@ -46,15 +49,20 @@ export default {
       </div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     let last = null;
+    let seq = 0;        // 请求序号：慢响应晚到时丢弃，界面只显示最新一次结果
+    let alive = true;
 
     const render = async () => {
+      const my = ++seq;
       let d;
       try { d = await ctx.api('/api/mavlink'); }
       catch (e) {
+        if (!alive || my !== seq) return;
         setText(q('state'), '读取失败');
         put(q('err'), `<div class="alert bad">${esc(e.message)}</div>`);
         return;
       }
+      if (!alive || my !== seq) return;
       const first = last === null;
       last = d;
       const running = d.running;
@@ -79,8 +87,8 @@ export default {
       const sent = d.sent || {};
       const ages = d.sent_age_s || {};
       const rows = Object.keys(sent)
-        .map((k) => `<div class="kv"><span title="${esc(MSG_HINT[k])}">${k}</span>
-          <b>${sent[k]} 条${ages[k] !== undefined ? ` · ${ages[k]}s` : ''}</b></div>`)
+        .map((k) => `<div class="kv"><span title="${esc(MSG_HINT[k] || '')}">${esc(k)}</span>
+          <b>${esc(sent[k])} 条${ages[k] !== undefined ? ` · ${esc(ages[k])}s` : ''}</b></div>`)
         .join('');
       put(q('msgs'), rows || '<div class="hint">还没有发出消息</div>');
       put(q('err'), d.error
@@ -121,6 +129,6 @@ export default {
 
     render();
     const t = setInterval(render, 2000);
-    return () => clearInterval(t);
+    return () => { alive = false; clearInterval(t); };
   },
 };

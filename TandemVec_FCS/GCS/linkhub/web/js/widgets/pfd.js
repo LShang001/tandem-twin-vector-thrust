@@ -7,8 +7,8 @@
  * @frame 使用解码后的欧拉角和北向、东向、向上速度；Canvas Y 轴向下。
  * @units 角度 deg，速度 m/s，高度 m。
  */
-import { hasCurrentTelemetry } from '../core.js';
-import { fitCanvas } from '../charts.js';
+import { hasCurrentTelemetry, isStale } from '../core.js';
+import { fitCanvas, markStale } from '../charts.js';
 
 export default {
   id: 'pfd', name: '主飞行显示器', group: '监控', need: 'monitor', w: 6, h: 3,
@@ -23,12 +23,23 @@ export default {
       const t = ctx.state.tele || {};
       const replay = ctx.state.status?.replay?.on;
       const sample = t.replay || {};
-      const att = replay ? sample : t['3'] || {};
-      const alt = replay ? sample : t['5'] || {};
-      const vel = replay ? sample : t['7'] || {};
+      // 实时：每类帧单独判过期（0x03 姿态 / 0x05 高度 / 0x07 速度），过期的读数不再当实时值显示
+      const attStale = !replay && isStale(3);
+      const att = replay ? sample : (attStale ? {} : t['3'] || {});
+      const alt = replay ? sample : (isStale(5) ? {} : t['5'] || {});
+      const vel = replay ? sample : (isStale(7) ? {} : t['7'] || {});
       const { roll_deg: roll, pitch_deg: pitch } = att;
       const yaw = att.heading_deg ?? att.yaw_deg;
-      empty.hidden = hasCurrentTelemetry() && Number.isFinite(roll) && Number.isFinite(pitch);
+      const ok = hasCurrentTelemetry() && Number.isFinite(roll) && Number.isFinite(pitch);
+      empty.hidden = ok;
+      // 曾收到过姿态但已过期：空态文字改为「数据过期」并给面板去色
+      const wasSeen = !replay && t['3'] && Number.isFinite(t['3'].roll_deg);
+      const title = empty.querySelector('b');
+      const tip = empty.querySelector('span');
+      const expired = attStale && wasSeen;
+      if (title) title.textContent = expired ? '数据过期' : '等待姿态数据';
+      if (tip) tip.textContent = expired ? '姿态帧（0x03）超过 2 秒未更新' : '收到有效姿态帧后显示飞行仪表';
+      markStale(el, expired, '数据过期');
       cv.style.visibility = empty.hidden ? 'visible' : 'hidden';
       if (!empty.hidden) return;
       const { c, w, h } = fitCanvas(cv);
@@ -247,9 +258,15 @@ export default {
     window.addEventListener('resize', draw);
     window.addEventListener('theme', draw);
     window.addEventListener('linkavailability', draw);
+    // 拖动面板改尺寸时立即重绘（不等下一拍）；断链无 tick 时每秒复查过期
+    const ro = new ResizeObserver(() => draw());
+    ro.observe(el);
+    const staleTimer = setInterval(() => { if (!document.hidden) draw(); }, 1000);
     draw();
     return () => {
       off();
+      ro.disconnect();
+      clearInterval(staleTimer);
       window.removeEventListener('resize', draw);
       window.removeEventListener('theme', draw);
       window.removeEventListener('linkavailability', draw);

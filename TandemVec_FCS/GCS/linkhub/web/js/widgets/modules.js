@@ -1,6 +1,5 @@
 // 面板：功能模块开关 + 运行模式预设 + 插件管理（软件可插拔能力的总入口）
-import { esc } from '../core.js';
-import { loadModules } from '../core.js';
+import { esc, loadModules, copyText, openPairDialog, getPairCode } from '../core.js';
 
 export default {
   id: 'modules', name: '功能模块开关', group: '系统', need: null, w: 12, h: 3,
@@ -13,13 +12,22 @@ export default {
       analysis: '监控与记录', alarm: '监控与记录', params: '设备维护', diag: '设备维护', calib: '设备维护' };
     let plugs = [];
     let pair = null;
+    let pairError = '';      // 局域网来源读配对码会被拒（仅本机可看），显示原因而不是一直「读取中」
+    let pluginValues = {};   // 已保存的插件设置：{插件ID: {键: 值}}，表单按它回填
+    let alive = true;
     const loadPlugs = async () => {
       try { plugs = (await ctx.api('/api/plugins')).plugins || []; }
       catch (e) { plugs = []; }
+      try { pluginValues = (await ctx.api('/api/config')).config?.plugins_settings || {}; }
+      catch (e) { pluginValues = {}; }
     };
     const loadPair = async () => {
-      try { pair = await ctx.api('/api/pairing'); }
-      catch (e) { pair = null; }
+      try { pair = await ctx.api('/api/pairing'); pairError = ''; }
+      catch (e) { pair = null; pairError = e.status === 403 ? '仅本机可查看配对码' : e.message; }
+    };
+    const settingValue = (pid, key, schema) => {
+      const saved = pluginValues?.[pid]?.[key];
+      return saved !== undefined ? saved : schema.default;
     };
 
     const render = () => {
@@ -41,12 +49,12 @@ export default {
         </div>
         </section><section data-pane="modules">
           ${[...new Set(mods.map(m => groups[m.id] || '其他模块'))].map(group => `
-          <h4 class="module-heading">${group}</h4><div class="mod-grid">
+          <h4 class="module-heading">${esc(group)}</h4><div class="mod-grid">
           ${mods.filter(m => (groups[m.id] || '其他模块') === group).map((m) => `
             <div class="mod ${enabled.has(m.id) ? 'on' : ''}">
               <div class="mh">
                 <label class="switch">
-                  <input type="checkbox" data-mod="${esc(m.id)}"
+                  <input type="checkbox" data-mod="${esc(m.id)}" aria-label="${esc(m.name)}"
                     ${enabled.has(m.id) ? 'checked' : ''} ${m.required ? 'disabled' : ''}>
                   <span></span>
                 </label>
@@ -54,7 +62,7 @@ export default {
                 <span class="cost">${esc(m.cost || '')}</span>
               </div>
               <p>${esc(m.desc)}</p>
-              <div class="deps">${m.required ? '必需模块' : (m.deps.length ? `依赖：${m.deps.join('、')}` : '无依赖')}</div>
+              <div class="deps">${m.required ? '必需模块' : ((m.deps || []).length ? `依赖：${esc(m.deps.join('、'))}` : '无依赖')}</div>
             </div>`).join('')}</div>`).join('')}
         </section><section data-pane="plugins">
         <div class="hint" style="margin:12px 0 8px">
@@ -66,7 +74,7 @@ export default {
             <div class="mod ${p.enabled ? 'on' : ''}">
               <div class="mh">
                 <label class="switch">
-                  <input type="checkbox" data-plug="${esc(p.id)}"
+                  <input type="checkbox" data-plug="${esc(p.id)}" aria-label="插件 ${esc(p.name)}"
                     ${p.enabled ? 'checked' : ''} ${p.source === 'builtin' ? 'disabled' : ''}>
                   <span></span>
                 </label>
@@ -74,12 +82,16 @@ export default {
                 <span class="cost">${esc(p.source)} · v${esc(p.version)}</span>
               </div>
               <p>${esc(p.description)}</p>
-              <div class="deps">${p.needs.length ? `依赖模块：${p.needs.join('、')}` : '无依赖'}
+              <div class="deps">${(p.needs || []).length ? `依赖模块：${esc(p.needs.join('、'))}` : '无依赖'}
                 ${p.path ? ` · <span title="${esc(p.path)}">${esc(p.path.split(/[\\/]/).slice(-2).join('/'))}</span>` : ''}</div>
-              ${Object.entries(p.settings || {}).map(([k, s]) => `
+              ${Object.entries(p.settings || {}).map(([k, s]) => {
+                const v = settingValue(p.id, k, s);
+                const type = s.type === 'boolean' ? 'checkbox' : s.type === 'number' ? 'number' : 'text';
+                const valueAttr = type === 'checkbox' ? (v ? 'checked' : '') : `value="${esc(v ?? '')}"`;
+                return `
                 <label class="kv"><span>${esc(s.label || k)}</span>
-                  <input data-pset="${esc(p.id)}:${esc(k)}" type="${s.type === 'boolean' ? 'checkbox' : s.type === 'number' ? 'number' : 'text'}"
-                    value="${esc(s.default ?? '')}" style="max-width:140px"></label>`).join('')}
+                  <input data-pset="${esc(p.id)}:${esc(k)}" type="${type}" ${valueAttr} style="max-width:140px"></label>`;
+              }).join('')}
             </div>`).join('')}
         </div>
         </section><section data-pane="access"><div class="hint" style="margin:12px 0 8px">
@@ -88,15 +100,18 @@ export default {
         <div class="mod on">
           <div class="mh">
             <label class="switch">
-              <input type="checkbox" data-protect ${pair && pair.enabled ? 'checked' : ''}>
+              <input type="checkbox" data-protect ${pair && pair.enabled ? 'checked' : ''} ${pair ? '' : 'disabled'}
+                aria-label="非回环写保护">
               <span></span>
             </label>
             <b>非回环写保护</b>
-            <span class="cost">${pair ? '配对码 ' + esc(pair.code) : '读取中…'}</span>
+            <span class="cost">${pair ? '配对码 ' + esc(pair.code) : esc(pairError || '读取中…')}</span>
           </div>
-          <p>远端设备写参数/发帧/切模块时带请求头 X-LinkHub-Code: 配对码。CLI 加 --code。</p>
+          <p>远端设备写参数/发帧/切模块时带请求头 X-LinkHub-Code: 配对码。CLI 加 --code。
+            本页在局域网设备上打开时，点「填写配对码」后写操作会自动带上。</p>
           <div class="toolbar" style="margin:6px 0 0">
-            <button class="mini" data-copycode>复制配对码</button>
+            ${pair ? '<button class="mini" data-copycode>复制配对码</button>' : ''}
+            <button class="mini" data-entercode>${getPairCode() ? '更换配对码' : '填写配对码'}</button>
           </div>
         </div></section>`;
       selectSection(section);
@@ -107,6 +122,8 @@ export default {
       root.querySelectorAll('[data-section]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.section === id)));
     }
 
+    // 任何失败都重渲染：开关回到服务端真实状态，不停在用户点击后的错误位置
+    const rerender = () => { if (alive) render(); };
     const apply = async (body, msg) => {
       try {
         const d = await ctx.api('/api/modules', { method: 'POST', body });
@@ -114,8 +131,8 @@ export default {
         else ctx.toast(msg);
         await loadModules();
         await loadPlugs();
-        render();
       } catch (e) { ctx.toast(e.message, 'err'); }
+      rerender();
     };
 
     root.addEventListener('change', (ev) => {
@@ -130,12 +147,10 @@ export default {
       if (pb) {
         const id = pb.dataset.plug;
         const on = pb.checked;
-        ctx.api(`/api/plugins/${id}/${on ? 'enable' : 'disable'}`, { method: 'POST' })
-          .then(async () => {
-            ctx.toast(`已${on ? '启用' : '禁用'}插件「${id}」`);
-            await loadPlugs(); render();
-          })
-          .catch((e) => { ctx.toast(e.message, 'err'); render(); });
+        ctx.api(`/api/plugins/${encodeURIComponent(id)}/${on ? 'enable' : 'disable'}`, { method: 'POST' })
+          .then(() => ctx.toast(`已${on ? '启用' : '禁用'}插件「${id}」`))
+          .catch((e) => ctx.toast(e.message, 'err'))
+          .then(loadPlugs).then(rerender);
         return;
       }
       const ps = ev.target.closest('input[data-pset]');
@@ -143,37 +158,40 @@ export default {
         const [pid, key] = ps.dataset.pset.split(':');
         const val = ps.type === 'checkbox' ? ps.checked
           : ps.type === 'number' ? Number(ps.value) : ps.value;
+        if (ps.type === 'number' && !Number.isFinite(val)) { ctx.toast('请输入有效数字', 'err'); return; }
         ctx.api('/api/config', { method: 'POST', body: {
           plugins_settings: { [pid]: { [key]: val } } } })
-          .then(() => ctx.toast('插件设置已保存'))
-          .catch((e) => ctx.toast(e.message, 'err'));
+          .then(() => {
+            ctx.toast('插件设置已保存');
+            (pluginValues[pid] = pluginValues[pid] || {})[key] = val;
+          })
+          .catch((e) => { ctx.toast(e.message, 'err'); rerender(); });
         return;
       }
       const pr = ev.target.closest('input[data-protect]');
       if (pr) {
         ctx.api('/api/config', { method: 'POST', body: { write_protect: pr.checked } })
-          .then(async () => {
-            ctx.toast(pr.checked ? '已开启非回环写保护' : '已关闭写保护（局域网可写）');
-            await loadPair(); render();
-          })
-          .catch((e) => ctx.toast(e.message, 'err'));
+          .then(() => ctx.toast(pr.checked ? '已开启非回环写保护' : '已关闭写保护（局域网可写）'))
+          .catch((e) => ctx.toast(e.message, 'err'))
+          .then(loadPair).then(rerender);
       }
     });
-    root.addEventListener('click', (ev) => {
+    root.addEventListener('click', async (ev) => {
       const tab = ev.target.closest('[data-section]');
       if (tab) selectSection(tab.dataset.section);
       const p = ev.target.closest('button[data-prof]');
       if (p) apply({ profile: p.dataset.prof }, `已切换到「${p.dataset.prof}」模式`);
       if (ev.target.closest('button[data-copycode]') && pair) {
-        navigator.clipboard?.writeText(pair.code)
-          .then(() => ctx.toast('配对码已复制'))
-          .catch(() => ctx.toast(pair.code));
+        ctx.toast(await copyText(pair.code) ? '配对码已复制' : `配对码：${pair.code}`);
       }
+      if (ev.target.closest('button[data-entercode]')) openPairDialog();
     });
+    // 填码后刷新按钮文字（填写 / 更换）
+    window.addEventListener('linkhub:code', rerender);
 
     render();
-    loadPlugs().then(render);
-    loadPair().then(render);
-    return () => {};
+    loadPlugs().then(rerender);
+    loadPair().then(rerender);
+    return () => { alive = false; window.removeEventListener('linkhub:code', rerender); };
   },
 };

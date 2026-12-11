@@ -7,7 +7,8 @@
  * @frame N/A
  * @units 采样率 Hz，导航间隔 ms。
  */
-import { hasCurrentTelemetry, num, setText } from '../core.js';
+import { hasCurrentTelemetry, num, setText, isStale } from '../core.js';
+import { markStale } from '../charts.js';
 
 const MODE_NAMES = ['手动 MANUAL', '定点 AUTO_POS', '定高 AUTO_ALT', '引导 GUIDED'];
 const LABELS = ['飞行模式', '解锁', '姿态融合', '高度源', '磁力计', '磁融合',
@@ -32,12 +33,17 @@ export default {
       const sample = ctx.state.tele?.replay;
       const current = hasCurrentTelemetry();
       const t = current && !replay ? ctx.state.tele : {};
-      const mode = current && replay ? sample || {} : t['6'] || {};
-      const att = t['3'] || {};
-      const alt = t['5'] || {};
-      const mag = t['2'] || {};
-      const imu = t['244'] || {};   // 0xF4
-      const diag = t['245'] || {};  // 0xF5
+      // 每类帧单独判过期：过期的状态位按缺测处理（显示「—」），不把旧值当实时状态
+      const fresh = (f) => (t[String(f)] && !isStale(f) ? t[String(f)] : {});
+      const mode = current && replay ? sample || {} : fresh(6);
+      const att = fresh(3);
+      const alt = fresh(5);
+      const mag = fresh(2);
+      const imu = fresh(244);   // 0xF4
+      const diag = fresh(245);  // 0xF5
+      const staleFuncs = [6, 3, 5, 2].filter((f) => t[String(f)] && isStale(f));
+      markStale(el, !replay && staleFuncs.length > 0,
+        '数据过期 · ' + staleFuncs.map((f) => '0x' + f.toString(16).toUpperCase().padStart(2, '0')).join(' '));
       const raw = mode.unlocked ?? (replay ? mode.armed : undefined);
       const armed = raw === 1 || raw === 'True' ? true : raw === 0 || raw === 'False' ? false : raw;
       const fm = mode.flight_mode;
@@ -46,9 +52,15 @@ export default {
         fm === undefined || fm === 0 || fm === 255 ? '' : 'ok');
       set(1, typeof armed !== 'boolean' ? '—' : armed ? '已解锁' : '锁定',
         typeof armed !== 'boolean' ? '' : armed ? 'warn' : 'ok');
-      set(2, att.fusion_sta === undefined ? '—'
-        : (att.deta100_online ? 'DETA100' : `sta ${att.fusion_sta}`),
-        att.fusion_sta === undefined ? '' : 'ok');
+      // fusion_sta 位域（固件 communication.cpp）：bit7=DETA100 在线、bit6=数据源为 DETA100、
+      // 低 6 位=nav_system_initialized（0 = 融合未初始化，标黄，不能显示绿色）
+      const fs = att.fusion_sta;
+      const navInit = Number.isFinite(fs) ? (fs & 0x3f) : null;
+      const srcDeta = Number.isFinite(fs) && (fs & 0x40) !== 0;
+      set(2, fs === undefined ? '—'
+        : navInit === 0 ? (srcDeta ? 'DETA100 · 未初始化' : '未初始化')
+        : (srcDeta || att.deta100_online ? 'DETA100' : '内置 EKF'),
+        fs === undefined ? '' : navInit === 0 ? 'warn' : 'ok');
       set(3, alt.alt_sta === undefined ? '—' : `sta ${alt.alt_sta}`,
         alt.alt_sta === undefined ? '' : 'ok');
       set(4, mag.mag_present === undefined ? '—'
@@ -61,11 +73,11 @@ export default {
       set(6, imu.imu_rate_hz === undefined ? '未上报' : `${num(imu.imu_rate_hz, 0)} Hz`,
         imu.imu_rate_hz === undefined ? '' : 'ok');
       set(7, imu.imu_ring_drop === undefined ? '未上报' : num(imu.imu_ring_drop, 0),
-        imu.imu_ring_drop ? 'bad' : 'ok');
+        imu.imu_ring_drop === undefined ? '' : imu.imu_ring_drop ? 'bad' : 'ok');
       set(8, diag.nav_gap_ms === undefined ? '未上报' : `${num(diag.nav_gap_ms, 1)} ms`,
         diag.nav_gap_ms === undefined ? '' : (diag.nav_gap_ms > 10 ? 'warn' : 'ok'));
       set(9, diag.ano_skip === undefined ? '未上报' : num(diag.ano_skip, 0),
-        diag.ano_skip ? 'warn' : 'ok');
+        diag.ano_skip === undefined ? '' : diag.ano_skip ? 'warn' : 'ok');
       // 0xF4(IMU 健康)/0xF5(链路诊断) 只有诊断构建才发；实飞流里没有源帧时
       // 对应状态位直接隐藏，不拿"未上报"占位（实测 /api/functions 无 244/245）
       const hide = (i, absent) => { chips[i].style.display = absent ? 'none' : ''; };
@@ -74,7 +86,9 @@ export default {
     };
     const off = ctx.onTick(render);
     window.addEventListener('linkavailability', render);
+    // 断链无 tick 时每秒复查一次过期
+    const staleTimer = setInterval(() => { if (!document.hidden) render(); }, 1000);
     render();
-    return () => { off(); window.removeEventListener('linkavailability', render); };
+    return () => { off(); clearInterval(staleTimer); window.removeEventListener('linkavailability', render); };
   },
 };

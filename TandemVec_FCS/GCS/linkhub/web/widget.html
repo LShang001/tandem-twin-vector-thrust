@@ -9,7 +9,8 @@
 <style>
   body{margin:0}
   .solo{height:100%;display:flex;flex-direction:column;padding:8px;gap:8px}
-  .solo>.card{flex:1;min-height:0;display:flex;flex-direction:column}
+  /* position:relative 让「数据过期」徽标贴在卡片右下角 */
+  .solo>.card{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
   .solo>.card>.bd{flex:1;min-height:0;overflow:auto}
   .solo-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
   .solo-bar .ttl{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;
@@ -25,10 +26,10 @@
     <div id="soloZoom"></div>
     <button class="mini fs-toggle" data-fullscreen="面板" aria-label="全屏显示面板" aria-pressed="false" title="全屏显示面板"></button>
     <button class="mini" id="btnExt" title="把本面板交给系统浏览器（标签页/独立窗自由组合）">浏览器</button>
-    <div class="seg" id="themeSeg">
-      <button data-mode="dark">深色</button>
-      <button data-mode="light">浅色</button>
-      <button data-mode="auto">自动</button>
+    <div class="seg" id="themeSeg" role="group" aria-label="界面主题">
+      <button data-mode="dark" aria-pressed="false">深色</button>
+      <button data-mode="light" aria-pressed="false">浅色</button>
+      <button data-mode="auto" aria-pressed="false">自动</button>
     </div>
   </div>
   <section class="card"><div class="bd" id="body"></div></section>

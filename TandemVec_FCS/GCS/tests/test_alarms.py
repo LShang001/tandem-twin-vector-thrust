@@ -103,6 +103,15 @@ def test_gps_fix_requires_3d():
     assert eng2.feed({'gps_fix': 3}, now=100.0) == []
 
 
+def test_gps_accuracy_uses_position_not_speed():
+    """@brief 精度报警只认水平位置精度 gps_eph；匿名帧的 gps_sacc 是速度精度，不得触发"""
+    eng = _engine()
+    assert eng.feed({'gps_fix': 3, 'gps_sacc': 9.0}, now=100.0) == []
+    eng2 = _engine()
+    evs = eng2.feed({'gps_fix': 3, 'gps_eph': 7.5}, now=100.0)
+    assert evs and evs[0]['key'] == 'gps_sacc'
+
+
 def test_snapshot_shape():
     """@brief snapshot 要给出活动告警、事件、规则说明三部分"""
     eng = _engine()

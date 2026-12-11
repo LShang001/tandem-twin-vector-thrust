@@ -105,8 +105,11 @@ def run_case(browser, url, view, viewport, touch, rows, baseline, artifact):
     for row in rows[-12:]:
         telemetry = {group: {key: float(row[key]) for key in fields.split() if row.get(key)}
                      for group, fields in GROUPS.items()}
-        ws[-1].send(json.dumps({'type': 'tick', 'status': status,
-                               'telemetry': {group: fields for group, fields in telemetry.items() if fields}}))
+        present = {group: fields for group, fields in telemetry.items() if fields}
+        # 服务端每拍下发 ts 与各功能码数据龄 ages；缺 ages 的功能码会被面板判为过期
+        ws[-1].send(json.dumps({'type': 'tick', 'ts': time.time(), 'status': status,
+                               'telemetry': present,
+                               'ages': {group: 10.0 for group in present}}))
         page.wait_for_timeout(30)
     expect(page.locator('#pLinkTxt')).to_have_text('遥测在线')
     if touch:

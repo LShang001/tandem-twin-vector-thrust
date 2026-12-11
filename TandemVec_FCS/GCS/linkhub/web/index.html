@@ -6,8 +6,8 @@
 <title>UniGNC LinkHub</title>
 <link rel="stylesheet" href="css/app.css">
 <link rel="stylesheet" href="css/widgets.css">
-<!-- 移除此链接可回退本次工作台视觉覆盖。 -->
-<link rel="stylesheet" href="css/workbench-polish.css?v=5">
+<!-- 移除此链接可回退本次工作台视觉覆盖。服务端对 /css/ 统一发 no-cache，无需版本参数。 -->
+<link rel="stylesheet" href="css/workbench-polish.css">
 </head>
 <body class="shell">
 <div class="app" id="app">
@@ -33,10 +33,10 @@
         <button id="sideTop" class="ghost" aria-controls="topBar">收起顶栏</button>
         <button id="sideClose" class="ghost">收起侧栏</button>
       </div>
-      <div class="seg side-theme" id="themeSegSide" title="界面主题">
-        <button data-mode="dark">深</button>
-        <button data-mode="light">浅</button>
-        <button data-mode="auto">自动</button>
+      <div class="seg side-theme" id="themeSegSide" role="group" aria-label="界面主题" title="界面主题">
+        <button data-mode="dark" aria-pressed="false">深</button>
+        <button data-mode="light" aria-pressed="false">浅</button>
+        <button data-mode="auto" aria-pressed="false">自动</button>
       </div>
       <div class="mode-chip" id="modeChip" title="当前运行模式">—</div>
       <div class="ver"><span id="ver">v—</span> · <span class="author" title="作者">LShang001</span></div>
@@ -63,15 +63,16 @@
         <span id="pMode"></span>
       </div>
       <button class="top-session" id="pSession" hidden></button>
+      <button class="top-code" id="pCode" hidden title="局域网写操作需要配对码">填写配对码</button>
       <button class="top-command" id="btnPalette" aria-label="搜索命令" aria-haspopup="dialog" title="搜索命令（Ctrl+K）">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
         <span>搜索命令</span><kbd>Ctrl K</kbd>
       </button>
       <button class="fs-toggle" data-fullscreen="页面" aria-label="全屏显示页面" aria-pressed="false" title="全屏显示页面"></button>
-      <div class="seg" id="themeSeg" title="界面主题">
-        <button data-mode="dark">深色</button>
-        <button data-mode="light">浅色</button>
-        <button data-mode="auto">自动</button>
+      <div class="seg" id="themeSeg" role="group" aria-label="界面主题" title="界面主题">
+        <button data-mode="dark" aria-pressed="false">深色</button>
+        <button data-mode="light" aria-pressed="false">浅色</button>
+        <button data-mode="auto" aria-pressed="false">自动</button>
       </div>
       <div class="top-connect" aria-label="串口连接">
       <select id="portSel" aria-label="串口"><option value="">检测中…</option></select>

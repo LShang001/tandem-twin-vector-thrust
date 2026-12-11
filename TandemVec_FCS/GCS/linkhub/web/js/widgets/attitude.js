@@ -1,6 +1,7 @@
 // 面板：姿态 3D 模型、三轴读数与标准视角预设。
-import { num, put } from '../core.js';
+import { num, put, isStale } from '../core.js';
 import { createAttitude } from '../att3d.js';
+import { markStale } from '../charts.js';
 
 export default {
   id: 'attitude', name: '姿态', group: '监控', need: 'monitor', w: 4, h: 3,
@@ -37,13 +38,16 @@ export default {
       const t = ctx.state.tele || {};
       const att = t['3'] || {};
       const mode = t['6'] || {};
-      // 油门取执行器百分比通道均值，只用于渲染尾焰。
-      const act = t['241'] || {};
+      // 姿态帧（0x03）过期：模型半透明并标「数据过期」，读数保留最后值但面板去色
+      const stale = isStale(3);
+      markStale(el, stale && att.roll_deg !== undefined);
+      // 油门取执行器百分比通道均值，只用于渲染尾焰；执行器帧过期时不画尾焰
+      const act = isStale(241) ? {} : (t['241'] || {});
       const pcts = Object.entries(act)
-        .filter(([k, v]) => /_pct$/.test(k) && typeof v === 'number')
+        .filter(([k, v]) => /_pct$/.test(k) && Number.isFinite(v))
         .map(([, v]) => v);
       const thr = pcts.length ? pcts.reduce((a, b) => a + b, 0) / pcts.length / 100 : 0;
-      view.draw(att, !!mode.unlocked, { thr });
+      view.draw(att, !isStale(6) && mode.unlocked === true, { thr, stale });
       set('roll', num(att.roll_deg, 2) + '<i>°</i>');
       set('pitch', num(att.pitch_deg, 2) + '<i>°</i>');
       set('yaw', num(att.heading_deg, 2) + '<i>°</i>');
@@ -56,9 +60,12 @@ export default {
     const off = ctx.onTick(render);
     const onResize = () => view.resize();
     window.addEventListener('resize', onResize);
+    // WebSocket 断开时不再有 tick：每秒复查一次过期状态，让「数据过期」能显示出来
+    const staleTimer = setInterval(() => { if (!document.hidden) render(); }, 1000);
     render();
     return () => {
       off();
+      clearInterval(staleTimer);
       el.removeEventListener('click', onViewClick);
       window.removeEventListener('resize', onResize);
       view.destroy();

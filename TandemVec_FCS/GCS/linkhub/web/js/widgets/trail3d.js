@@ -5,6 +5,10 @@
 //   姿态帧     func 3：roll_deg / pitch_deg / heading_deg（度，北 0 东 90）
 // 首屏回填：/api/analysis/series 取位置通道历史（/api/history 只采样姿态/高度/速度，
 //   没有位置键，见 linkhub/core.py _hist_loop），/api/history 补 yaw/alt 兜底。
+//   页面从后台回到前台时按同一接口补齐后台期间的轨迹。
+// 时间：一律服务端秒。实时点时间 = 帧的服务端时刻（本拍 ts − 帧龄），同一帧在多拍里重复出现
+//   时时间不前进被丢弃（位置帧停发时不会用同一坐标冲掉历史）。相邻点间隔 > GAP_S 视为缺口：
+//   轨迹带断开，累计航程不把缺口按直线距离计入。
 // 渲染：rAF 与 10Hz tick 解耦（tick 只写数据置脏标记），document.hidden 停绘，
 //   HUD 用 setText 增量写；指针坐标除以 getUiScale() 换算全局 CSS zoom。
 // 质感升级（对标专业飞行仿真 / NASA GTM 可视化，工程纪实）：
@@ -14,8 +18,8 @@
 //   相机 = 轨道拖拽惯性衰减 + 滚轮 easing + 双击复位 + 预设视角；DPR 抗锯齿。
 // 性能：屏幕距抽稀 + 分段 Path2D/渐变缓存，静止帧只 fill 缓存；2000 点 rAF p95 < 6ms。
 
-import { num, setText, getUiScale } from '../core.js';
-import { fitCanvas } from '../charts.js';
+import { num, setText, getUiScale, isStale, serverNow } from '../core.js';
+import { fitCanvas, frameTime, markStale } from '../charts.js';
 import { drawLander } from '../att3d.js';
 
 const CAP = 2400;          // 轨迹环形缓冲容量（≥2000 点）
@@ -25,6 +29,8 @@ const MIN_R = 4;           // 最小量程半径（米）：静止时网格不�
 const DEC_PX = 0.7;        // 屏幕抽稀阈值：相邻保留点屏幕距小于此值则合并
 const SUB = 3;             // Catmull-Rom 每段细分数（平滑折线为曲线）
 const SEG = 72;            // 轨迹带分段长度（平滑点数/段）：分段缓存 Path2D 与渐变
+const GAP_S = 3;           // 相邻点间隔超过此值视为数据缺口（位置帧 ≥10 Hz，正常间隔 ≤0.1 s）
+const FIT_HYST = 0.15;     // 自动取景迟滞：包围球中心/半径变化超过当前半径的 15% 才更新相机
 
 // 独立窗口 widget.html 由 lead 统一加 <link>；主界面 index.html 同理。
 // 这里运行时兜底：页面还没引用 widgets.css 就补一条，已存在则跳过（不重复注入）。
@@ -177,49 +183,69 @@ export default {
       tAz: null, tEl: null, vaz: 0, vel: 0, autoFit: true, tx: 0, ty: 0, tz: 0, R: 10 };
 
     // ---------- 数据入口 ----------
+    let ringVer = 0;             // 轨迹数据版本（包围盒缓存失效用）
+    /** 写入轨迹点；时间必须前进（同一帧重复/乱序丢弃）。返回是否写入 */
     function pushPoint(p) {
       const prev = ring.last();
+      if (prev && !(p.t > prev.t)) return false;
       if (prev) {
-        const dn = p.n - prev.n, de = p.e - prev.e, dh = p.h - prev.h;
-        pathLen += Math.hypot(dn, de, dh);
         const dt = p.t - prev.t;
-        // 地速（水平）：供轨迹带宽随地速变化；dt 过小不估速，沿用前值
-        p.gs = dt > 1e-3 ? Math.hypot(dn, de) / dt : (prev.gs || 0);
+        p.gap = dt > GAP_S;
+        if (p.gap) {
+          // 数据缺口：不计航程、不估地速
+          p.gs = 0;
+        } else {
+          const dn = p.n - prev.n, de = p.e - prev.e, dh = p.h - prev.h;
+          pathLen += Math.hypot(dn, de, dh);
+          // 地速（水平）：供轨迹带宽随地速变化；dt 过小不估速，沿用前值
+          p.gs = dt > 1e-3 ? Math.hypot(dn, de) / dt : (prev.gs || 0);
+        }
       } else {
-        p.gs = 0;
+        p.gs = 0; p.gap = false;
       }
       ring.push(p);
+      ringVer++;
+      return true;
     }
+    let lastH = null;            // 最近有效高度：rel_h_m 缺测时沿用，不当作贴地 0
     function ingest() {
       const t = ctx.state.tele || {};
       const pos = t['8'], vel = t['7'], att = t['3'];
-      if (vel && Number.isFinite(vel.vel_n_ms)) lastVel = vel;
-      if (!pos || !Number.isFinite(pos.rel_n_m) || !Number.isFinite(pos.rel_e_m)) return;
+      lastVel = vel && !isStale(7) ? vel : null;
+      if (!pos || isStale(8) || !Number.isFinite(pos.rel_n_m) || !Number.isFinite(pos.rel_e_m)) return;
+      const attOk = att && !isStale(3);
+      if (Number.isFinite(pos.rel_h_m)) lastH = pos.rel_h_m;
+      if (lastH === null) return;   // 从未收到有效高度：不画贴地假轨迹
       const p = {
-        t: Date.now() / 1000,
+        t: frameTime(ctx.state, 8),
         n: pos.rel_n_m, e: pos.rel_e_m,
-        h: Number.isFinite(pos.rel_h_m) ? pos.rel_h_m : 0,
-        roll: att && Number.isFinite(att.roll_deg) ? att.roll_deg : null,
-        pitch: att && Number.isFinite(att.pitch_deg) ? att.pitch_deg : null,
-        hdg: att && Number.isFinite(att.heading_deg ?? att.yaw_deg) ? (att.heading_deg ?? att.yaw_deg) : null,
+        h: lastH,
+        roll: attOk && Number.isFinite(att.roll_deg) ? att.roll_deg : null,
+        pitch: attOk && Number.isFinite(att.pitch_deg) ? att.pitch_deg : null,
+        hdg: attOk && Number.isFinite(att.heading_deg ?? att.yaw_deg) ? (att.heading_deg ?? att.yaw_deg) : null,
       };
-      if (!backfillDone) { pendingRealtime.push(p); return; }
-      pushPoint(p);
-      dirty = true;
+      if (!backfillDone) {
+        if (!pendingRealtime.length || p.t > pendingRealtime[pendingRealtime.length - 1].t) pendingRealtime.push(p);
+        return;
+      }
+      if (pushPoint(p)) dirty = true;
     }
 
     // 首屏回填：位置与姿态通道走 /api/analysis/series（monitor 门禁），
     // /api/history 的姿态/高度在 series 缺对应通道时按时间戳兜底。
-    async function backfill() {
+    // n 为取最近多少个点；从后台回到前台时按缺口时长放大 n 补齐（只收晚于现有末点的）。
+    let alive = true;
+    async function backfill(n = 2000) {
       let series = null, hist = null;
       try {
-        const d = await ctx.api('/api/analysis/series?channels=rel_n_m,rel_e_m,rel_h_m,roll_deg,pitch_deg,heading_deg&n=2000');
+        const d = await ctx.api(`/api/analysis/series?channels=rel_n_m,rel_e_m,rel_h_m,roll_deg,pitch_deg,heading_deg&n=${n}`);
         series = d.series || null;
       } catch (e) { /* 端点不可用则只走实时 */ }
       try {
-        const d = await ctx.api('/api/history?n=1200');
+        const d = await ctx.api(`/api/history?n=${Math.min(6000, Math.ceil(n * 0.6))}`);
         hist = d.history || null;
       } catch (e) { /* 忽略 */ }
+      if (!alive) return;
       // 在有序 [[t,v],...] 里找离 t 最近的值（容差 0.25s，超差不借用）
       const near = (arr, t) => {
         if (!arr || !arr.length) return null;
@@ -232,10 +258,18 @@ export default {
         if (lo > 0 && Math.abs(arr[lo - 1][0] - t) < Math.abs(best[0] - t)) best = arr[lo - 1];
         return Math.abs(best[0] - t) <= 0.25 ? best[1] : null;
       };
+      // history 按 ts 升序：二分找最近行（容差 0.25 s），O(log n)
       const histNear = (key, t) => {
         if (!hist || !hist.length) return null;
+        let lo = 0, hi = hist.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (hist[mid].ts < t) lo = mid + 1; else hi = mid;
+        }
         let best = null, bd = 0.25;
-        for (const row of hist) {
+        for (const i of [lo - 1, lo, lo + 1]) {
+          const row = hist[i];
+          if (!row) continue;
           const d = Math.abs(row.ts - t);
           if (d <= bd && Number.isFinite(row[key])) { bd = d; best = row[key]; }
         }
@@ -251,22 +285,38 @@ export default {
           if (e === null) continue;
           let h = near(hs, t);
           if (h === null) h = histNear('alt', t);
+          if (Number.isFinite(h)) lastH = h; else h = lastH;
+          if (h === null) continue;   // 无有效高度：不当作贴地 0
           let roll = near(rs, t);
           if (roll === null) roll = histNear('roll', t);
           let pitch = near(ps, t);
           if (pitch === null) pitch = histNear('pitch', t);
           let hdg = near(ys, t);
           if (hdg === null) hdg = histNear('yaw', t);
-          pushPoint({ t, n, e, h: Number.isFinite(h) ? h : 0, roll, pitch, hdg });
+          pushPoint({ t, n, e, h, roll, pitch, hdg });   // 早于现有末点的自动丢弃
         }
       }
-      // 合并回填期间攒下的实时点（只收晚于回填末尾的，避免时间倒序）
-      const lastT = ring.len ? ring.last().t : -Infinity;
-      for (const p of pendingRealtime) if (p.t > lastT) pushPoint(p);
+      // 合并回填期间攒下的实时点（同为服务端时间，pushPoint 只收晚于末尾的）
+      for (const p of pendingRealtime) pushPoint(p);
       pendingRealtime.length = 0;
       backfillDone = true;
       dirty = true;
     }
+
+    // 后台期间 tick 被丢弃：回到前台时按缺口时长补拉（位置帧按 ≤20 Hz 估点数）
+    let hiddenAt = 0;
+    const onVisGap = () => {
+      if (document.hidden) { hiddenAt = serverNow(); return; }
+      if (!hiddenAt || !backfillDone) return;
+      const gapS = serverNow() - hiddenAt;
+      hiddenAt = 0;
+      if (gapS > 1) {
+        // 补拉期间新到的实时点先暂存，补拉完成后再按时间序合并，否则补回的旧点会被「时间必须前进」丢弃
+        backfillDone = false;
+        backfill(Math.min(20000, Math.ceil(gapS * 20) + 200));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisGap);
 
     // ---------- 投影 ----------
     // 世界坐标 (x=E, y=N, z=U) 米；相机在方位 az、仰角 el 处绕 target 轨道。
@@ -289,21 +339,35 @@ export default {
       };
     }
 
-    // 自动_fit：把轨迹与 home 原点收进包围球，目标取包围盒中心
+    // 自动取景：把轨迹与 home 原点收进包围球，目标取包围盒中心。
+    // 包围盒按数据版本缓存（相机旋转/缩放帧不重算）；相机目标带迟滞，
+    // 中心或半径变化不足当前半径的 FIT_HYST 时保持不动，避免飞行中每帧换 camKey 触发全量重投影。
+    let fitVer = -1, fitBox = null;
     function autoFit() {
-      let minN = 0, maxN = 0, minE = 0, maxE = 0, minH = 0, maxH = 0;
-      ring.forEach((p) => {
-        if (p.n < minN) minN = p.n; if (p.n > maxN) maxN = p.n;
-        if (p.e < minE) minE = p.e; if (p.e > maxE) maxE = p.e;
-        if (p.h < minH) minH = p.h; if (p.h > maxH) maxH = p.h;
-      });
-      view.tx = (minE + maxE) / 2; view.ty = (minN + maxN) / 2; view.tz = (minH + maxH) / 2;
-      let r = 0;
-      for (const [x, y, z] of [[minE, minN, minH], [maxE, maxN, maxH],
-        [minE, maxN, minH], [maxE, minN, maxH], [0, 0, 0]]) {
-        r = Math.max(r, Math.hypot(x - view.tx, y - view.ty, z - view.tz));
+      if (fitVer !== ringVer) {
+        let minN = 0, maxN = 0, minE = 0, maxE = 0, minH = 0, maxH = 0;
+        ring.forEach((p) => {
+          if (p.n < minN) minN = p.n; if (p.n > maxN) maxN = p.n;
+          if (p.e < minE) minE = p.e; if (p.e > maxE) maxE = p.e;
+          if (p.h < minH) minH = p.h; if (p.h > maxH) maxH = p.h;
+        });
+        const tx = (minE + maxE) / 2, ty = (minN + maxN) / 2, tz = (minH + maxH) / 2;
+        let r = 0;
+        for (const [x, y, z] of [[minE, minN, minH], [maxE, maxN, maxH],
+          [minE, maxN, minH], [maxE, minN, maxH], [0, 0, 0]]) {
+          r = Math.max(r, Math.hypot(x - tx, y - ty, z - tz));
+        }
+        fitBox = { tx, ty, tz, R: Math.max(MIN_R, r * 1.18) };
+        fitVer = ringVer;
       }
-      view.R = Math.max(MIN_R, r * 1.18);
+      const b = fitBox;
+      const moved = Math.hypot(b.tx - view.tx, b.ty - view.ty, b.tz - view.tz);
+      const grow = b.R > view.R;                         // 轨迹出界：立即放大（带余量）
+      const shrink = b.R < view.R * (1 - 2 * FIT_HYST);  // 明显变小才收缩
+      if (grow || shrink || moved > view.R * FIT_HYST) {
+        view.tx = b.tx; view.ty = b.ty; view.tz = b.tz;
+        view.R = grow ? b.R * (1 + FIT_HYST) : b.R;
+      }
     }
 
     // ---------- 轨迹带几何缓存 ----------
@@ -333,10 +397,12 @@ export default {
       cache.camKey = camKey; cache.builtLen = n; cache.builtHead = ring.head;
 
       // 屏幕抽稀：保留与上一保留点屏幕距 ≥ DEC_PX 的点，末点必留
+      // 缺口后的首点（p.gap）与缺口前的末点必留，作为断开边界
       const dec = [];
       for (let i = 0; i < cache.proj.length; i++) {
         const it = cache.proj[i];
-        if (!dec.length || i === cache.proj.length - 1) { dec.push(it); continue; }
+        const next = cache.proj[i + 1];
+        if (!dec.length || i === cache.proj.length - 1 || it.p.gap || (next && next.p.gap)) { dec.push(it); continue; }
         const ls = dec[dec.length - 1].s;
         if (Math.hypot(it.s[0] - ls[0], it.s[1] - ls[1]) >= DEC_PX) dec.push(it);
       }
@@ -348,28 +414,42 @@ export default {
       const span = Math.max(2, hmax - hmin);
       cache.hmin = hmin; cache.hmax = hmax;
 
-      // Catmull-Rom 细分：屏幕坐标 + 高度/地速/时间线性插值
-      const sm = [];
-      const at = (i) => dec[Math.max(0, Math.min(dec.length - 1, i))];
-      for (let i = 0; i < dec.length - 1; i++) {
-        const p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
-        for (let j = 0; j < SUB; j++) {
-          const t = j / SUB;
-          sm.push({
-            x: catmull(p0.s[0], p1.s[0], p2.s[0], p3.s[0], t),
-            y: catmull(p0.s[1], p1.s[1], p2.s[1], p3.s[1], t),
-            h: p1.p.h + (p2.p.h - p1.p.h) * t,
-            gs: p1.p.gs + (p2.p.gs - p1.p.gs) * t,
-            t: p1.p.t + (p2.p.t - p1.p.t) * t,
-          });
-        }
+      // 按数据缺口切成若干连续段，每段单独做 Catmull-Rom 细分与 ribbon，缺口处不连线
+      const runs = [];
+      let runStart = 0;
+      for (let i = 1; i <= dec.length; i++) {
+        if (i === dec.length || dec[i].p.gap) { runs.push([runStart, i]); runStart = i; }
       }
       const lastIt = dec[dec.length - 1];
-      sm.push({ x: lastIt.s[0], y: lastIt.s[1], h: lastIt.p.h, gs: lastIt.p.gs, t: lastIt.p.t });
-
-      // 分段构建 ribbon Path2D + 高度渐变
-      const segs = [];
       const tNew = lastIt.p.t;
+      const segs = [];
+      for (const [r0, r1] of runs) {
+        if (r1 - r0 < 2) continue;
+        // Catmull-Rom 细分：屏幕坐标 + 高度/地速/时间线性插值（端点钳在本段内）
+        const sm = [];
+        const at = (i) => dec[Math.max(r0, Math.min(r1 - 1, i))];
+        for (let i = r0; i < r1 - 1; i++) {
+          const p0 = at(i - 1), p1 = at(i), p2 = at(i + 1), p3 = at(i + 2);
+          for (let j = 0; j < SUB; j++) {
+            const t = j / SUB;
+            sm.push({
+              x: catmull(p0.s[0], p1.s[0], p2.s[0], p3.s[0], t),
+              y: catmull(p0.s[1], p1.s[1], p2.s[1], p3.s[1], t),
+              h: p1.p.h + (p2.p.h - p1.p.h) * t,
+              gs: p1.p.gs + (p2.p.gs - p1.p.gs) * t,
+              t: p1.p.t + (p2.p.t - p1.p.t) * t,
+            });
+          }
+        }
+        const endIt = dec[r1 - 1];
+        sm.push({ x: endIt.s[0], y: endIt.s[1], h: endIt.p.h, gs: endIt.p.gs, t: endIt.p.t });
+        buildRibbon(sm, segs, c, light, hmin, span, tNew);
+      }
+      cache.segs = segs;
+    }
+
+    /** 一段连续平滑点 → 按 SEG 分块的 ribbon Path2D + 高度渐变 + 年龄透明度 */
+    function buildRibbon(sm, segs, c, light, hmin, span, tNew) {
       for (let i0 = 0; i0 < sm.length - 1; i0 += SEG) {
         const i1 = Math.min(sm.length - 1, i0 + SEG);
         const path = new Path2D();
@@ -405,7 +485,6 @@ export default {
         const age = Math.max(0, tNew - s1.t);
         segs.push({ path, fill, alpha: MIN_ALPHA + (1 - MIN_ALPHA) * Math.max(0, 1 - age / FADE_S) });
       }
-      cache.segs = segs;
     }
 
     // ---------- 绘制 ----------
@@ -545,12 +624,16 @@ export default {
 
       // 空态覆盖层显隐（网格照画）
       emptyEl.hidden = ring.len > 0;
+      // 位置帧（0x08）曾收到但已过期：面板去色并标「数据过期」
+      const pos = (ctx.state.tele || {})['8'];
+      markStale(el.querySelector('.t3d-wrap') || el, !!pos && isStale(8));
 
-      // HUD：textContent 增量写
+      // HUD：textContent 增量写；速度缺测（任一分量非有限）显示「—」，不按 0 算
       setText(q('dist'), last ? num(Math.hypot(last.n, last.e), 2) + ' m' : '—');
       setText(q('alt'), last ? num(last.h, 2) + ' m' : '—');
       setText(q('path'), ring.len ? num(pathLen, 1) + ' m' : '—');
-      setText(q('gs'), lastVel ? num(Math.hypot(lastVel.vel_n_ms || 0, lastVel.vel_e_ms || 0), 2) + ' m/s' : '—');
+      setText(q('gs'), lastVel && Number.isFinite(lastVel.vel_n_ms) && Number.isFinite(lastVel.vel_e_ms)
+        ? num(Math.hypot(lastVel.vel_n_ms, lastVel.vel_e_ms), 2) + ' m/s' : '—');
       setText(q('att'), last && [last.roll, last.pitch, last.hdg].every(Number.isFinite)
         ? `${num(last.roll, 1)}° / ${num(last.pitch, 1)}° / ${num(last.hdg, 1)}°` : last ? '等待姿态' : '—');
       setText(q('n'), String(ring.len));
@@ -766,13 +849,18 @@ export default {
     window.addEventListener('theme', onTheme);
 
     const off = ctx.onTick(ingest);
+    // 断链时没有 tick：每秒置脏一次，让「数据过期」标记能显示出来
+    const staleTimer = setInterval(() => { dirty = true; }, 1000);
     backfill();
     draw();
 
     return () => {
+      alive = false;
       off();
+      clearInterval(staleTimer);
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVis);
+      document.removeEventListener('visibilitychange', onVisGap);
       ro.disconnect();
       window.removeEventListener('resize', onWinResize);
       window.removeEventListener('theme', onTheme);

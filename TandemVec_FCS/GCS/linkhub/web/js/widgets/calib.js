@@ -1,5 +1,5 @@
 // 面板：磁标定向导（按步骤驱动固件采集，解析回传字段并判读）
-import { esc } from '../core.js';
+import { esc, put } from '../core.js';
 
 export default {
   id: 'calib', name: '磁标定向导', group: '配置', need: 'calib', w: 6, h: 3,
@@ -15,11 +15,15 @@ export default {
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const st = q('st');
     let steps = [];
+    let alive = true;
+    let polling = false;
+    let followUp = null;     // 执行某一步后的延迟读取，卸载时要清掉
 
     const load = async () => {
       st.textContent = '读取步骤…';
       try {
         const d = await ctx.api('/api/calib/wizard');
+        if (!alive) return;
         steps = d.steps || [];
         q('steps').innerHTML = steps.map((s, i) => `
           <div class="calib-step" data-id="${esc(s.id)}">
@@ -29,18 +33,20 @@ export default {
             <button class="mini" data-run="${esc(s.id)}">执行</button>
           </div>`).join('');
         st.textContent = `共 ${steps.length} 步`;
-      } catch (e) { st.textContent = e.message; }
+      } catch (e) { if (alive) st.textContent = e.message; }
     };
 
     const showState = async () => {
+      if (!alive || polling) return;
+      polling = true;
       try {
         const d = await ctx.api('/api/calib/state');
+        if (!alive) return;
         const a = d.assess || {};
         const data = d.data || {};
         const keys = Object.keys(data);
-        let html = '';
-        if (!keys.length) { q('res').innerHTML = '<div class="hint">还没有采集数据</div>'; return; }
-        html += '<div class="metrics" style="grid-template-columns:repeat(3,minmax(0,1fr))">';
+        if (!keys.length) { put(q('res'), '<div class="hint">还没有采集数据</div>'); return; }
+        let html = '<div class="metrics" style="grid-template-columns:repeat(3,minmax(0,1fr))">';
         const pick = ['samples', 'hard_iron', 'scale', 'residual_rms', 'coverage',
           'field_ut', 'dip_deg'];
         pick.forEach((k) => {
@@ -56,8 +62,10 @@ export default {
             <b>${a.ok ? '标定合格' : '标定未达标'}</b>
             <span>${esc(a.reason || a.note || '')}</span></div>`;
         }
-        q('res').innerHTML = html;
+        // 内容不变不重写 DOM，2.5 s 的轮询不打断框选复制
+        put(q('res'), html);
       } catch (e) { /* 状态读取失败不阻塞向导 */ }
+      finally { polling = false; }
     };
 
     el.addEventListener('click', async (ev) => {
@@ -66,7 +74,8 @@ export default {
         st.textContent = '执行中（固件采集中）…';
         try {
           await ctx.api('/api/calib/step', { method: 'POST', body: { id: run.dataset.run } });
-          setTimeout(showState, 1500);
+          clearTimeout(followUp);
+          followUp = setTimeout(showState, 1500);
           st.textContent = '已发送，请按提示转动机体';
         } catch (e) { st.textContent = e.message; }
         return;
@@ -77,13 +86,13 @@ export default {
       else {
         try {
           await ctx.api('/api/calib/reset', { method: 'POST' });
-          q('res').innerHTML = '<div class="hint">已清空</div>';
+          put(q('res'), '<div class="hint">已清空</div>');
         } catch (e) { st.textContent = e.message; }
       }
     });
 
     load();
     const timer = setInterval(showState, 2500);
-    return () => clearInterval(timer);
+    return () => { alive = false; clearInterval(timer); clearTimeout(followUp); };
   },
 };

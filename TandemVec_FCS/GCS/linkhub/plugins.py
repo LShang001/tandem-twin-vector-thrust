@@ -168,10 +168,15 @@ class PluginHost:
             p = self._plugins.get(mid)
             if not p or not p['enabled']:
                 return None, '插件未启用或不存在'
+            target = None
             for m, sp, handler in p['manifest'].get('api', []):
                 if m.upper() == method.upper() and sp.strip('/') == subpath.strip('/'):
-                    return handler(req, core), ''
-        return None, f'插件 {mid} 无此接口: {method} {subpath}'
+                    target = handler
+                    break
+        if target is None:
+            return None, f'插件 {mid} 无此接口: {method} {subpath}'
+        # 锁外执行：慢插件接口不能阻塞清单查询、启停与每拍的钩子分发
+        return target(req, core), ''
 
     def tick(self, msg: dict) -> None:
         with self._lock:

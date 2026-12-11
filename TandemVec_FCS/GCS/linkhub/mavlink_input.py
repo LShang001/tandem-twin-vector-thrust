@@ -160,6 +160,7 @@ class AnoTelemetry:
         if msg.vel != 65535 and msg.cog != 65535:
             track = math.radians(msg.cog / 100)
             n, e = _i16(msg.vel * math.cos(track)), _i16(msg.vel * math.sin(track))
+        # MAVLink 只给 HDOP 和 VDOP，匿名协议的 PDOP 字段保留为未提供。
         return [_wire(ano.FUNC_GPS_INFO1, '2B3i3h3B',
                       min(msg.fix_type, 6), msg.satellites_visible if msg.satellites_visible != 255 else 0,
                       msg.lon, msg.lat, _i32(msg.alt / 10), n, e, 0,
