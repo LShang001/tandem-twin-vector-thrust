@@ -37,7 +37,6 @@ import threading
 from pathlib import Path
 import sys
 from typing import Literal
-from urllib import request as urlrequest
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
@@ -53,6 +52,7 @@ import params as pm  # noqa: E402
 
 from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
+from . import maps  # noqa: E402
 from . import modules as M  # noqa: E402
 from . import plugins as PL  # noqa: E402
 from . import mavlink_out as MAV  # noqa: E402
@@ -73,7 +73,7 @@ if getattr(sys, 'frozen', False):
 else:
     OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-APP_VERSION = '0.7.0'
+APP_VERSION = '0.7.1'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}, 'server': None}
@@ -381,12 +381,13 @@ def api_ports():
 
 
 # 只有本机可读写的配置键：配对码是局域网写权限本身，写保护开关决定要不要配对码
-_LOCAL_ONLY_KEYS = ('pairing_code', 'write_protect')
+_LOCAL_ONLY_KEYS = ('pairing_code', 'write_protect', maps.CREDENTIAL_SECTION)
+_HIDDEN_CONFIG_KEYS = ('pairing_code', maps.CREDENTIAL_SECTION)
 
 
 def _public_config(cfg: dict) -> dict:
-    """@brief 对外返回的配置：去掉配对码，局域网读到它就等于拿到了写权限"""
-    return {k: v for k, v in cfg.items() if k != 'pairing_code'}
+    """@brief 对外返回配置时隐藏配对码和地图服务凭据。"""
+    return {k: v for k, v in cfg.items() if k not in _HIDDEN_CONFIG_KEYS}
 
 
 def _is_loopback(request: Request) -> bool:
@@ -401,6 +402,8 @@ def api_config_get():
 
 @app.post('/api/config')
 async def api_config_set(cfg: dict, request: Request):
+    if maps.CREDENTIAL_SECTION in cfg:
+        return _err('请通过地图面板保存地图服务配置', 400)
     if not _is_loopback(request) and any(k in cfg for k in _LOCAL_ONLY_KEYS):
         return _err('配对码与写保护开关只能在本机修改', 403)
     merged = update_config(cfg)
@@ -1269,67 +1272,51 @@ def api_send(req: SendReq):
     return {'ok': True, 'frame': frame.hex(' ')}
 
 
-# ---------- 地图瓦片缓存 ----------
-# 前端只请求同源 /tiles，CSP 不必放行外网；取过的瓦片落盘，断网时照样能看已缓存区域。
-TILE_SOURCES = {
-    'osm': 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    'esri': ('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/'
-             'MapServer/tile/{z}/{y}/{x}'),
-}
-TILE_MAX_Z = 19
-# OSM 瓦片使用政策要求可识别的 User-Agent
-TILE_UA = f'UniGNC-LinkHub/{APP_VERSION} (ground station tile cache)'
-_tile_fail: dict = {}          # 源 -> 最近一次外网失败时刻；失败后 30 s 内不再回源，避免离线时每块都等超时
+# ---------- 地图源与同源瓦片 ----------
+TILE_UA = f'UniGNC-LinkHub/{APP_VERSION} (+https://github.com/LShang001/tandem-twin-vector-thrust)'
 
 
-def _tile_dir() -> Path:
-    return _app_data_dir() / 'tiles'
+class MapCredentialReq(BaseModel):
+    provider: Literal['tianditu', 'carto', 'maptiler']
+    key: str
+
+
+@app.get('/api/maps')
+def api_maps(request: Request):
+    """@brief 返回地图源、图层能力和配置状态。"""
+    return {'ok': True, 'local': _is_loopback(request), **maps.catalog(load_config())}
+
+
+@app.post('/api/maps/credentials')
+def api_map_credentials(req: MapCredentialReq, request: Request):
+    """@brief 在本机写入或清除地图源凭据。"""
+    if not _is_loopback(request):
+        return _err('地图服务配置只能在 LinkHub 所在电脑修改', 403)
+    if os.getenv(maps.CREDENTIALS[req.provider][1], '').strip():
+        return _err('该地图服务由环境变量配置', 409)
+    value = req.key.strip()
+    if len(value) > 512 or any(not (ch.isascii() and (ch.isalnum() or ch in '_.~-')) for ch in value):
+        return _err('地图服务 Key 格式无效')
+    cfg = update_config({req.provider: value}, section=maps.CREDENTIAL_SECTION)
+    if cfg is None:
+        return _err('保存地图服务配置失败', 500)
+    return {'ok': True, 'local': True, **maps.catalog(cfg)}
 
 
 @app.get('/tiles/{src}/{z}/{x}/{y}')
-def tile(src: str, z: int, x: int, y: int):
-    """@brief 瓦片代理：先读本地缓存，没有再回源下载并落盘；x/y 按 slippy 约定"""
-    if src not in TILE_SOURCES or not (0 <= z <= TILE_MAX_Z):
-        return JSONResponse({'error': 'bad tile'}, status_code=400)
-    n = 1 << z
-    if not (0 <= x < n and 0 <= y < n):
-        return JSONResponse({'error': 'bad tile'}, status_code=400)
-    ext = 'png' if src == 'osm' else 'jpg'
-    path = _tile_dir() / src / str(z) / str(x) / f'{y}.{ext}'
-    media = 'image/png' if ext == 'png' else 'image/jpeg'
-    cache_hdr = {'Cache-Control': 'max-age=86400'}
-    if path.is_file():
-        return FileResponse(str(path), media_type=media, headers=cache_hdr)
-    if time.time() - _tile_fail.get(src, 0.0) < 30.0:
-        return JSONResponse({'error': 'offline'}, status_code=404)
-    url = TILE_SOURCES[src].format(z=z, x=x, y=y)
+def tile(src: str, z: int, x: int, y: int, request: Request, scale: int = 1):
+    """@brief 请求可见区域的标准或原生高像素密度瓦片。"""
+    source = maps.SOURCES.get(src)
+    cfg = load_config() if source and source.credential else {}
+    referer = request.headers.get('referer', '')
+    if not referer.startswith(('http://', 'https://')) or len(referer) > 1024:
+        referer = ''
     try:
-        req = urlrequest.Request(url, headers={'User-Agent': TILE_UA})
-        limit = 2 * 1024 * 1024
-        with urlrequest.urlopen(req, timeout=4) as resp:
-            data = resp.read(limit + 1)
-        signature = b'\x89PNG\r\n\x1a\n' if ext == 'png' else b'\xff\xd8\xff'
-        if len(data) > limit or not data.startswith(signature):
-            return _err('地图源未返回有效瓦片', 502)
-    except Exception:
-        _tile_fail[src] = time.time()
-        return JSONResponse({'error': 'offline'}, status_code=404)
-    staged = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False) as output:
-            staged = Path(output.name)
-            output.write(data)
-        staged.replace(path)
-    except OSError as exc:
-        logging.getLogger(__name__).warning('瓦片缓存写入失败: %s', exc)
-    finally:
-        if staged is not None:
-            try:
-                staged.unlink(missing_ok=True)
-            except OSError:
-                logging.getLogger(__name__).warning('瓦片缓存临时文件清理失败')
-    return Response(content=data, media_type=media, headers=cache_hdr)
+        data, media, policy = maps.tile_image(cfg, _app_data_dir() / 'tiles', TILE_UA, src, z, x, y, scale, referer)
+    except maps.TileError as exc:
+        return JSONResponse({'ok': False, 'error': str(exc)}, status_code=exc.status,
+                            headers={'Cache-Control': 'no-store'})
+    return Response(content=data, media_type=media, headers={'Cache-Control': policy})
 
 
 # ---------- 停止服务 ----------

@@ -2,22 +2,20 @@
  * @file map.js
  * @module LinkHub/GNSS 地图
  * @brief 绘制在线瓦片或离线经纬网，显示定位与轨迹。
- * @details 从 GNSS 与相对位移读取坐标，按画布可用宽度放置刻度。
- * @theory N/A
- * @frame 导航字段沿用 MOD-002 §0，地图采用经纬度。
+ * @details 将 GNSS 经纬度与同源底图投影到同一视口，按图源原生层级取瓦片。
+ * @theory Web Mercator 与瓦片层级换算 @ref OpenStreetMap Wiki「Slippy map tilenames」。
+ * @frame 导航字段沿用 MOD-002 §0，底图与轨迹共用 Web Mercator。
  * @units 经纬度为度，画布位置为 CSS px。
  */
-// 面板：GNSS 地图（纯 Canvas slippy map，零依赖，不引 leaflet）。
-// 瓦片源：同源 /tiles/{osm|esri}/{z}/{x}/{y}（约定 §5），服务端带磁盘缓存并代为请求上游，
-//   离线且无缓存返回 404 → 本面板降级为经纬网格。前端不直连外网（CSP 禁止）。
-//   并发 ≤4、缓存命中不重复请求、zoom 整数 2..19、只请求当前视野与当前 zoom 的瓦片。
+// 面板：GNSS 地图，瓦片和轨迹都由 Canvas 绘制。
+// 图源目录与瓦片走同源接口。显示层级为 2～19，取瓦片的层级由图源原生范围和清晰度决定。
 // 数据源（键名以 GCS/server/anocom.py 解码表为准，语义见约定 §6）：
 //   GNSS 帧 func 48：gps_fix / gps_sats / gps_lat / gps_lon / gps_alt_m / gps_pdop / gps_sacc / gps_vacc。
 //   ★ gps_sacc 是速度精度 m/s，不是位置精度，地图不画米制精度圈；精度指示用 PDOP。
 //   轨迹与当前位置一律用 GNSS 经纬度：func 8 的 rel_n/rel_e 相对固件导航原点，
 //   而前端拿不到该原点的经纬度，拿首个 GNSS 点当原点会让整条轨迹平移，故地图不用 NED。
 // 时间：采样时间 = 帧的服务端时刻（本拍 ts − 帧龄），回填用 series 的服务端时间戳，同一时钟。
-// 离线 / 瓦片全失败降级：纯色底 + 经纬 graticule + 比例尺，轨迹与标记照画，顶栏「离线底图」。
+// 离线时保留经纬网格、比例尺、轨迹和标记。实际底图及署名显示在画布下方。
 // 渲染：rAF 与 tick 解耦、有变化才重绘、document.hidden 停绘、读数条 setText 增量写、指针坐标除 getUiScale()。
 
 import { num, setText, getUiScale, isStale } from '../core.js';
@@ -28,12 +26,22 @@ const CAP = 2400;            // 轨迹环形缓冲容量（≥2000 点）
 const FADE_S = 60;           // 轨迹年龄淡出窗口（秒）
 const MIN_ALPHA = 0.15;
 const ALPHA_BINS = 10;       // 轨迹按透明度分档合并描边（每档一条路径）
-const MAX_TILES = 150;       // 内存瓦片缓存上限（LRU 淘汰）；150×256²×4 ≈ 39 MB 解码图像
-const MAX_CONC = 4;          // 并发 ≤4
-const RETRY_BASE_S = 15;     // 瓦片失败重试退避起点（秒），每次翻倍
-const RETRY_MAX_S = 300;     // 退避上限
-const Z_MIN = 2, Z_MAX = 19; // zoom 整数范围
-const ATTRIB = { osm: '© OpenStreetMap contributors', esri: 'Tiles © Esri' };
+const TILE_SIZE = 256;       // 标准显示层级下瓦片覆盖的 CSS 像素边长
+const MAX_TILE_BYTES = 40 * 1024 * 1024; // 已解码瓦片按像素预算淘汰
+const MAX_TILE_RECORDS = 512; // 同时约束失败记录的数量
+const MAX_CONC = 4;
+const TILE_TIMEOUT_MS = 12000;
+const RETRY_BASE_S = 15;
+const RETRY_MAX_S = 300;
+const Z_MIN = 2, Z_MAX = 19;
+const OFFLINE_SOURCE = { id: 'offline', name: '离线网格', kind: 'offline' };
+const PREF_KEY = 'linkhub.map.preferences';
+const QUALITIES = ['auto', 'standard', 'hd'];
+
+function readPreferences() {
+  try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; }
+  catch { return {}; }
+}
 
 // 独立窗口 / 主界面尚未引用 widgets.css 时运行时兜底注入（lead 加了 <link> 就跳过）
 function ensureWidgetsCss() {
@@ -88,19 +96,21 @@ export default {
     el.innerHTML = `
       <div class="map-wrap">
         <div class="map-bar">
-          <div class="seg map-src">
-            <button data-s="osm" class="on" title="OpenStreetMap 标准底图">标准</button>
-            <button data-s="esri" title="Esri World_Imagery 影像底图">影像</button>
-          </div>
+          <label class="map-control">图源 <select class="map-src"></select></label>
+          <label class="map-control">清晰度 <select class="map-quality">
+            <option value="auto">自动</option><option value="standard">标准</option><option value="hd">高清</option>
+          </select></label>
+          <label class="map-control map-check"><input type="checkbox" class="map-fallback"> 自动回退</label>
+          <label class="map-control map-check"><input type="checkbox" class="map-overlay" disabled> 标注</label>
+          <button type="button" class="mini map-keys" aria-haspopup="dialog" hidden>密钥</button>
           <div class="map-zoom">
             <button class="mini" data-act="zout" title="缩小（zoom −1）">−</button>
             <b class="map-zval" data-k="z">17</b>
             <button class="mini" data-act="zin" title="放大（zoom +1）">＋</button>
           </div>
           <button class="mini map-follow on" data-act="follow" title="视图跟随当前位置">跟随</button>
-          <span class="map-badge" hidden>离线底图</span>
           <div class="spacer"></div>
-          <span class="map-hint">拖拽平移 · 双击回 home</span>
+          <span class="map-hint">拖拽平移 · 双击回 HOME</span>
         </div>
         <div class="map-stage">
           <canvas class="map-cv"></canvas>
@@ -108,6 +118,10 @@ export default {
             <b class="map-empty-ttl">未收到 GNSS 帧（func 48）</b>
             <small class="map-empty-sub">等待遥测链路的 GNSS 帧</small>
           </div>
+        </div>
+        <div class="map-meta">
+          <span class="map-status" role="status">正在读取图源目录</span>
+          <span class="map-attribution" aria-label="地图署名"><a hidden></a><span hidden></span></span>
         </div>
         <div class="map-read">
           <span>纬度 <b data-k="lat">—</b></span>
@@ -117,6 +131,20 @@ export default {
           <span title="位置精度因子，越小越好">PDOP <b data-k="acc">—</b></span>
           <span>卫星 <b data-k="sats">—</b></span>
         </div>
+        <dialog class="map-key-dialog" aria-label="地图服务密钥">
+          <form class="map-key-form">
+            <b>地图服务密钥</b>
+            <label>服务 <select class="map-key-provider"></select></label>
+            <span class="map-key-state" role="status"></span>
+            <label>新密钥 <input class="map-key-input" type="password" autocomplete="off" spellcheck="false"></label>
+            <span class="map-key-feedback" role="status"></span>
+            <div class="map-key-actions">
+              <button class="mini" type="button" data-key-act="close">关闭</button>
+              <button class="mini" type="button" data-key-act="clear">清除本地密钥</button>
+              <button class="mini" type="submit">保存</button>
+            </div>
+          </form>
+        </dialog>
       </div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const cv = el.querySelector('.map-cv');
@@ -124,82 +152,363 @@ export default {
     const emptyEl = el.querySelector('.map-empty');
     const emptySub = el.querySelector('.map-empty-sub');
     const emptyTtl = el.querySelector('.map-empty-ttl');
-    const badge = el.querySelector('.map-badge');
     const followBtn = el.querySelector('[data-act=follow]');
-    const srcBtns = [...el.querySelectorAll('.map-src button')];
+    const sourceSelect = el.querySelector('.map-src');
+    const qualitySelect = el.querySelector('.map-quality');
+    const fallbackCheck = el.querySelector('.map-fallback');
+    const overlayCheck = el.querySelector('.map-overlay');
+    const statusEl = el.querySelector('.map-status');
+    const attributionLink = el.querySelector('.map-attribution a');
+    const attributionText = el.querySelector('.map-attribution span');
+    const keysBtn = el.querySelector('.map-keys');
+    const keysDialog = el.querySelector('.map-key-dialog');
+    const keysForm = el.querySelector('.map-key-form');
+    const keyProvider = el.querySelector('.map-key-provider');
+    const keyInput = el.querySelector('.map-key-input');
+    const keyState = el.querySelector('.map-key-state');
+    const keyFeedback = el.querySelector('.map-key-feedback');
+    const keySave = keysForm.querySelector('[type=submit]');
+    const keyClear = keysForm.querySelector('[data-key-act=clear]');
     const fixEl = q('fix');
 
     // ---------- 视图与数据状态 ----------
-    const view = { lat: 0, lon: 0, zoom: 3, follow: true, src: 'osm' };
+    const prefs = readPreferences();
+    const view = { lat: 0, lon: 0, zoom: 3, follow: true,
+      src: typeof prefs.src === 'string' ? prefs.src : 'osm',
+      quality: QUALITIES.includes(prefs.quality) ? prefs.quality : 'auto',
+      fallback: prefs.fallback !== false, overlay: prefs.overlay !== false };
+    qualitySelect.value = view.quality;
+    fallbackCheck.checked = view.fallback;
+    overlayCheck.checked = view.overlay;
+    let sources = new Map([[OFFLINE_SOURCE.id, OFFLINE_SOURCE]]);
+    let credentials = new Map();
+    let catalogState = 'loading';
+    let isLocal = false;
+    let savingKey = false;
     let home = null;            // HOME 标记 = 本会话首个 3D 定位点（仅作标记，不参与坐标换算）
     let homeJumped = false;
     let lastHdg = null;
     let dirty = true;
-    let offline = false;
     const gnssRing = new Ring(CAP);   // GNSS 经纬度轨迹（时间 = 服务端秒）
     let backfillDone = false;
     const pendingGnss = [];
 
-    // ---------- 瓦片引擎：同源缓存接口 + 限流 + 指数退避重试 ----------
-    const tiles = new Map();    // key -> {img, ok, failed, tries, retryAt, used, loading}
-    let tickCounter = 0;
-    const queue = [];
-    let active = 0;
-    let wanted = new Set();     // 当前帧可见瓦片键：队列里不在其中的任务直接丢弃
-    const tileUrl = (src, z, x, y) => `/tiles/${src}/${z}/${x}/${y}`;
-    function pump() {
-      while (active < MAX_CONC && queue.length) {
-        const job = queue.shift();
-        const t = job.t;
-        if (t.ok || t.loading) continue;
-        // 已离开视野或换了 zoom/底图：不再请求，等再次可见时由 getTile 重新入队
-        if (!wanted.has(job.key)) { t.queued = false; continue; }
-        t.queued = false; t.loading = true;
-        active++;
-        const img = new Image();
-        img.onload = () => {
-          t.img = img; t.ok = true; t.loading = false; active--;
-          dirty = true; pump();
-        };
-        img.onerror = () => {
-          // 404 = 离线且无缓存；其他错误同样按退避重试，不在本会话内永久放弃
-          active--; t.loading = false; t.tries++; t.failed = true;
-          t.retryAt = performance.now() / 1000 + Math.min(RETRY_MAX_S, RETRY_BASE_S * 2 ** (t.tries - 1));
-          dirty = true; pump();
-        };
-        img.src = tileUrl(job.src, job.z, job.x, job.y);
+    // ---------- 图源目录、偏好与本机密钥 ----------
+    function savePreferences() {
+      const { src, quality, fallback, overlay } = view;
+      try { localStorage.setItem(PREF_KEY, JSON.stringify({ src, quality, fallback, overlay })); }
+      catch { /* 存储不可用时仍可在当前面板切换。 */ }
+      dirty = true;
+    }
+
+    function missingKey(source) {
+      return source?.credential && !credentials.get(source.credential)?.configured;
+    }
+
+    function updateSourceOptions() {
+      const options = Array.from(sources.values(), (source) => {
+        let label = source.name;
+        if (missingKey(source)) label += '（未配置密钥）';
+        else if (source.kind !== 'offline' && !source.available) label += '（不可用）';
+        return new Option(label, source.id);
+      });
+      if (catalogState !== 'ready') options.unshift(new Option('在线底图', view.src === 'offline' ? 'osm' : view.src));
+      sourceSelect.replaceChildren(...options);
+      sourceSelect.value = view.src;
+    }
+
+    function updateKeyDialog() {
+      const meta = credentials.get(keyProvider.value);
+      const editable = isLocal && meta && !meta.managedByEnv && !savingKey;
+      keyProvider.disabled = savingKey;
+      keyInput.disabled = !editable;
+      keySave.disabled = !editable;
+      keyClear.disabled = !editable || !meta.configured;
+      setText(keyState, meta?.managedByEnv ? '由环境变量配置' : meta?.configured ? '已配置' : '未配置');
+    }
+
+    function applyCatalog(data) {
+      if (data?.ok !== true || !Array.isArray(data.sources) || !Array.isArray(data.credentials)) {
+        throw new Error('图源目录无效');
+      }
+      sources = new Map(data.sources.map((source) => [source.id, source]));
+      if (!sources.has('offline')) sources.set('offline', OFFLINE_SOURCE);
+      credentials = new Map(data.credentials.map((meta) => [meta.id, meta]));
+      if (!sources.has(view.src)) view.src = sources.has('osm') ? 'osm' : 'offline';
+      isLocal = data.local === true;
+      catalogState = 'ready';
+      updateSourceOptions();
+      const selectedProvider = keyProvider.value;
+      keyProvider.replaceChildren(...Array.from(credentials.values(), (meta) => new Option(meta.name, meta.id)));
+      if (credentials.has(selectedProvider)) keyProvider.value = selectedProvider;
+      keysBtn.hidden = !isLocal || credentials.size === 0;
+      updateKeyDialog();
+      dirty = true;
+    }
+
+    async function loadCatalog() {
+      try {
+        const data = await ctx.api('/api/maps');
+        if (alive) applyCatalog(data);
+      } catch {
+        if (!alive) return;
+        catalogState = 'error';
+        updateSourceOptions();
+        dirty = true;
       }
     }
-    function getTile(src, z, x, y) {
-      const key = `${src}/${z}/${x}/${y}`;
-      wanted.add(key);
-      let t = tiles.get(key);
-      if (!t) {
-        t = { img: null, ok: false, failed: false, tries: 0, retryAt: 0, used: 0, loading: false, queued: false };
-        tiles.set(key, t);
-        if (tiles.size > MAX_TILES) {
-          // LRU：淘汰最久未用的（跳过在途请求与当前可见的，避免 onload 写回已淘汰对象）
-          let oldestKey = null, oldest = Infinity;
-          for (const [k, v] of tiles) {
-            if (v.used < oldest && !v.loading && !wanted.has(k)) { oldest = v.used; oldestKey = k; }
-          }
-          if (oldestKey) tiles.delete(oldestKey);
+
+    function sourceCandidates() {
+      const selected = sources.get(view.src);
+      if (!selected || selected.kind === 'offline') return [];
+      const first = selected.available ? [selected] : [];
+      if (!view.fallback) return first;
+      const rank = (source) => source.kind !== selected.kind ? 2 : Number(!source.id.startsWith('tdt-'));
+      const alternatives = Array.from(sources.values()).filter((source) =>
+        source.available && source.kind !== 'offline' && source !== selected);
+      return first.concat(alternatives.sort((a, b) => rank(a) - rank(b)));
+    }
+
+    // ---------- 瓦片引擎：同源缓存接口 + 限流 + 指数退避重试 ----------
+    const tiles = new Map();    // 插入顺序用于 LRU，当前视口优先保留
+    const loads = new Map();    // 在途请求的取消函数
+    let tileBytes = 0;
+    let wanted = new Set();
+
+    function dropTile(key) {
+      const tile = tiles.get(key);
+      if (!tile) return;
+      tileBytes -= tile.bytes;
+      tiles.delete(key);
+    }
+
+    function cacheTile(key, tile) {
+      dropTile(key);
+      tiles.set(key, tile);
+      tileBytes += tile.bytes;
+      while (tileBytes > MAX_TILE_BYTES || tiles.size > MAX_TILE_RECORDS) {
+        const needPixels = tileBytes > MAX_TILE_BYTES;
+        let oldest;
+        let outside;
+        for (const [candidate, entry] of tiles) {
+          if (needPixels && !entry.bytes) continue;
+          oldest ??= candidate;
+          if (!wanted.has(candidate)) { outside = candidate; break; }
+        }
+        dropTile(outside ?? oldest);
+      }
+    }
+
+    function requestTile(cell) {
+      const { key, layer, nativeZoom, x, y, scale, tile } = cell;
+      const img = new Image();
+      const finish = (loaded, cancelled = false) => {
+        clearTimeout(timer);
+        loads.delete(key);
+        img.onload = img.onerror = null;
+        if (cancelled) return;
+        const bytes = img.naturalWidth * img.naturalHeight * 4;
+        const minSize = TILE_SIZE * scale;
+        const valid = loaded && img.naturalWidth >= minSize && img.naturalHeight >= minSize &&
+          bytes <= MAX_TILE_BYTES;
+        if (valid) cacheTile(key, { img, bytes });
+        else {
+          const tries = (tile?.tries || 0) + 1;
+          const retryAt = performance.now() / 1000 + Math.min(RETRY_MAX_S, RETRY_BASE_S * 2 ** (tries - 1));
+          cacheTile(key, { img: null, bytes: 0, tries, retryAt });
+        }
+        dirty = true;
+      };
+      const abort = (cancelled) => { finish(false, cancelled); img.removeAttribute('src'); };
+      const timer = setTimeout(() => abort(false), TILE_TIMEOUT_MS);
+      loads.set(key, () => abort(true));
+      img.onload = () => finish(true);
+      img.onerror = () => finish(false);
+      img.src = `/tiles/${encodeURIComponent(layer)}/${nativeZoom}/${x}/${y}${scale === 2 ? '?scale=2' : ''}`;
+    }
+
+    /**
+     * 用显示层级像素定窗口，按同一 Web Mercator 瓦片矩阵取样。
+     * @formula 目标边长 = 256 × 2^(显示层级 − 网格层级)，父瓦片取对应子格。
+     * @ref OpenStreetMap Wiki「Slippy map tilenames」。
+     */
+    function rasterCells(frame, layer, nativeZoom, scale) {
+      const { z, cx, cy, w, h, ox, oy } = frame;
+      const gridZoom = Math.max(z, nativeZoom);
+      const size = TILE_SIZE * 2 ** (z - gridZoom);
+      const parentSpan = 2 ** (gridZoom - nativeZoom);
+      const n = 2 ** gridZoom;
+      const x0 = Math.floor((cx - w / 2) / size), x1 = Math.ceil((cx + w / 2) / size) - 1;
+      const y0 = Math.max(0, Math.floor((cy - h / 2) / size));
+      const y1 = Math.min(n - 1, Math.ceil((cy + h / 2) / size) - 1);
+      const nativeCols = Math.min(2 ** nativeZoom, Math.floor(x1 / parentSpan) - Math.floor(x0 / parentSpan) + 1);
+      const nativeRows = Math.max(0, Math.floor(y1 / parentSpan) - Math.floor(y0 / parentSpan) + 1);
+      const cells = [];
+      let loaded = 0, failed = 0, maxBytes = (TILE_SIZE * scale) ** 2 * 4;
+      for (let ty = y0; ty <= y1; ty++) {
+        for (let tx = x0; tx <= x1; tx++) {
+          const wx = ((tx % n) + n) % n;
+          const x = Math.floor(wx / parentSpan), y = Math.floor(ty / parentSpan);
+          const key = `${layer}/${nativeZoom}/${x}/${y}/${scale}`;
+          const tile = tiles.get(key);
+          if (tile?.img) {
+            loaded++;
+            maxBytes = Math.max(maxBytes, tile.bytes);
+          } else if (tile?.retryAt !== undefined) failed++;
+          cells.push({ key, tile, layer, nativeZoom, scale, x, y, parentSpan,
+            u: wx % parentSpan, v: ty % parentSpan, dx: tx * size + ox, dy: ty * size + oy, size });
         }
       }
-      t.used = ++tickCounter;
-      const due = !t.failed || performance.now() / 1000 >= t.retryAt;
-      if (!t.ok && !t.loading && !t.queued && due) {
-        t.queued = true;
-        queue.push({ t, key, src, z, x, y });
-        pump();
-      }
-      return t;
+      return { cells, loaded, failed, bytes: nativeCols * nativeRows * maxBytes };
     }
-    // 失败瓦片到了退避时刻要重绘一次以触发重试
-    const retryTimer = setInterval(() => {
+
+    function drawRaster(c, raster) {
+      const pixelRatio = c.getTransform().a;
+      const snap = (v) => Math.round(v * pixelRatio) / pixelRatio;
+      for (const cell of raster.cells) {
+        const { key, tile, parentSpan, u, v, dx, dy, size } = cell;
+        wanted.add(key);
+        if (!tile?.img) continue;
+        tiles.delete(key);
+        tiles.set(key, tile);
+        const sw = tile.img.naturalWidth / parentSpan, sh = tile.img.naturalHeight / parentSpan;
+        // 相邻瓦片的公共边界对齐同一物理像素，避免全局缩放时露出细缝。
+        const left = snap(dx), top = snap(dy);
+        c.drawImage(tile.img, u * sw, v * sh, sw, sh, left, top, snap(dx + size) - left, snap(dy + size) - top);
+      }
+    }
+
+    function renderBase(c, frame, pixelRatio) {
+      wanted = new Set();
+      const jobs = new Map();
+      const retries = new Map();
       const now = performance.now() / 1000;
-      for (const k of wanted) { const t = tiles.get(k); if (t && t.failed && !t.ok && now >= t.retryAt) { dirty = true; break; } }
-    }, 5000);
+      const high = view.quality === 'hd' || (view.quality === 'auto' && pixelRatio > 1);
+      let rendered = null;
+      let waiting = false;
+      function plan(raster, retriesOnly = false) {
+        for (const cell of raster.cells) {
+          const { key, tile } = cell;
+          wanted.add(key);
+          if (tile?.img || loads.has(key)) continue;
+          if (tile?.retryAt !== undefined) {
+            if (now >= tile.retryAt) retries.set(key, cell);
+          } else if (!retriesOnly) jobs.set(key, cell);
+        }
+      }
+
+      for (const source of sourceCandidates()) {
+        const { z } = frame;
+        if (z < source.minZoom) continue;
+        const topZoom = Math.min(z, source.maxZoom);
+        let nativeZoom = topZoom;
+        let standard = rasterCells(frame, source.id, nativeZoom, 1);
+        const overlay = view.overlay ? source.overlay : null;
+        const baseBudget = overlay ? MAX_TILE_BYTES / 2 : MAX_TILE_BYTES;
+        // 大画布也须有足够缓存覆盖整帧，避免当前视口的瓦片相互淘汰。
+        while (standard.bytes > baseBudget && nativeZoom > source.minZoom) {
+          standard = rasterCells(frame, source.id, --nativeZoom, 1);
+        }
+        let detail = high && nativeZoom === topZoom && (source.retina || z < source.maxZoom)
+          ? rasterCells(frame, source.id, source.retina ? nativeZoom : z + 1, source.retina ? 2 : 1)
+          : null;
+        if (detail && detail.bytes + (overlay ? standard.bytes : 0) > MAX_TILE_BYTES) detail = null;
+        const useDetail = detail?.cells.length > 0 && detail.failed === 0;
+        const raster = useDetail ? detail : standard;
+        if (!waiting) {
+          plan(raster);
+          if (detail && !useDetail) plan(detail, true);
+          waiting = raster.failed < raster.cells.length && raster.loaded + raster.failed < raster.cells.length;
+        }
+        // 等待高清时沿用同源的标准瓦片。标准也全失败时仍可使用已有高清瓦片。
+        let display = raster.loaded ? raster : standard;
+        if (standard.failed === standard.cells.length && detail?.loaded) display = detail;
+        if (!display.loaded) continue;
+        drawRaster(c, display);
+        if (overlay) {
+          const labels = rasterCells(frame, overlay, nativeZoom, 1);
+          plan(labels);
+          drawRaster(c, labels);
+        }
+        rendered = { source, quality: z > nativeZoom ? `原生 ${nativeZoom} 级放大` : display === detail ? '高清' : '标准' };
+        break;
+      }
+      for (const batch of [jobs, retries]) {
+        for (const cell of batch.values()) {
+          if (loads.size >= MAX_CONC) break;
+          requestTile(cell);
+        }
+      }
+      return { rendered, waiting };
+    }
+
+    function showBaseStatus(rendered, waiting) {
+      const source = rendered?.source;
+      const hasOverlay = !!source?.overlay;
+      if (overlayCheck.disabled === hasOverlay) overlayCheck.disabled = !hasOverlay;
+      const selected = sources.get(view.src);
+      let status = `底图 ${source?.name || sources.get('offline').name}`;
+      if (rendered) {
+        status += ` · ${rendered.quality}`;
+        if (source.id !== view.src) status += ' · 已回退';
+      } else if (view.src !== 'offline') {
+        if (catalogState === 'loading') status += ' · 读取图源目录';
+        else if (catalogState === 'error') status += ' · 图源目录读取失败';
+        else status += waiting ? ' · 正在加载' : ' · 在线瓦片不可用';
+      }
+      if (missingKey(selected)) status += ' · 所选图源未配置密钥';
+      setText(statusEl, status);
+      const attribution = source?.attribution || '';
+      const url = source?.attributionUrl || '';
+      const linkable = attribution && /^https?:\/\//i.test(url);
+      if (linkable) {
+        if (attributionLink.getAttribute('href') !== url) {
+          attributionLink.href = url;
+          attributionLink.target = '_blank';
+          attributionLink.rel = 'noopener noreferrer';
+        }
+        setText(attributionLink, attribution);
+      } else if (attribution) setText(attributionText, attribution);
+      const textOnly = !!attribution && !linkable;
+      if (attributionLink.hidden === !!linkable) attributionLink.hidden = !linkable;
+      if (attributionText.hidden === textOnly) attributionText.hidden = !textOnly;
+    }
+
+    async function saveMapKey(clear) {
+      const provider = keyProvider.value;
+      const meta = credentials.get(provider);
+      if (!isLocal || savingKey || !meta || meta.managedByEnv) return;
+      const key = clear ? '' : keyInput.value.trim();
+      keyInput.value = '';
+      if (!clear && !key) {
+        setText(keyFeedback, '请输入新密钥');
+        keyInput.focus();
+        return;
+      }
+      savingKey = true;
+      setText(keyFeedback, clear ? '正在清除' : '正在保存');
+      updateKeyDialog();
+      try {
+        const data = await ctx.api('/api/maps/credentials', { method: 'POST', body: { provider, key } });
+        if (!alive) return;
+        const layers = new Set();
+        for (const source of sources.values()) {
+          if (source.credential !== provider) continue;
+          layers.add(source.id);
+          if (source.overlay) layers.add(source.overlay);
+        }
+        applyCatalog(data);
+        for (const [id, cancel] of loads) if (layers.has(id.split('/')[0])) cancel();
+        for (const id of tiles.keys()) if (layers.has(id.split('/')[0])) dropTile(id);
+        setText(keyFeedback, clear ? '本地密钥已清除' : '密钥已保存');
+      } catch {
+        // 服务端错误正文不进入界面或日志，避免回显提交值。
+        if (alive) setText(keyFeedback, '更新密钥失败，请重试');
+      } finally {
+        savingKey = false;
+        if (alive) updateKeyDialog();
+      }
+    }
 
     // ---------- 数据入口 ----------
     function validGnss(g) {
@@ -322,7 +631,7 @@ export default {
 
     // ---------- 绘制 ----------
     function draw() {
-      const { c, w, h } = fitCanvas(cv);
+      const { c, w, h, k } = fitCanvas(cv);
       if (w < 20 || h < 20) return;
       const light = ctx.theme() === 'light';
       const z = view.zoom, n = Math.pow(2, z);
@@ -337,25 +646,9 @@ export default {
       c.fillStyle = light ? '#dfe8f2' : '#0a101c';
       c.fillRect(0, 0, w, h);
 
-      // 可见瓦片网格（x 环绕，y 夹在墨卡托范围内）；wanted 每帧重建，队列据此丢弃视野外任务
-      wanted = new Set();
-      const x0 = Math.floor((cx - w / 2) / 256), x1 = Math.floor((cx + w / 2) / 256);
-      const y0 = Math.max(0, Math.floor((cy - h / 2) / 256));
-      const y1 = Math.min(n - 1, Math.floor((cy + h / 2) / 256));
-      let visible = 0, loaded = 0, failed = 0;
-      for (let ty = y0; ty <= y1; ty++) {
-        for (let tx = x0; tx <= x1; tx++) {
-          const wx = ((tx % n) + n) % n;
-          const t = getTile(view.src, z, wx, ty);
-          visible++;
-          if (t.ok) { c.drawImage(t.img, tx * 256 + ox, ty * 256 + oy, 256, 256); loaded++; }
-          else if (t.failed) failed++;
-        }
-      }
-      // 离线判定：全部可见瓦片都失败（服务端无缓存且上游不可达 → 404）
-      offline = visible > 0 && loaded === 0 && failed >= visible;
-      badge.hidden = !offline;
-      if (offline) drawGraticule(c, w, h, z, ox, oy, light);
+      const { rendered, waiting } = renderBase(c, { z, cx, cy, w, h, ox, oy }, k);
+      if (!rendered) drawGraticule(c, w, h, z, ox, oy, light);
+      showBaseStatus(rendered, waiting);
 
       const cp = currentPos();
       const mpp = 156543.03392 * Math.cos(view.lat * D2R) / n;  // 米/像素
@@ -431,16 +724,6 @@ export default {
       }
 
       drawScale(c, w, h, mpp, light);
-      // 底图署名（OSM / Esri 使用政策要求）：仅在有瓦片画出时显示
-      if (loaded > 0) {
-        c.font = '9px "Segoe UI",sans-serif';
-        const txt = ATTRIB[view.src] || '';
-        const tw = c.measureText(txt).width;
-        c.fillStyle = light ? 'rgba(255,255,255,.75)' : 'rgba(7,11,20,.6)';
-        c.fillRect(w - tw - 8, h - 13, tw + 8, 13);
-        c.fillStyle = light ? 'rgba(22,35,58,.85)' : 'rgba(233,238,251,.8)';
-        c.fillText(txt, w - tw - 4, h - 3);
-      }
 
       // 空态：fix<2 或无 func 48（home 与网格照画）
       const fix = lastGnss && Number.isFinite(lastGnss.gps_fix) ? lastGnss.gps_fix : null;
@@ -548,8 +831,11 @@ export default {
     };
     document.addEventListener('visibilitychange', onVis);
     const onOnline = () => {
-      // 浏览器报告恢复在线：失败瓦片立即到期重试（缓存命中的不动）
-      for (const t of tiles.values()) { if (t.failed) { t.retryAt = 0; t.tries = 0; } }
+      // 浏览器恢复联网时立即重试失败项，保留已解码的瓦片。
+      for (const tile of tiles.values()) {
+        if (tile.retryAt !== undefined) { tile.retryAt = 0; tile.tries = 0; }
+      }
+      if (catalogState === 'error') loadCatalog();
       dirty = true;
     };
     const onOffline = () => { dirty = true; };
@@ -655,12 +941,14 @@ export default {
     cv.addEventListener('wheel', onWheel, { passive: false });
     cv.addEventListener('dblclick', goHome);
 
+    const bar = el.querySelector('.map-bar');
     const onBar = (ev) => {
-      const sb = ev.target.closest('.map-src button');
-      if (sb) {
-        view.src = sb.dataset.s;
-        srcBtns.forEach((b) => b.classList.toggle('on', b === sb));
-        dirty = true;
+      if (ev.target === keysBtn) {
+        const credential = sources.get(view.src)?.credential;
+        if (credentials.has(credential) && !savingKey) keyProvider.value = credential;
+        setText(keyFeedback, '');
+        updateKeyDialog();
+        keysDialog.showModal();
         return;
       }
       const act = ev.target.closest('[data-act]');
@@ -669,7 +957,35 @@ export default {
       else if (act.dataset.act === 'zout') zoomAt(cv.clientWidth / 2, cv.clientHeight / 2, -1);
       else if (act.dataset.act === 'follow') setFollow(!view.follow);
     };
-    el.querySelector('.map-bar').addEventListener('click', onBar);
+    const onPreference = (ev) => {
+      if (ev.target === sourceSelect) {
+        view.src = sourceSelect.value;
+        for (const cancel of loads.values()) cancel();
+      } else if (ev.target === qualitySelect) {
+        view.quality = qualitySelect.value;
+        for (const cancel of loads.values()) cancel();
+      } else if (ev.target === fallbackCheck) view.fallback = fallbackCheck.checked;
+      else if (ev.target === overlayCheck) view.overlay = overlayCheck.checked;
+      else return;
+      savePreferences();
+    };
+    const onKeyProvider = () => {
+      keyInput.value = '';
+      setText(keyFeedback, '');
+      updateKeyDialog();
+    };
+    const onKeyAction = (ev) => {
+      if (ev.target.dataset.keyAct === 'close') keysDialog.close();
+      if (ev.target === keyClear) saveMapKey(true);
+    };
+    const onKeySubmit = (ev) => { ev.preventDefault(); saveMapKey(false); };
+    const onKeyClose = () => { keyInput.value = ''; };
+    bar.addEventListener('click', onBar);
+    bar.addEventListener('change', onPreference);
+    keyProvider.addEventListener('change', onKeyProvider);
+    keysForm.addEventListener('click', onKeyAction);
+    keysForm.addEventListener('submit', onKeySubmit);
+    keysDialog.addEventListener('close', onKeyClose);
 
     const ro = new ResizeObserver(() => { dirty = true; });
     ro.observe(stage);
@@ -679,8 +995,10 @@ export default {
     window.addEventListener('theme', onTheme);
 
     const off = ctx.onTick(ingest);
-    // 断链时没有 tick：每秒置脏一次，让「数据过期」标记能显示出来
+    // 断链时每秒刷新一次数据过期状态，并让退避到期的瓦片进入请求队列。
     const staleTimer = setInterval(() => { dirty = true; }, 1000);
+    updateSourceOptions();
+    loadCatalog();
     backfill();
     draw();
 
@@ -688,9 +1006,17 @@ export default {
       alive = false;
       off();
       clearInterval(staleTimer);
-      clearInterval(retryTimer);
-      queue.length = 0;
+      for (const cancel of loads.values()) cancel();
+      tiles.clear();
+      keyInput.value = '';
+      if (keysDialog.open) keysDialog.close();
       cancelAnimationFrame(raf);
+      bar.removeEventListener('click', onBar);
+      bar.removeEventListener('change', onPreference);
+      keyProvider.removeEventListener('change', onKeyProvider);
+      keysForm.removeEventListener('click', onKeyAction);
+      keysForm.removeEventListener('submit', onKeySubmit);
+      keysDialog.removeEventListener('close', onKeyClose);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);

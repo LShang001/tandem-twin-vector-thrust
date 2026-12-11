@@ -1,6 +1,6 @@
 [package]
 name = "linkhub-desktop"
-version = "0.7.0"
+version = "0.7.1"
 description = "UniGNC LinkHub 桌面壳：窗口即服务生命周期"
 edition = "2021"
 
