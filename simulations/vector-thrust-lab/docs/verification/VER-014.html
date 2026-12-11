@@ -697,14 +697,13 @@ GNSS 速度差分就读它，必报
 验重连时立刻炸出来。</p>
 <h2 id="复现步骤">复现步骤</h2>
 <div class="sourceCode" id="cb8"><pre
-class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 板子接荣耀本 COM13；先复位（pio upload 后有时停在 halt）</span></span>
+class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 从仓库根目录运行。板子接主机 COM13；先复位（pio upload 后有时停在 halt）</span></span>
 <span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
 <span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
 <span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cd</span> D<span class="op">:</span>\tandem-twin-vector-thrust</span>
-<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
 <p>连跑两次不需要复位：第一次结束时 <code>close()</code> 会发
 <code>hil off</code> 并读回 <code>HIL OFF</code> 确认，第二次
 <code>open()</code> 的开头也会先补发一次以防上次异常退出。</p>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-06 05:07</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-11 08:30</footer></article></body>
 </html>
