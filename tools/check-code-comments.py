@@ -50,6 +50,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 EXTS = {".mjs", ".js", ".py", ".cpp", ".h", ".hpp", ".cc"}
 
+CHECKED_LIBRARY_PREFIXES = (
+    "TandemVec_FCS/lib/ImuAbstraction/src/",
+    "TandemVec_FCS/lib/UniGNC_Core/src/",
+    "TandemVec_FCS/lib/navigation-main/src/",
+)
+
 # 纳入检查的路径前缀（GOV-004 §2.1）
 INCLUDE_PREFIXES = (
     "simulations/vector-thrust-lab/",
@@ -58,7 +64,7 @@ INCLUDE_PREFIXES = (
     "TandemVec-EKF-Report/sim/",
     "TandemVec_FCS/src/",
     "TandemVec_FCS/include/",
-    "TandemVec_FCS/lib/navigation-main/src/",
+    *CHECKED_LIBRARY_PREFIXES,
     "TandemVec_FCS/test_host/",
     "TandemVec_FCS/GCS/",
     "TandemVec_FCS/tools/",
@@ -77,6 +83,7 @@ AREAS = {
         "TandemVec_FCS/src/navigation_task.",
         "TandemVec_FCS/src/sensor_imu.",
         "TandemVec_FCS/src/math_utils.h",
+        "TandemVec_FCS/lib/ImuAbstraction/src/",
         "TandemVec_FCS/include/ins_",
         "TandemVec_FCS/include/QuaternionMath.h",
         "TandemVec_FCS/include/Quat4f.h",
@@ -85,6 +92,11 @@ AREAS = {
         "TandemVec_FCS/include/ComplementaryFilter.h",
         "TandemVec_FCS/include/IMU_AutoCalibrator.h",
         "TandemVec_FCS/include/GeoDisplacement.h",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/ins_",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/Quat4f.h",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/VerticalKF",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/HorizontalKF.h",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/ComplementaryFilter.h",
     ),
     "fw-control": (
         "TandemVec_FCS/src/flight_control.",
@@ -92,6 +104,7 @@ AREAS = {
         "TandemVec_FCS/include/ControlUnits.h",
         "TandemVec_FCS/include/IncrementalPID.h",
         "TandemVec_FCS/include/PositionPID.h",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/PositionPID.h",
         "TandemVec_FCS/include/RcCurve.h",
         "TandemVec_FCS/include/InertiaDecoupling.h",
         "TandemVec_FCS/include/AirframeModel.h",
@@ -116,6 +129,7 @@ AREAS = {
         "TandemVec_FCS/include/StatusLED.h",
         "TandemVec_FCS/include/Ws2812AppStatus.h",
         "TandemVec_FCS/include/MedianFilter.h",
+        "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/MedianFilter.h",
         "TandemVec_FCS/include/DETA100_module.h",
         "TandemVec_FCS/analyze_ano.",
     ),
@@ -146,11 +160,11 @@ THEORY_GLOBS = (
     "TandemVec_FCS/src/math_utils.h",
     "TandemVec_FCS/include/AirframeModel.h",
     "TandemVec_FCS/include/QuaternionMath.h",
-    "TandemVec_FCS/include/Quat4f.h",
-    "TandemVec_FCS/include/PositionPID.h",
-    "TandemVec_FCS/include/VerticalKF.h",
-    "TandemVec_FCS/include/VerticalKF_2State.h",
-    "TandemVec_FCS/include/HorizontalKF.h",
+    "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/Quat4f.h",
+    "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/PositionPID.h",
+    "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/VerticalKF.h",
+    "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/VerticalKF_2State.h",
+    "TandemVec_FCS/lib/UniGNC_Core/src/UniGNC/HorizontalKF.h",
     "TandemVec_FCS/include/InertiaDecoupling.h",
     "TandemVec_FCS/include/TVC_Control_",
     "TandemVec_FCS/include/TandemVec_ADRC.h",
@@ -248,7 +262,7 @@ def excluded(rel: str) -> bool:
     # 隐藏工具目录（.dsh-ops/.reasonix 等）不属于工程代码
     if any(p.startswith(".") for p in parts[:-1]) or parts[0].startswith("."):
         return True
-    if "TandemVec_FCS/lib/" in rel and "navigation-main/src/" not in rel:
+    if rel.startswith("TandemVec_FCS/lib/") and not rel.startswith(CHECKED_LIBRARY_PREFIXES):
         return True
     if rel.endswith("parameters.mjs") or rel.endswith("standalone.html"):
         return True

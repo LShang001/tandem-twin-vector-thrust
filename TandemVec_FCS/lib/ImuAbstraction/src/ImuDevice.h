@@ -3,7 +3,7 @@
  * @module  传感器库 / IMU 型号无关抽象接口（ImuAbstraction）
  * @brief   为多款 6 轴 IMU 提供统一读取接口，屏蔽寄存器架构差异
  * @details 本文件只定义接口与配置类型，**不包含任何具体芯片实现，也不 include
- *          任何芯片头文件**。具体后端分别位于各自芯片库内：
+ *          任何芯片头文件**，也无需 Arduino 或 SPI 头文件。具体后端分别位于各自芯片库内：
  *            - lib/ICM42688/src/ICM42688_ImuDevice.{h,cpp}
  *            - lib/ICM45686/src/ICM45686_ImuDevice.{h,cpp}
  *          装配（根据编译期宏选择后端）由固件的 src/imu_factory.cpp 完成。
@@ -36,8 +36,7 @@
  */
 #pragma once
 
-#include <Arduino.h>
-#include <SPI.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /**
@@ -121,12 +120,10 @@ struct ImuConfig
  *
  * 使用约定（与 sensor_imu.cpp 既有流程一致）：
  *   1. `begin(cfg)` 初始化并应用配置；返回 0 成功、负值失败（见各后端错误码）。
- *   2. `dataReady()` 返回 1 表示有新样本；随后用 accX()..gyrZ() 取值。
- *   3. 全部方法须在同一任务上下文调用，**不保证线程安全**（本工程为 2kHz 调度
- *      任务内调用，且与 200Hz 导航任务串行）。
- *
- * 设计约束：本层刻意不提供 FIFO/中断/APEX 等高级能力——飞控当前用的是
- * 轮询 UI 寄存器路径。若将来改用 FIFO，应扩展接口而不是让上层直接接触芯片库。
+ *   2. 轮询用 `dataReady()` 和 accX()..gyrZ()；有 FIFO 的后端可用
+ *      `enableFifo()` 和 `readFifo()`。不支持的可选操作返回 -1。
+ *   3. 接口不保证线程安全。调用方负责串行访问设备；使用 ISR 采样时，
+ *      由应用把样本移交给消费者，并协调设备配置或复位与采样的互斥。
  *
  * @note ★ 关于 ICM45686 库里自带的 ICM45686FlightAdapter（2026-10-31 决策）：
  *       它同样是一层"飞控适配"，与本接口职责重叠，但**刻意没有采用**，原因：
@@ -155,7 +152,6 @@ public:
   /// 初始化芯片并应用 cfg。返回 0 成功；负值见后端错误码定义。
   virtual int begin(const ImuConfig &cfg) = 0;
 
-  /// 轮询数据就绪。返回 1 表示有新样本可取。
   /// 可选 FIFO 能力：默认不支持（返回 -1）；支持的后端返回 >=0。
   virtual int enableFifo() { return -1; }
   virtual int disableFifo() { return -1; }
@@ -170,6 +166,7 @@ public:
   virtual uint32_t batchDroppedCount() const { return 0U; }
   virtual int injectFifo(const ImuFifoSample &sample) { (void)sample; return -1; }
 
+  /// 轮询数据就绪。返回 1 表示有新样本可取。
   virtual int dataReady() = 0;
 
   /// 加速度 X/Y/Z，单位 g（芯片原生轴向，未做坐标系变换）。

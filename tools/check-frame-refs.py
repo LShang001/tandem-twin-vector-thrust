@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCAN_DIRS = [
     ROOT / "TandemVec_FCS" / "include",
     ROOT / "TandemVec_FCS" / "src",
+    ROOT / "TandemVec_FCS" / "lib" / "UniGNC_Core" / "src",
     ROOT / "TandemVec_FCS" / "test_host",
     ROOT / "simulations" / "vector-thrust-lab" / "src" / "core",
 ]

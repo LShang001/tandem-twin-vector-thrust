@@ -1,0 +1,9 @@
+{
+  "name": "UniGNC-Core",
+  "version": "0.1.0",
+  "description": "Portable sensor processing, filters, and telemetry payload encoders from UniGNC",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "headers": ["UniGNC/BaroSampleStatus.h", "UniGNC/CrsfTelemetryPayload.h", "UniGNC/PositionPID.h"]
+}

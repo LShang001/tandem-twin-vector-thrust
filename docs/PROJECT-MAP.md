@@ -125,6 +125,7 @@ TandemVec_FCS/
 │   ├── 传感器/协议/            # DETA100_module、AnoVars
 │   └── 历史/                  # TVC_Control_Geometric、TVC_Control_3rdOrder_Poly（已弃用）
 ├── lib/                        # 第三方/本地库（1100+ 文件）
+│   ├── UniGNC_Core            # 可独立安装的传感器处理、算法与协议组件
 │   ├── MAVLink、eigen、navigation-main、ublox-main、units   # 协议/数学/导航
 │   ├── ICM42688、DPS310-Pressure-Sensor、IST8310、QMC5883L、MagSensor、MagCal、
 │   │   LQS48_Flow、MTF02P                                   # 传感器
@@ -167,10 +168,9 @@ TandemVec_FCS/
 └── .pio/                       # PlatformIO 构建目录（1181 文件，产物，勿手改）
 ```
 
-复用 CRSF 传感器净荷编码时，可直接包含 `TandemVec_FCS/include/CrsfTelemetryPayload.h`。
-它只依赖标准 C++，按接口参数的单位生成固定长度字节数组。`ElrsFlightModeText.h`
-提供 UniGNC 的模式文本与固定长度净荷。发送端负责帧类型、CRC 和传输，
-本固件由 `elrs_telemetry.cpp` 对接 Serial1 和调度器。
+公共组件的实现位于 `lib/UniGNC_Core/src/UniGNC/`，固件 `include/` 中的同名兼容头转发到该实现。
+跨项目接法、器件库依赖和后续迁移顺序见 [UniGNC Core](../TandemVec_FCS/lib/UniGNC_Core/README.md)。
+例如 CRSF 净荷编码可直接包含 `<UniGNC/CrsfTelemetryPayload.h>`，由调用方选择传输层。
 
 ## 5. 文档 `docs/`
 
