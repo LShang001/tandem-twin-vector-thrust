@@ -83,7 +83,7 @@ def python_values() -> dict[str, str]:
         "rc_hex": P.build_up_rc([1500] * 4 + [1800] + [1500] * 11).hex().upper(),
         "gnss_hex": P.build_up_gnss(0.5, 1.9, 100.0, (0.0, 0.0, 0.0)).hex().upper(),
         # CRSF 通道帧直接取 build_up_crsf 的内层 26 字节
-        "crsf_hex": P.build_up_crsf([1500] * 16)[4:30].hex().upper(),
+        "crsf_hex": P.build_up_crsf([1500, 1500, 1000, 1500, 988] + [1500] * 11)[4:30].hex().upper(),
         "baro_hex": P.build_up_baro(3.25).hex().upper(),
     }
 

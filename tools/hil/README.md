@@ -129,7 +129,7 @@ py -3.12 tools/hil/check_hil_link.py
 py -3.12 tools/hil/check_proto_parity.py
 ```
 
-它编译 `hil_link.h` 取 5 个 CRC 用例与上下行整帧 hex，与 `hil_proto.py` 逐字节比对。判据是 7 项全等 + 帧长正确（上行 60 hex、下行 92 hex）。改坏任一侧即 FAIL。
+它编译 `hil_link.h`，将 CRC 用例和 IMU、遥控、GNSS、CRSF、气压等帧与 Python 实现逐字节比对。判据为 11 项一致且各帧长度正确。CRSF 用 CH3=1000、CH5=988 的非对称样本校验低位优先编码。`TandemVec_FCS/test_host/test_crsf_parse.cpp` 再用固件接收解析器验证通道解码、300 ms 超时边界及复链。
 
 **这个脚本会自己揭穿两类假绿**：
 
@@ -156,7 +156,7 @@ py -3.12 tools/hil/hil_runner.py --port COM10 --mode closedloop --seconds 20 --a
 
 **`--arm` 很重要**：不加则 CH5 保持上锁，飞控不会进控制分支。加上后注入 CH5=1800，飞控按真实解锁判据走。
 
-其它参数：`--throttle`（CH3 油门）、`--mode-ch`（CH7 模式）、`--rc-hz`（遥控注入频率，默认 50）、`--plant dll|simple`（默认 dll）、`--gnss`（注入 GNSS）、`--gnss-hz`（默认 10）、`--origin 纬度,经度,高度`（起飞点，默认长沙附近）。
+其它参数：`--throttle`（CH3 油门）、`--mode-ch`（CH7 模式）、`--rc-hz`（遥控注入频率，默认 50）、`--rc-proto custom|crsf`（默认 `custom` 直接注入通道值，`crsf` 经过真实接收解析器）、`--plant dll|simple`（默认 dll）、`--gnss`（注入 GNSS）、`--gnss-hz`（默认 10）、`--origin 纬度,经度,高度`（起飞点，默认长沙附近）。
 
 **`--gnss` 从 plant 真值反算 LLA**：把 NED 位移按球近似换成经纬高（`R=6371 km`）。只在几十米量级内可信，跨公里或长时程要换 WGS84 正解——别拿球近似当导航精度基准。
 
@@ -181,4 +181,4 @@ hil off     # 回 DBG 文本控制台
 
 - **Serial4 全程不碰**：它接真实设备（GNSS/DETA100），HIL 只用 Serial8。
 - **plant 默认用 fw_sil 同款**：`plant_dll.cpp` 直接编译固件的 `SilBody6Dof` 与 `computeWrench`，与 SIL 逐位同源；`--plant simple` 才用内置简化模型。5° 开环摆角在 1 秒内会把 0.7 kg / Ix=0.0021 的机体滚到 150° 以上，属真实物理响应，不是 plant 发散。
-- **未实测**：协议、固件编译、plant 物理量级、协议一致性都已验证，但本机无板子连接，**实机链路与真实闭环仍待验证**。未验证项不能当已验证。
+- **台架覆盖**：共轴 STM32H743 已在锁定状态下验证 Serial8 注入、真实 CRSF 解析、停发断链、复链和退出再进入。共轴机型匹配的硬件闭环、ELRS 空口与 Serial1 实接收、飞行验证仍待完成。见 [VER-014 台架记录](../../docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md)。

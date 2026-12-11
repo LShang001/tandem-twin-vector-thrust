@@ -423,7 +423,7 @@ def main(argv):
         port = cands[0]
 
     print(f"HIL 台架 {args.mode}，{port} @ {args.baud}，{args.seconds}s，{args.rate}Hz")
-    r = HilRunner(port, args.baud)
+    r = HilRunner(port, args.baud, rc_proto=args.rc_proto)
     if not r.open():
         print("进入 HIL 模式失败，退出")
         return 1

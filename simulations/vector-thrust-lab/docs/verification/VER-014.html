@@ -98,6 +98,79 @@
 <body><article><a class="back" href="../index.html">← 返回文档中心</a>
 <h1 id="hil-实机验证记录2026-12-05">HIL 实机验证记录（2026-12-05）</h1>
 <p>目标：验证 Serial8 硬件在环台架在真实飞控板上跑通完整链路。</p>
+<h2 id="2026-12-11-输入模块拆分后的断动力复验">2026-12-11
+输入模块拆分后的断动力复验</h2>
+<p>在荣耀电脑 COM13（4 Mbaud）上，以 STM32H743 和
+<code>CoaxialVTVL_ICM45686</code> 复验主固件内的 GNSS、IMU
+初始化和遥控接收机拆分（<code>56c3b2bc</code>）。台架推进动力物理断开。CMSIS-DAP
+烧录前备份 Bank1，OpenOCD 回读验证通过，启动日志确认
+ICM-45686、IST8310、DPS310 及 UBX 921600 配置成功。</p>
+<p>正常采样时，ICM-45686 为 1600 Hz，两次 <code>health</code>
+快照的样本年龄分别为 526 µs、581 µs，环形缓冲丢帧为 0。真实 GNSS 获得 3D
+定位、12 星，累计 1049 对 PVT/EOE，校验错误和队列溢出均为 0。Serial1 的
+ELRS 检查读得 0 字节、0 帧。</p>
+<p>首次 CRSF 原始帧注入发现，上位机按高位优先组帧，将锁定指令 CH5=988
+解为 1769，导致软件解锁；停发全部 CRSF 帧时，HIL
+中停用的真实串口轮询也使 CRSF 超时检查停摆。该轮退出 HIL
+后复位飞控。修正后，上位机按接收解析器的低位优先位序组帧，命令行将
+<code>--rc-proto</code> 传给运行器，HIL 在无新 CRSF
+字节时继续检查原解析器超时。修正版 ELF 的 SHA-256 为
+<code>20426f0a1c3ea093fcd36f1532aa0725e0806d993398c2453b867cf3e2271d4e</code>，烧录回读通过。</p>
+<p>台架连续运行两轮，轮次之间无需复位。每轮保持 IMU 200 Hz、GNSS 10
+Hz、气压 50 Hz，Serial8 上的 CRSF 原始通道帧按 50 Hz 发送。CH5/CH3/CH7
+下发值为 988/1000/1500。下表为第一轮回读。</p>
+<table>
+<thead>
+<tr>
+<th>阶段</th>
+<th style="text-align: right;">持续</th>
+<th style="text-align: right;">CRSF 发帧</th>
+<th style="text-align: right;">下行状态帧</th>
+<th>CH5/CH3/CH7（µs）</th>
+<th>链路 / 解锁</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>正常注入</td>
+<td style="text-align: right;">5 s</td>
+<td style="text-align: right;">250</td>
+<td style="text-align: right;">250</td>
+<td>987 / 999 / 1499</td>
+<td>在线 / 锁定</td>
+</tr>
+<tr>
+<td>单独停发 CRSF</td>
+<td style="text-align: right;">1.5 s</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">75</td>
+<td>988 / 988 / 988</td>
+<td>断链 / 锁定</td>
+</tr>
+<tr>
+<td>恢复 CRSF</td>
+<td style="text-align: right;">2 s</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">100</td>
+<td>987 / 999 / 1499</td>
+<td>在线 / 锁定</td>
+</tr>
+</tbody>
+</table>
+<p>两轮均回读到注入气压高度 0.30 m，两路电机输出在所收状态帧中始终为
+0%，下行 CRC 错误为 0。每轮收到 <code>HIL OFF</code> 应答，正常模式
+<code>health</code> 确认
+<code>veh=CoaxialVTVL</code>、<code>unlock=0</code>。宿主测试用真实 CRSF
+接收解析器验证了 300 ms 仍在线、301 ms 断链及复链；协议对拍 11/11
+通过。</p>
+<p>注入 GNSS 期间，UART4 仍将真实 UBX
+历元入队，导航任务消费注入历元，真实队列累计溢出 162
+次。退出后队列清空且计数停止增长。最终复位并留在正常锁定模式，复查实际
+IMU 为约 1600 Hz、环形缓冲丢帧为 0，GNSS 定位 13 星，149 对
+PVT/EOE，校验错误及队列溢出为 0，气压可疑标记恢复为 0。</p>
+<p>本次板上验证覆盖真实 IMU、GNSS、气压计的采集，以及锁定状态下的 HIL
+链路和 CRSF 解析。ELRS 空口与 Serial1
+实接收、共轴机型匹配的板上动力学闭环、改版后实飞仍待验证。</p>
 <h2 id="环境">环境</h2>
 <table>
 <thead>
@@ -297,17 +370,16 @@ CRSF 解析器。补了 0x04 透传原始 CRSF
 公开入口，逐字节逻辑与 handleSerialIn() 一致（只换数据源），末尾同样跑
 checkPacketTimeout() / checkLinkDown()。正常飞行路径不受影响，仍只走
 loop() -&gt; handleSerialIn() -&gt; _port.read()。</p>
-<h3 id="对拍">对拍</h3>
-<p>crsf_hex 逐字节一致：</p>
-<p><code>C818167BEF7DEFBDF7BEF7DEFBDF7BEF7DEFBDF7BEF7DEFBDF5D</code></p>
-<p>协议一致性验证从 9 项扩到 10 项。PWM 988→172、2012→1810、中位
-1500→991，与固件 sendCrsfRcChannels 同一公式。</p>
-<h3 id="实测">实测</h3>
-<p><code>python tools\hil\hil_runner.py --port COM13 --mode closedloop --seconds 10 --arm --gnss --rc-proto crsf</code></p>
-<p><code>遥控注入：CH5=1800（解锁） CH3=1500 CH7=2000，50.0Hz t= 4.0s motF=63.5% motR=63.6% alt=0.52m t= 8.0s motF= 0.0% motR= 0.1% alt=0.12m 统计: IMU 1999 帧、遥控 500 帧、GNSS 100 帧、状态 511 帧、0xF1 511 帧、Serial5 1022 帧、CRC 错 0</code></p>
-<p>解锁生效（电机 0% → 63.5%）就证明 aw_rc_values 是被 CRSF
-解析器写入的——解析失败时该数组不会被写，isLinkUp
-也起不来，飞控不会进控制分支。</p>
+<h3 id="当时的对拍与闭环记录">当时的对拍与闭环记录</h3>
+<p>早期对拍沿用了 <code>sendCrsfRcChannels</code>
+的高位优先位序。两侧生成了相同字节，但与固件接收解析器的低位优先位序不符。早期闭环命令虽然指定
+<code>--rc-proto crsf</code>，运行器实际使用默认的 0x02
+通道注入。下列数据只能说明 0x02 路径进入控制分支。原始帧路径的验证以
+2026-12-11 台架复验为准。</p>
+<pre class="text"><code>遥控注入：CH5=1800（解锁） CH3=1500 CH7=2000，50.0Hz
+t= 4.0s motF=63.5% motR=63.6% alt=0.52m
+t= 8.0s motF= 0.0% motR= 0.1% alt=0.12m
+统计: IMU 1999 帧、遥控 500 帧、GNSS 100 帧、状态 511 帧、0xF1 511 帧、Serial5 1022 帧、CRC 错 0</code></pre>
 <h2
 id="定高闭环查到真正根因是静止零位移伪量测">定高闭环：查到真正根因是「静止零位移伪量测」</h2>
 <p>前一轮把气压观测整块跳过、让 st_alt 跟随 plant 之后，油门仍会在 0% 与
@@ -439,9 +511,10 @@ CrsfSerial::checkLinkDown() 触发 linkDownCallback() → isLinkUp=false
 的注入<strong>交替覆盖</strong>，净效果是 CH3 长期为 988 → 油门恒 0 →
 飞控不进控制分支 → 高度纹丝不动 → 气压观测也因 EKF
 未收敛而不触发，看起来像「EKF 不工作」。</p>
-<p><strong>修法</strong>：HIL 模式跳过 cInputPoll()。HIL 的链路状态由
-g_hil_last_rc_ms 超时兜底管理；0x04 CRSF 透传路径在 injectBytes()
-内自己跑 checkPacketTimeout/checkLinkDown，不会漏掉断链检测。</p>
+<p><strong>修法</strong>：HIL 期间跳过 <code>rcInputPoll()</code>。0x02
+直接通道注入用 <code>g_hil_last_rc_ms</code> 判断超时。0x04 原始 CRSF
+注入沿用 CRSF 解析器的超时规则，2026-12-11
+补齐了无新字节期间的超时轮询。</p>
 <h3 id="修后实测-3">修后实测</h3>
 <p>` t(s) plant_d est_h baro innov ratio fusd velD velUp thr% 2.5 -0.15
 +0.17 +0.13 -0.03 0.00 1 -0.78 +0.78 30.9 4.6 -1.15 +1.25 +1.15 -0.10
@@ -696,14 +769,14 @@ GNSS 速度差分就读它，必报
 <code>--gnss</code>，所以一直没暴露；本轮加 <code>--gnss</code>
 验重连时立刻炸出来。</p>
 <h2 id="复现步骤">复现步骤</h2>
-<div class="sourceCode" id="cb8"><pre
-class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 从仓库根目录运行。板子接主机 COM13；先复位（pio upload 后有时停在 halt）</span></span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
-<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
-<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre
+class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 从仓库根目录运行。板子接主机 COM13；先复位（pio upload 后有时停在 halt）</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>openocd <span class="op">-</span>f interface<span class="op">/</span>cmsis-dap<span class="op">.</span><span class="fu">cfg</span> <span class="op">-</span>f target<span class="op">/</span>stm32h7x<span class="op">.</span><span class="fu">cfg</span> `</span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>        <span class="op">-</span>c <span class="st">&quot;adapter speed 100; init; reset run; shutdown&quot;</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>python tools\hil\hil_runner<span class="op">.</span><span class="fu">py</span> <span class="op">--</span>port COM13 <span class="op">--</span>mode closedloop <span class="op">--</span>seconds <span class="dv">12</span> <span class="op">--</span>arm <span class="op">--</span>gnss</span></code></pre></div>
 <p>连跑两次不需要复位：第一次结束时 <code>close()</code> 会发
 <code>hil off</code> 并读回 <code>HIL OFF</code> 确认，第二次
 <code>open()</code> 的开头也会先补发一次以防上次异常退出。</p>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-11 08:30</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-11 22:24</footer></article></body>
 </html>

@@ -859,6 +859,7 @@ bool readIMUData()
 
 void handleImuTask()
 {
+  static bool hil_crsf_active = false;
   // HIL 模式：不读硬件 IMU，改用 Serial8 注入的数据写 icm_*/IMU_Packet。
   // 注入点选这两个量，是因为 handleNavigationSystem 从这里取 IMU 喂 EKF，
   // 所以固件导航、控制、状态估计全部真实参与，不是旁路。
@@ -880,6 +881,7 @@ void handleImuTask()
       g_hil_last_gnss_ms = 0U;
       g_hil_last_baro_ms = 0U;
       isLinkUp = false;  // 退出即断链，等真实接收机重新建立
+      hil_crsf_active = false;
       hil_link::resetParser();
       Serial8.println(F("[DBG] HIL OFF (text command on Serial8)"));
       return;
@@ -912,6 +914,7 @@ void handleImuTask()
         raw_rc_values[i] = f.rc.ch[i];
       }
       isLinkUp = true;
+      hil_crsf_active = false;
       g_hil_last_rc_ms = now_ms;
     }
     if (f.crsf.valid)
@@ -921,6 +924,12 @@ void handleImuTask()
       // packetChannels → raw_rc_values + isLinkUp）。与 0x02 直接写通道的区别是：
       // 0x02 只验证「通道值进得去」，0x04 连解析器本身一起验。
       crsf.injectBytes(f.crsf.bytes, f.crsf.len);
+      hil_crsf_active = true;
+    }
+    else if (hil_crsf_active)
+    {
+      // 串口轮询在 HIL 中停用；没有新字节时仍要执行 CRSF 的原有超时检查。
+      crsf.injectBytes(nullptr, 0);
     }
     if (f.baro.valid)
     {
@@ -984,6 +993,7 @@ void handleImuTask()
     }
     return;
   }
+  hil_crsf_active = false;
 
 #ifdef BFS_IMU_ISR_RING
   // 采样/处理由 2k ISR 捕获、Navigation 每5ms排空；本任务不再抢消费。

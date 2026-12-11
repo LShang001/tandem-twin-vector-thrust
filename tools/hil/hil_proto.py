@@ -88,7 +88,7 @@ def build_up_rc(ch: list[int]) -> bytes:
 # ---------------------------------------------------------------- CRSF 组帧
 # CRSF 通道帧（RC_CHANNELS_PACKED，0x16）：
 #   0xC8 | LEN(=24) | TYPE(0x16) | payload 22B | CRC8-DVB-S2
-# payload 是 16 通道 × 11 bit 的位流，高位在前（大端位序）。
+# payload 是 16 通道 × 11 bit 的位流，低位先出，与真实 CrsfSerial 解码一致。
 # 通道值域 172–1811 对应 PWM 988–2012 µs，映射公式与固件 sendCrsfRcChannels 一致。
 CRSF_SYNC_BYTE = 0xC8
 CRSF_TYPE_RC_CHANNELS = 0x16
@@ -132,21 +132,17 @@ def build_up_crsf(channels) -> bytes:
     ch = list(channels)[:16]
     ch += [1500] * (16 - len(ch))
 
-    # 22B 位流：每通道 11 bit，高位先出（大端位序）
+    # 22B 位流：每通道 11 bit，从最低有效位开始发送。
     acc = 0
     nbits = 0
     payload = bytearray()
     for pwm in ch:
-        acc = (acc << 11) | pwm_to_crsf(pwm)
+        acc |= pwm_to_crsf(pwm) << nbits
         nbits += 11
         while nbits >= 8:
+            payload.append(acc & 0xFF)
+            acc >>= 8
             nbits -= 8
-            payload.append((acc >> nbits) & 0xFF)
-    if nbits > 0:
-        payload.append((acc << (8 - nbits)) & 0xFF)
-    while len(payload) < 22:
-        payload.append(0)
-    payload = payload[:22]
 
     body = bytes([CRSF_SYNC_BYTE, 24, CRSF_TYPE_RC_CHANNELS]) + bytes(payload)
     crsf_frame = body + bytes([crc8_dvb_s2(body[2:])])

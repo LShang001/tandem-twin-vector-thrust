@@ -5,7 +5,7 @@
  *          "伪合法短帧"拒收、CRC 错帧后的重同步、半帧超时清理
  * @details 方法：用 fw_sil/stub 的 HardwareSerial 注入合成字节流，驱动真实的
  *          CrsfSerial::loop()，只通过公开接口断言（通道值、计数器、链路状态）。
- *          时钟用桩里的 g_sil_time_us 虚拟推进，不依赖真实等待。
+ *          同时用 HIL 生成的非对称通道帧验证注入与超时。时钟由宿主桩虚拟推进。
  * @theory  N/A（协议解析器回归，不含算法）
  * @frame   无坐标系（纯链路协议换算：CRSF 11bit → µs，crsf*5/8+880）
  * @units   通道 µs；计数器为次数
@@ -157,6 +157,24 @@ int main()
     feed(crsf, port, makeFrame(0x16, payload, 22));
     check(crsf.channelPackets() == ch_after_junk + 1, "非法首字节后正常帧直接可解");
     check(crsf.lastFrameAddr() == 0xC8, "lastFrameAddr 记录真实帧首地址");
+
+    // 与 check_proto_parity.py 的 CRSF 样本对应：CH3=1000、CH5=988、其余中位。
+    constexpr uint8_t hil_frame[] = {
+        0xC8, 0x18, 0x16, 0xDF, 0xFB, 0xDE, 0x2F, 0xBE, 0xC7, 0x8A, 0xEF, 0x7D,
+        0xEF, 0x7B, 0xDF, 0xFB, 0xDE, 0xF7, 0xBE, 0xF7, 0xBD, 0xEF, 0x7D, 0xEF,
+        0x7B, 0xF6,
+    };
+    crsf.injectBytes(hil_frame, sizeof(hil_frame));
+    check(crsf.isLinkUp() && crsf.getChannel(3) == 999 && crsf.getChannel(5) == 987 &&
+          crsf.getChannel(7) == 1499, "HIL 非对称通道帧解码保持低油门、锁定和中位模式");
+    g_sil_time_us += 300000u;
+    crsf.injectBytes(nullptr, 0);
+    check(crsf.isLinkUp(), "原始 CRSF 注入恰好 300 ms 仍在线");
+    g_sil_time_us += 1000u;
+    crsf.injectBytes(nullptr, 0);
+    check(!crsf.isLinkUp(), "原始 CRSF 注入停止后可由空轮询触发断链");
+    crsf.injectBytes(hil_frame, sizeof(hil_frame));
+    check(crsf.isLinkUp() && crsf.getChannel(5) == 987, "原始 CRSF 注入复链仍保持锁定");
 
     std::printf("\nCRSF 解析回归：%s\n", g_fail == 0 ? "全部通过" : "存在失败");
     return g_fail == 0 ? 0 : 1;
