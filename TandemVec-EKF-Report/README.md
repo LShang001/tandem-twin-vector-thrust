@@ -68,6 +68,7 @@
   - `notes/05-仿真验证.md`（已完成：A/B/C/P0 四套件 + H 索引修正）
   - `notes/06-深读-对准与航向可观测性.md`（静基座航向不可观、MEMS 罗经、P1-5 Schmidt、P0-2 磁矢量 H）
   - `notes/07-深读-一致性与故障检测.md`（NEES/SNIS/CUSUM/GLR、状态 χ²、P1-3/P1-7）
+  - [IMF 复现核查与导航模块化](notes/08-IMF复现核查与导航模块化.md)（论文口径、脚本 A/B、可迁移的回放设计）
 - **新增仿真**：`sim/opt/upgrade_candidates.py` + `sim-data/opt/upgrade_candidates.json`
   （静态误确认、磁航向、GNSS FDI A/B；已记录负面/边界结果）；P0-3 修复对照见
   `sim-data/opt/upgrade_P0_guard.json`（SC9b 末端 51.6→11.2 m）。
