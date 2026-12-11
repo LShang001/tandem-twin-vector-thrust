@@ -94,7 +94,9 @@ inline Icm45686GnssDynamicWeightResult Icm45686ComputeGnssDynamicWeights(
   Icm45686GnssDynamicWeightResult result = {};
 
   // 最小门限：fix>=3D、卫星数达标、有有效水平精度
-  if (fix < 3 || num_sv < cfg.min_sv || h_acc <= 0.0f)
+  if (fix < 3 || num_sv < cfg.min_sv ||
+      !std::isfinite(h_acc) || !std::isfinite(v_acc) ||
+      !std::isfinite(s_acc) || !std::isfinite(p_dop) || h_acc <= 0.0f)
   {
     return result;
   }

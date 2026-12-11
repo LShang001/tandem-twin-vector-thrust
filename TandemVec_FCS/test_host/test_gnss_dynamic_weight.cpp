@@ -17,15 +17,16 @@
  * @units   位置标准差 m；速度标准差 m/s；pDOP 无量纲；fix 类型为 UBX 枚举
  * @note    本文件锁定“pDOP 缩放在 clamp 之后（缩放结果可突破 cap）”的当前语义；
  *          改顺序属行为变更，须同步 `navigation_task.cpp` 并重采 EKF 回归证据。
- * @test    S1 fix 类型/卫星数/h_acc 门控；S2 精度区间内直通；
- *          S3 噪声地板与天花板；S4 v_acc/s_acc 为 0 回退；S5 pDOP 缩放；
- *          S6 pDOP 非法值视为未提供；S7 RTK 高 fix 类型
+ * @test    S1 fix 类型/卫星数/h_acc 门控；S2 非有限精度拒绝；
+ *          S3 精度直通与噪声地板/天花板；S4 v_acc/s_acc 为 0 回退；
+ *          S5 pDOP 缩放；S6 pDOP 非正数视为未提供；S7 RTK 高 fix 类型
  * @see     TandemVec_FCS/include/ins_gnss_dynamic_weight.h、test_host/README.md
  */
 #include "../include/ins_gnss_dynamic_weight.h"
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 static int g_fail_count = 0;
@@ -79,6 +80,30 @@ int main()
     check(!r.passed_minimum, "h_acc<=0 应不通过最小门限");
     auto r2 = Icm45686ComputeGnssDynamicWeights(3, 10, -1.0f, 3.0f, 0.2f, 2.0f, cfg);
     check(!r2.passed_minimum, "h_acc<0 应不通过最小门限");
+  }
+  // ---- 非有限 GNSS 精度与 pDOP 不得进入 EKF 噪声权重 ----
+  {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float valid = 2.0f;
+    check(!Icm45686ComputeGnssDynamicWeights(3, 10, nan, valid, valid, valid, cfg)
+               .passed_minimum,
+          "h_acc=NaN 应拒绝观测");
+    check(!Icm45686ComputeGnssDynamicWeights(3, 10, inf, valid, valid, valid, cfg)
+               .passed_minimum,
+          "h_acc=Inf 应拒绝观测");
+    check(!Icm45686ComputeGnssDynamicWeights(3, 10, valid, nan, valid, valid, cfg)
+               .passed_minimum,
+          "v_acc=NaN 应拒绝观测");
+    check(!Icm45686ComputeGnssDynamicWeights(3, 10, valid, valid, inf, valid, cfg)
+               .passed_minimum,
+          "s_acc=Inf 应拒绝观测");
+    check(!Icm45686ComputeGnssDynamicWeights(3, 10, valid, valid, valid, nan, cfg)
+               .passed_minimum,
+          "pDOP=NaN 应拒绝观测");
+    check(!Icm45686ComputeGnssDynamicWeights(3, 10, valid, valid, valid, inf, cfg)
+               .passed_minimum,
+          "pDOP=Inf 应拒绝观测");
   }
   // ---- 正常输入：精度在 floor/cap 之间，直接作为 std，无 pDOP 缩放 ----
   {

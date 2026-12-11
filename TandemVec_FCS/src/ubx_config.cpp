@@ -1443,7 +1443,7 @@ bool ubxProtoOutputConfig(Uart &serial, uint8_t out_mask)
   {
     return false;
   }
-  p[16] = out_mask;
+  ubxLayout::putU2(p, ubxLayout::prt::kOutProtoMask, out_mask);
   _ubx_send(serial, 0x06, 0x00, p, 20);
   return _ubx_wait_ack(serial, 0x06, 0x00, kAckTimeoutMs);
 }
