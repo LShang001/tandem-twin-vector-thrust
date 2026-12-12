@@ -18,7 +18,7 @@ const VIEWS = {
   top: { az: -42, el: 90 },
 };
 
-function attitudeMatrix(roll, pitch, yaw) {
+export function attitudeMatrix(roll, pitch, yaw) {
   const r = roll * DEG, p = pitch * DEG, y = yaw * DEG;
   const cr = Math.cos(r), sr = Math.sin(r), cp = Math.cos(p), sp = Math.sin(p);
   const cy = Math.cos(y), sy = Math.sin(y);
@@ -157,14 +157,17 @@ const MATERIALS = {
   rim: [164, 144, 130], mouth: [22, 24, 34], gear: [161, 180, 197],
 };
 
+/** @brief AR 和画布共用安装方向与模型面片，避免两个渲染器的模型逐渐分叉。 */
+function installed([x,y,z]) { return [z,y,-x]; }
+export function visitLanderFaces(visit) {
+  for (const face of LANDER) visit(face.pts.map(installed), installed(face.n), MATERIALS[face.material]);
+}
+
 // 两个窗口共用网格、模型安装方向、材质、遮挡和光照。
 // @formula p_NED = R(roll,pitch,yaw) S p_model。@ref MOD-002 §0.2
 export function drawLander(c, pose, project, ca, sa, ce, se, scale, throttle = 0) {
   const bodyRotation = attitudeMatrix(pose.roll, pose.pitch, pose.yaw);
-  const toWorld = (point) => {
-    const installed = [point[2], point[1], -point[0]];
-    return transform(bodyRotation, installed);
-  };
+  const toWorld = (point) => transform(bodyRotation, installed(point));
   const projected = [];
   for (const face of LANDER) {
     const normal = toWorld(face.n);

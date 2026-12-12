@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LinkHub · 实时空间卡片</title>
+<link rel="stylesheet" href="css/ar.css">
+</head>
+<body>
+<header>
+  <a href="/#/telemetry" title="返回遥测波形">‹ LinkHub</a><h1>实时空间卡片</h1>
+  <span id="health" role="status">等待服务</span>
+  <button id="enter" disabled>进入 AR</button>
+</header>
+<main>
+  <section><h2>选择悬浮卡片</h2>
+    <button id="showAll" title="显示所有卡片，保留当前缩放">全部显示</button>
+    <button id="clean" aria-pressed="false" title="隐藏编辑按钮和待机指针，保留数据与告警">出镜模式</button>
+    <button id="primary" title="位置、速度、姿态与两张惯性测量卡片">核心五卡</button>
+    <button id="contrast" aria-pressed="false">强光模式</button>
+    <button id="reset">恢复默认</button>
+    <div id="choices"></div>
+  </section>
+  <div id="cards" aria-label="实时卡片预览"></div>
+  <footer><span id="hint" role="status">正在检查设备的透视能力…</span><span>拖动标题栏摆放 · − / + 单独缩放 · 松手固定</span></footer>
+  <output id="readout" aria-live="off"></output>
+</main>
+<script type="module" src="js/space/live.js"></script>
+</body></html>

@@ -679,14 +679,16 @@ export function isHidden() {
 }
 
 /** 把重绘合并到下一帧：10Hz 的 tick 不会在同一帧里把 DOM 写多遍 */
-function scheduleFlush(lastMsg) {
+function scheduleFlush() {
   if (rafPending) return;
   rafPending = true;
   requestAnimationFrame(() => {
     rafPending = false;
     if (document.hidden) return;
+    // 一帧内收到多拍时取最后一拍，避免首拍数值配上末拍时间戳。
+    const snapshot = lastMessage;
     listeners.forEach((fn) => {
-      try { fn(lastMsg); } catch (e) { console.error(e); }
+      try { fn(snapshot); } catch (e) { console.error(e); }
     });
   });
 }
@@ -791,7 +793,7 @@ function connectWS() {
     state.dbg = m.dbg || null;
     lastMessage = m;
     renderTop();
-    scheduleFlush(m);
+    scheduleFlush();
   };
 }
 // 断线或快照停发时 tick 不再到来；看门狗用最后一拍重放一次，面板借此按 isStale 置灰
@@ -807,7 +809,7 @@ export function startWS() {
       else if (!ws || ws.readyState >= WebSocket.CLOSING) scheduleConnect();
       if (!hasLiveStatus()) {
         renderTop();
-        if (lastMessage) scheduleFlush(lastMessage);
+        if (lastMessage) scheduleFlush();
       }
     }, 1500);
     document.addEventListener('visibilitychange', () => {
@@ -1227,6 +1229,10 @@ async function boot() {
   $('workspaceMenu').addEventListener('click', toggleSide);
   setupZoomControls($('sideZoom'));
   $('sideClose').addEventListener('click', toggleSide);
+  $('liveAR')?.addEventListener('click', () => {
+    closeDrawer();
+    openExternal(new URL('/ar.html', location.href).href);
+  });
   $('sideSearch').addEventListener('click', () => { closeDrawer(); openPalette(); });
   $('sideLink').addEventListener('click', () => { closeDrawer(); $('pLink').click(); });
   $('sideTop').addEventListener('click', () => {

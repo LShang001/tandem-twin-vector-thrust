@@ -1,0 +1,225 @@
+"""AR 实时遥测回归，不读日志、不访问串口或真实摄像头。
+
+@file check_live_ar.py
+@module LinkHub/实时 AR
+@brief 模拟 WebSocket 推送并验证浏览器和左右眼的实际画面。
+@details 传入 --device 指定独立 IWER 测试驱动，可用 --web 核对便携版。
+@frame 头显视野
+@units 米、秒、毫秒、像素
+"""
+import argparse
+import json
+import math
+from io import BytesIO
+from pathlib import Path
+from urllib.parse import urlsplit
+from PIL import Image
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT.parents[2] / 'tmp' / 'linkhub-ar'
+URL = 'http://localhost:17519'
+
+
+def check(browser, web, width, height, device=None):
+    page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=width < 800)
+    page.set_default_timeout(6000)
+    errors, sockets, requests = [], [], []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+    if device:
+        page.add_init_script(path=device)
+    else:
+        page.add_init_script("Object.defineProperty(navigator,'xr',{value:undefined})")
+
+    def route(r):
+        path = urlsplit(r.request.url).path
+        requests.append(path)
+        assert r.request.url.startswith(URL + '/') and r.request.method == 'GET'
+        if path == '/api/modules':
+            return r.fulfill(json={'ok':True,'enabled':['relay','monitor']})
+        if path == '/api/analysis/series':
+            now = 1800000000 + seq*.1
+            series = {}
+            for prefix,unit in [('acc','ms2'),('gyro','dps')]:
+                for i,axis in enumerate('xyz'):
+                    series[f'{prefix}_{axis}_{unit}'] = [
+                        [now-j*.01, round((i+1)*math.sin((seq*10-j)*.13+i) +
+                         (-9.8 if prefix=='acc' and i==2 else 0),3)] for j in range(300,-1,-1)]
+            return r.fulfill(json={'ok':True,'series':series})
+        file = web / path.lstrip('/')
+        if file.is_file():
+            return r.fulfill(path=file)
+        return r.fulfill(status=204)
+
+    page.route('**/*', route)
+    page.route_web_socket('**/ws', lambda ws: sockets.append(ws))
+    page.goto(URL+'/ar.html#ar')
+    health = page.locator('#health')
+    readout = page.locator('#readout')
+    expect(health).to_have_text('等待状态')
+    assert len(sockets) == 1
+    seq = 0
+
+    def feed(alt, expired=False, replay=False, alarm=False):
+        nonlocal seq
+        seq += 1
+        sockets[-1].send(json.dumps({'type':'tick','ts':1800000000 + seq*.1,
+            'status':{'running':True,'last_rx_age_ms':8,'fps':102,'modules':['monitor','relay'],
+                      'protocol':'anocom','record':{'on':True},'replay':{'on':replay}},
+            'ages':{'1':2300 if expired else 5,'8':2100 if expired else 10,
+                    '3':2200 if expired else 0,'5':10,'6':12,'7':7,'13':0,'48':18},
+            'telemetry':{'1':{'gyro_x_dps':0,'gyro_y_dps':-1.2,'gyro_z_dps':2.8,
+                              'acc_x_ms2':.2,'acc_y_ms2':-.1,'acc_z_ms2':-9.8},
+                         '8':{'rel_n_m':4*math.cos(seq*.18),'rel_e_m':4*math.sin(seq*.18),'rel_h_m':alt},
+                         '3':{'roll_deg':-8,'pitch_deg':4.6,'heading_deg':271},
+                         '5':{'alt_fu_m':alt},'6':{'flight_mode':1},
+                         '7':{'vel_n_ms':3,'vel_e_ms':4,'vel_up_ms':2.5+seq*.04},
+                         '13':{'bat_voltage_v':15.76,'bat_current_a':3.4},
+                         '48':{'gps_fix':6,'gps_sats':31}},
+            'alarms':{'active':[{'level':'crit','title':'测试告警'}] if alarm else []}}))
+
+    try:
+        feed(0)
+        expect(readout).to_contain_text('融合高度 0.0 m')
+        expect(readout).to_contain_text('地速 5.0 m/s')
+        for j in range(24):
+            feed(18+j*.3)
+            page.wait_for_timeout(45)
+        expect(readout).to_contain_text('北东上 -0.8 / -3.9 / 24.9 m')
+        expect(readout).to_contain_text('角速度 0.0 / -1.2 / 2.8')
+        expect(readout).to_contain_text('加速度 0.2 / -0.1 / -9.8')
+        assert '/api/analysis/series' in requests
+        await_waves = '''async()=>{const {snapshot}=await import('/js/space/telemetry.js');
+            const d=snapshot();return Object.values(d.waves).every(a=>a.length>=250)}'''
+        page.wait_for_function(await_waves,timeout=1250)
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        if not device:
+            expect(page.locator('#enter')).to_be_disabled()
+            page.screenshot(path=OUT/f'live-{width}.png',full_page=True)
+            expect(page.locator('article:visible')).to_have_count(11)
+            page.locator('#clean').click()
+            expect(page.locator('article button:visible')).to_have_count(0)
+            page.wait_for_timeout(160)
+            page.screenshot(path=OUT/f'film-{width}.png',full_page=True)
+            page.locator('#clean').click()
+            page.get_by_role('checkbox',name='卫星定位').uncheck()
+            expect(page.locator('article:visible')).to_have_count(10)
+            page.get_by_role('button',name='放大机体姿态').click()
+            expect(page.locator('[data-card=att] canvas')).to_have_attribute('title','机体姿态 · 110%')
+            page.locator('#contrast').click()
+            page.wait_for_timeout(140)
+            page.locator('#primary').click()
+            expect(page.locator('article:visible')).to_have_count(5)
+            page.screenshot(path=OUT/f'compact-{width}.png',full_page=True)
+            feed(57,expired=True)
+            expect(readout).to_contain_text('横滚 —')
+            expect(readout).to_contain_text('北东上 — / — / —')
+            expect(readout).to_contain_text('角速度 — / — / —')
+            expect(readout).to_contain_text('加速度 — / — / —')
+            expect(readout).to_contain_text('57.0 m')
+            feed(72,replay=True)
+            expect(health).to_contain_text('回放中')
+            expect(readout).not_to_contain_text('72.0 m')
+            feed(45,alarm=True)
+            expect(readout).to_contain_text('测试告警')
+            expect(health).to_have_text('数据停滞',timeout=2700)
+            expect(readout).not_to_contain_text('45.0 m')
+            feed(82)
+            expect(readout).to_contain_text('82.0 m')
+        else:
+            expect(page.locator('#enter')).to_be_enabled()
+            # 只读截取 Three.js 实际提交的每张卡片的世界矩阵和双眼视图。
+            page.evaluate('''async()=>{
+              const T=await import('/js/xr/vendor/graphics.js');
+              const draw=T.Mesh.prototype.onBeforeRender;
+              window.matrices={};window.models={};
+              T.Mesh.prototype.onBeforeRender=function(...args){
+                const card=this.userData.card;
+                if(card)matrices[card.id]=this.matrixWorld.toArray();
+                if(this.name.startsWith('body-'))models[this.name.slice(5)]=this;
+                return draw.apply(this,args);
+              };
+            }''')
+            page.locator('#enter').click()
+            page.wait_for_function('xrTest.frames>5', polling=40)
+            views = page.evaluate('xrTest.views')
+            assert page.evaluate('xrTest.mode')=='immersive-ar'
+            assert [v['eye'] for v in views]==['left','right']
+            feed(123.4)
+            expect(readout).to_contain_text('123.4 m')
+            page.wait_for_timeout(150)
+            im = Image.open(BytesIO(page.screenshot(path=OUT/'stereo.png'))).convert('RGB')
+            for v in views:
+                eye = im.crop((round(v['x']*im.width),0,round((v['x']+v['w'])*im.width),im.height))
+                for x in [0,eye.width//2]:
+                    region = eye.crop((x,0,x+eye.width//2,eye.height))
+                    assert sum(n for n,(r,g,b) in region.getcolors(region.width*region.height)
+                               if g>160 and b>130 and r<145)>60
+            def advance(script):
+                n=page.evaluate('xrTest.frames')
+                page.evaluate(script)
+                page.wait_for_function('n=>xrTest.frames>n+4',arg=n,polling=30)
+            original=page.evaluate('matrices')
+            assert len(original)==11, original.keys()
+            assert page.evaluate('models.model.visible && models.six.visible')
+            assert page.evaluate('models.six.geometry.attributes.position.count>5000')
+            advance('head(.24,.32)')
+            assert original==page.evaluate('matrices')
+            page.screenshot(path=OUT/'turn.png')
+            advance('head(0,0)')
+            advance('point(-.84,.19)')
+            advance('trigger(1)')
+            advance('point(-.60,.40)')
+            advance('trigger(0)')
+            moved=page.evaluate('matrices')
+            assert all(moved[k]==v for k,v in original.items() if k!='position')
+            delta=moved['position'][12]-original['position'][12]
+            assert abs(delta-.24)<.01,delta
+            advance('point(0,0);head(-.12,-.25)')
+            assert moved==page.evaluate('matrices')
+            feed(97)
+            page.screenshot(path=OUT/'placed.png')
+            print('转头与侧移前后世界矩阵不变，单独移动位置卡',round(delta,3),'m，其他十张未动',flush=True)
+            # 右侧姿态卡加号。扳机按下时检验缩放，松开后不移动其它卡片。
+            advance('head(0,0);point(1.08,.32)')
+            advance('trigger(1)')
+            advance('trigger(0)')
+            resized=page.evaluate('matrices')
+            assert abs(resized['att'][5]-1.1)<.001,resized['att']
+            assert all(resized[k]==v for k,v in moved.items() if k!='att')
+            feed(30)
+            expect(readout).to_contain_text('30.0 m')
+            advance('head(0,0)')
+            assert page.evaluate('models.six.visible && models.model.visible')
+            feed(95,replay=True)
+            expect(readout).to_contain_text('回放中')
+            expect(readout).not_to_contain_text('95.0 m')
+            page.evaluate('window.testSession.end()')
+            expect(page.locator('#eyes')).to_have_count(0)
+            feed(11)
+            expect(readout).to_contain_text('11.0 m')
+        assert not errors, errors
+        assert not any('/record/' in s or '/download/' in s for s in requests)
+        print('PASS',width,height,'双眼 AR' if device else '预览',seq,'拍',flush=True)
+    except Exception:
+        print(errors, page.locator('#hint').text_content(),page.evaluate('window.xrTest'),flush=True)
+        page.screenshot(path=OUT/'error.png')
+        raise
+    finally:
+        page.close()
+
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--device',type=Path)
+    parser.add_argument('--web',type=Path,default=ROOT/'web')
+    args=parser.parse_args()
+    OUT.mkdir(exist_ok=True,parents=True)
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(args=['--enable-unsafe-swiftshader'])
+        for size in [(1440,900),(390,844)]:
+            check(browser,args.web,*size)
+        if args.device:
+            check(browser,args.web,2000,1000,args.device)
+        browser.close()
