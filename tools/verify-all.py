@@ -29,11 +29,22 @@
 """
 from __future__ import annotations
 
+import argparse
 import os
-import subprocess
+import re
+import shutil
 import sys
 import time
 from pathlib import Path
+import xml.etree.ElementTree as ET
+
+if __package__:
+    from . import run_evidence as evidence
+else:
+    # 兼容直接运行和从仓库根用 runpy 加载。
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import run_evidence as evidence
 
 ROOT = Path(__file__).resolve().parent.parent
 PY = sys.executable
@@ -74,13 +85,13 @@ def resolve_bash() -> tuple[str, dict[str, str]]:
             cand = Path(base) / sub
             if cand.is_file():
                 return str(cand), env
-    return "bash", env
+    return shutil.which('bash', path=env['PATH']) or 'bash', env
 
 
 def is_wsl_bash(path: str) -> bool:
-    """判断 bash 是否是 WSL 启动器（App Execution Alias 或 wsl.exe）。"""
-    low = path.lower()
-    return "windowsapps" in low or low.endswith("wsl.exe")
+    """同时识别商店别名和系统自带的 WSL 启动器。"""
+    low = path.lower().replace('\\', '/')
+    return 'windowsapps' in low or low.endswith(('wsl.exe', '/system32/bash.exe'))
 
 
 BASH, RUN_ENV = resolve_bash()
@@ -148,7 +159,7 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
           "g++ -std=c++17 -ITandemVec_FCS/include "
           "TandemVec_FCS/test_host/test_frame_conventions.cpp "
           "-o tmp/_frame_check.exe && tmp/_frame_check.exe"], ROOT),
-        # GCS（上位机）单元测试：170 项、约 0.4 s，足够快，放进快档。
+        # 上位机通过数从各自的 JUnit 报告读取，跳过项不算通过。
         # 2026-11-08 加：此前 GCS 测试只有人记得才跑，不在任何守卫里。
         ("GCS 单元测试", [PY, "-m", "pytest", "tests/", "-q"],
          ROOT / "TandemVec_FCS" / "GCS"),
@@ -161,6 +172,10 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
         # 平板可点性：CSS 改动很容易把控件缩回 24px 而没人发现，
         # 这条把它钉住（脚本自己起服务、自己关）。
         ("GCS 平板可点性", [PY, str(ROOT / "tools" / "tablet_check.py")], ROOT),
+        # 两套应用的测试模块可能同名，分进程运行，分别核算覆盖量。
+        ("LinkHub 单元与接口测试", [PY, "-m", "pytest", "linkhub/tests/", "-q"],
+         ROOT / "TandemVec_FCS" / "GCS"),
+        ("工程工具回归", [PY, "-m", "pytest", "tools/tests/", "-q"], ROOT),
     ]
     if include_sil:
         # cwd 已经是 TandemVec_FCS，路径不能再带前缀（2026-11-07 首次跑慢档才发现）
@@ -181,62 +196,106 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
     return checks
 
 
+# 最小实际通过数；只收集、全跳过或测试被误删都不能算通过。
+MIN_PASS = {'tests/': 171, 'linkhub/tests/': 68, 'tools/tests/': 30, 'node': 92}
+
+
+def count_tests(result: dict, folder: Path, suite: str) -> None:
+    """独立核查测试汇总。退出码失败不能被日志里的 PASS 覆盖。"""
+    try:
+        if suite == 'node':
+            text = (folder / result['stdout']).read_text(encoding='utf-8', errors='replace')
+            counts = {k: int(v) for k, v in re.findall(r'^(?:ℹ|#) (tests|pass|fail|skipped|cancelled|todo) (\d+)\s*$', text, re.M)}
+            if not {'tests', 'pass', 'fail'} <= counts.keys():
+                raise ValueError('缺少 Node 汇总')
+            counts['fail'] += counts.get('cancelled', 0)
+        else:
+            root = ET.parse(folder / result['junit']).getroot()
+            cases = list(root.iter('testcase'))
+            failed = sum(c.find('failure') is not None or c.find('error') is not None for c in cases)
+            skipped = sum(c.find('skipped') is not None for c in cases)
+            counts = {'tests': len(cases), 'pass': len(cases) - failed - skipped, 'fail': failed, 'skipped': skipped}
+        result['tests'] = counts
+        if counts['fail'] or counts['pass'] < MIN_PASS[suite]:
+            raise ValueError(f"通过 {counts['pass']}，至少应通过 {MIN_PASS[suite]}；失败 {counts['fail']}")
+    except (OSError, KeyError, ValueError, ET.ParseError) as exc:
+        if result['status'] == 'pass':
+            result.update(status='fail', error=f'测试汇总不合格：{exc}')
+
+
+def run_check(folder: Path, index: int, name: str, cmd: list[str], cwd: Path, timeout: int) -> dict:
+    """隔离测试报告和临时目录；拒绝空列表触发 Node 全仓自动发现。"""
+    suite = None
+    xml = folder / f'{index:02d}.xml'
+    if cmd[:2] == ['node', '--test']:
+        suite = 'node'
+        if len(cmd) == 2:
+            return {'name': name, 'command': cmd, 'status': 'error', 'returncode': None,
+                    'error': '没有找到 *.test.mjs，未启动 Node', 'seconds': 0}
+    if cmd[1:3] == ['-m', 'pytest']:
+        suite = cmd[3]
+        cmd = [*cmd, '-p', 'no:cacheprovider', '-rs', f'--junitxml={xml}',
+               f'--basetemp={folder / f"pytest-{index}"}']
+    env = dict(RUN_ENV, PYTHONUTF8='1', NO_COLOR='1')
+    result = evidence.execute(folder, index, name, cmd, cwd, timeout, env)
+    if xml.exists():
+        result['junit'] = xml.name
+    if suite:
+        count_tests(result, folder, suite)
+    return result
+
+
 def main(argv: list[str]) -> int:
-    include_sil = "--include-sil" in argv
-    include_host = "--include-host" in argv
-    quick = "--quick" in argv
-    if quick and (include_sil or include_host):
-        print("[FAIL] --quick 与 --include-sil / --include-host 互斥")
-        return 2
-
-    # ★ bash 解析自检（2026-12-05）：解析到 WSL 启动器时直接拒绝，不跑一个
-    #   注定失败或极慢的档。此前 `--include-sil` 静默落到 WSL，同一份三机型
-    #   跑批在 WSL 里 14 分钟没编完一半（9P 跨文件系统 IO + 自动更新抢 CPU），
-    #   而原生 Git Bash + MinGW 是分钟级。脚本依赖 pwd -W 与 subst，WSL 两者都没有。
-    if os.name == "nt" and is_wsl_bash(BASH):
-        print("[FAIL] 未找到 Git Bash：解析到的 bash 是 WSL 启动器（WindowsApps）")
-        print("       SIL 与宿主回归脚本依赖 pwd -W 与 subst，WSL 下不可用。")
-        print(r"       装 Git for Windows，或把 C:\Program Files\Git\bin 放到 PATH 前面。")
-        return 2
-
-    # quick 是默认行为；只有显式慢档开关才跑完整回归
-    checks = build_checks(include_sil=include_sil, include_host=include_host)
-
-    slow = []
-    if include_sil:
-        slow.append("SIL")
-    if include_host:
-        slow.append("宿主回归")
-    print("=" * 74)
-    print("UniGNC 全仓总守卫" + (f"（含慢档：{' + '.join(slow)}）" if slow else "（快档）"))
-    print("=" * 74)
-    print()
-
-    results: list[tuple[str, bool, float, str]] = []
-    for name, cmd, cwd in checks:
-        t0 = time.time()
-        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", env=RUN_ENV)
-        dt = time.time() - t0
-        ok = proc.returncode == 0
-        tail = ""
-        if not ok:
-            out = (proc.stdout or "") + (proc.stderr or "")
-            lines = [ln for ln in out.splitlines() if ln.strip()]
-            tail = lines[-1][:90] if lines else "(无输出)"
-        results.append((name, ok, dt, tail))
-        mark = "PASS" if ok else "FAIL"
-        print(f"[{mark}] {name:<20} {dt:6.1f}s" + (f"  ← {tail}" if tail else ""))
-
-    print()
-    print("-" * 74)
-    passed = sum(1 for _, ok, _, _ in results if ok)
-    print(f"通过 {passed}/{len(results)}　总耗时 {sum(d for _, _, d, _ in results):.1f}s")
-    if passed != len(results):
-        print("失败项：" + "、".join(n for n, ok, _, _ in results if not ok))
-        return 1
-    print("[PASS] 全部守卫通过：参数 / 推进 / 分配 / 坐标系 / 注释 / 仿真域 均未退化")
-    return 0
+    """严格解析选项；--list 和 --help 不运行检查，也不生成归档。"""
+    parser = argparse.ArgumentParser(description='UniGNC 全仓验证，默认运行快档', allow_abbrev=False)
+    parser.add_argument('--quick', action='store_true', help='只跑快档')
+    parser.add_argument('--include-sil', action='store_true', help='增加三机型 SIL')
+    parser.add_argument('--include-host', action='store_true', help='增加完整宿主回归')
+    parser.add_argument('--list', action='store_true', help='只列本次检查清单')
+    parser.add_argument('--timeout', type=int, help='覆盖单项超时秒数（快档 300，慢档 3600）')
+    args = parser.parse_args(argv)
+    if args.quick and (args.include_sil or args.include_host):
+        parser.error('--quick 与 --include-sil / --include-host 互斥')
+    if args.timeout is not None and not 1 <= args.timeout <= 86400:
+        parser.error('--timeout 需为 1 至 86400 秒')
+    checks = build_checks(args.include_sil, args.include_host)
+    if args.list:
+        for i, (name, _, _) in enumerate(checks, 1):
+            print(f'{i:02d} {name}')
+        return 0
+    if not checks:
+        parser.error('验证计划为空')
+    if os.name == 'nt' and (BASH == 'bash' or is_wsl_bash(BASH)):
+        parser.error('需要 Git Bash，不能使用 WSL 启动器')
+    begin = time.monotonic()
+    inputs = ['tools/verify-all.py', 'tools/run_evidence.py', 'tools/sync-params.py',
+              evidence.MODEL, 'models/aircraft-model.schema.json',
+              'simulations/vector-thrust-lab/tests/fixtures/regression-baseline.json']
+    folder, info = evidence.start('verify', [p for p in inputs if (ROOT / p).is_file()])
+    info.update(options=argv, planned=[name for name, _, _ in checks])
+    evidence.save(folder, info)
+    print(f'UniGNC 验证：{len(checks)} 项，归档：{folder}', flush=True)
+    for i, (name, cmd, cwd) in enumerate(checks, 1):
+        limit = args.timeout or (3600 if cmd[-1].endswith('.sh') else 300)
+        print(f'[{i}/{len(checks)}] {name}', end=' ... ', flush=True)
+        result = run_check(folder, i, name, cmd, cwd, limit)
+        evidence.record(folder, info, result)
+        count = result.get('tests')
+        detail = f" 通过 {count['pass']}/{count['tests']}，跳过 {count.get('skipped', 0)}" if count else ''
+        if result['status'] != 'pass':
+            detail += ' ' + result.get('error', f"退出码 {result['returncode']}")
+            detail += f"，见 {i:02d}.stdout.log / {i:02d}.stderr.log" if 'stdout' in result else ''
+        print(f"[{result['status'].upper()}] {result['seconds']:.1f}s{detail}", flush=True)
+    failed = [r['name'] for r in info['results'] if r['status'] != 'pass']
+    info['seconds'] = round(time.monotonic() - begin, 3)
+    ok = evidence.finish(folder, info)
+    print(f"通过 {len(checks) - len(failed)}/{len(checks)}，耗时 {info['seconds']:.1f}s")
+    if failed:
+        print('失败项：' + '、'.join(failed))
+    if info['changed_inputs']:
+        print('运行中输入有变化：', info['changed_inputs'])
+    print('结果：', folder / 'manifest.json')
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

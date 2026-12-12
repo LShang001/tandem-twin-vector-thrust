@@ -19,11 +19,15 @@ python tools/sync-params.py --check    # 校验仿真参数文件与 JSON 无漂
 
 | 状态 | 含义 |
 |---|---|
-| `MODEL-DEFAULT` | 模型默认值，无任何外部依据（当前全部参数） |
+| `MODEL-DEFAULT` | 模型默认值，不能当作实测值；各类数量由 `--check` 统计 |
 | `ASSUMED` | 有明确理由的工程假设，理由记录在假设日志 |
 | `ESTIMATED` | 由计算/估算得出，计算过程可追溯 |
 | `DATASHEET` | 来自供应商数据表，需登记参考资料编号 |
 | `BENCH-TESTED` | 台架试验标定，需关联试验记录 |
 | `FLIGHT-IDENTIFIED` | 飞行数据系统辨识，需关联数据处理记录 |
 
-`confidence`（low/medium/high）为主观置信度，与来源状态互补。参数升级来源状态时，必须同步更新本文件与 `docs/registers/参数数据手册.md`。
+`confidence`（low/medium/high）只表达主观置信度，不代替测量。`status` 是参数集的整体状态，逐项统计以 `source` 为准。
+
+- `DATASHEET`、`BENCH-TESTED`、`FLIGHT-IDENTIFIED` 要填 `evidence`（仓库内已有文件的相对路径）和 `appliesTo`（适用构型或版本）。
+- 两类实测参数还要填 `measuredOn`（YYYY-MM-DD）及 `uncertainty`（非负、与参数同单位的绝对不确定度，统计定义写在依据文件里）。未知时不填零，也不升级来源等级。
+- 同步工具检查格式和文件存在性，不判断材料是否充分。更新来源时同步 `docs/registers/参数数据手册.md`。

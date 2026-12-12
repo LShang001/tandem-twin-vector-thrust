@@ -184,7 +184,7 @@ plant：旧传感器口径（AHRS 空桩）3×5 = 15/15；2026-10-29
 &gt; 20°），8 profile×5 = <strong>39/40</strong>（2026-10-30
 实测）。<code>git diff db294ac 2ec50ac -- src include</code> 为空 ⇒
 这是验证口径变更导致的证据漂移，不是固件回归；同时暴露真实的俯仰超调裕度不足（22.1°
-超 15° 指令上限 7.1°，离 20° 门只剩 2.1°）。</li>
+超 15° 指令上限 7.1°，超过 20° 验收上限 2.1°）。</li>
 <li>18 组 plant 参数/故障扫描 15/18 通过，边界为低力臂/高
 Iy/组合低边界（低质量 mass=0.70 在 2026-10-30 复跑中通过）；随机 MC 100
 例 56/100，俯仰超调是最差 8 例的共同特征；双发损失/舵机卡死可触发 F3/F4
@@ -432,5 +432,5 @@ href="../verification/VER-002.html">VER-002
 为唯一控制路径（<code>coax.alloc_mode</code> 已废弃、固件忽略）
 仍为默认，旧输出表与 legacy 路径保持不变。</p>
 </blockquote>
-<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-003-多机型与执行器抽象.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-003-多机型与执行器抽象.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-12 11:37</footer></article></body>
 </html>

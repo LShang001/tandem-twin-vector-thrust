@@ -1607,14 +1607,18 @@ SIL 里 plant
 次野值拒绝）， <code>resets=0</code>、<code>imu_det=0</code>。</li>
 </ul>
 </blockquote>
-<h2 id="216-守卫全景2026-11-12-时点当时-30-项全绿">2.16
-守卫全景（2026-11-12 时点：当时 30 项全绿）</h2>
-<p><code>verify-all.py --include-sil --include-host</code>
-的完整清单。<strong>这是项目的验证全景</strong>——
-想知道「这个仓现在被哪些手段守着」，看这张表就够。表内顺序即执行顺序，
-与 <code>tools/verify-all.py</code> 的 <code>build_checks()</code>
-一一对应（新增守卫必须同时改两处）。</p>
-<h3 id="快档30-项约-70-s">快档（30 项，约 70 s）</h3>
+<h2 id="216-验证清单">2.16 验证清单</h2>
+<p><code>py -3.12 tools/verify-all.py --list --include-sil --include-host</code>
+只列出执行顺序，不启动测试。省略 <code>--list</code>
+执行。快档单项默认限时 300 秒，慢档 3600 秒，<code>--timeout</code>
+可指定单项秒数。未知或冲突选项返回
+2；检查失败、启动失败或超时会继续下一项，最后返回 1。</p>
+<p>每次运行在 <code>tmp/runs/</code>
+下独立保存清单、输入快照、标准输出、错误日志及 pytest
+XML。汇总区分通过、失败和跳过；最低通过数见
+<code>MIN_PASS</code>。实验归档示例见根目录 README
+的「验证与实验归档」。</p>
+<h3 id="快档32-项">快档（32 项）</h3>
 <table>
 <thead>
 <tr>
@@ -1783,6 +1787,16 @@ SIL 里 plant
 <td>GCS 平板可点性</td>
 <td>触控目标 ≥40 px（Playwright 真实视口）</td>
 </tr>
+<tr>
+<td>31</td>
+<td>LinkHub 单元与接口测试</td>
+<td>独立收集链路、协议、插件、地图、回环接口测试</td>
+</tr>
+<tr>
+<td>32</td>
+<td>工程工具回归</td>
+<td>验证入口、归档、参数来源、跨端版本、代码注释和串口桥测试</td>
+</tr>
 </tbody>
 </table>
 <blockquote>
@@ -1806,14 +1820,14 @@ SIL 里 plant
 </thead>
 <tbody>
 <tr>
-<td>30</td>
+<td>33</td>
 <td>三机型 SIL 跑批</td>
 <td>410.9 s</td>
 <td>纵列（定高/手动/3seeds）+ 共轴（40 例矩阵）+ 单涵道（定高/手动）+
 模式包线 5 场景</td>
 </tr>
 <tr>
-<td>31</td>
+<td>34</td>
 <td>完整宿主回归</td>
 <td>329.3 s</td>
 <td><code>run_all.sh</code> 全部宿主测试（130 个测试程序 / 88
@@ -1824,12 +1838,13 @@ SIL 里 plant
 <h3 id="能失败验证情况">能失败验证情况</h3>
 <p>判据：<strong>这个守卫真的报错过吗？</strong>
 「文档里提过这个名字」不算证据， 「造过违规输入、亲眼见过它
-FAIL」才算。当前 <strong>25/32 项做过违规实验</strong> （2026-11-12
-新增的「构建矩阵可解性」用「假 ODR=6400/8000 → FAIL」验证过； 2026-12-04
-新增的「SIL 五模块运行器」用 <code>--sil-dir</code>
-指向注入违规的副本验证过： 把入口的 <code>runSilLoop()</code>
-换成手抄循环 → R1/R2 报红，把运行器里的固件调用改成两次 → R4
-报红）。</p>
+FAIL」才算。当前 <strong>26/34 项做过违规实验</strong>。新增的 LinkHub
+测试已在修复前复现过期缓存下的限流与禁止缓存错误；工程工具回归暂不计入。原有记录如下：
+（2026-11-12 新增的「构建矩阵可解性」用「假 ODR=6400/8000 →
+FAIL」验证过； 2026-12-04 新增的「SIL 五模块运行器」用
+<code>--sil-dir</code> 指向注入违规的副本验证过： 把入口的
+<code>runSilLoop()</code> 换成手抄循环 → R1/R2
+报红，把运行器里的固件调用改成两次 → R4 报红）。</p>
 <p>有意不做违规实验的：<strong>坐标系 @frame
 标注</strong>——它有意宽松，详见 §2.25，已量化验证。</p>
 <blockquote>
@@ -3017,5 +3032,5 @@ class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href=
 架构与场景参数）</li>
 <li><code>docs/04-数学建模/代码理论核查/上板标定与验证清单-2026-11-01.md</code>（上板验证项）</li>
 </ul>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-12 11:37</footer></article></body>
 </html>

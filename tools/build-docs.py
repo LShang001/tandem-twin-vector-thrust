@@ -117,8 +117,6 @@ SECTIONS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
          "CTL-007 共轴 PID 统一架构", "去掉共轴独立 PID、只保留硬件参数；改造已完成"),
         ("docs/05-控制与分配/CTL-008-单涵道四燃气舵机型移植-2026-11-05.md", "control/CTL-008.html",
          "CTL-008 单涵道四燃气舵机型移植", "舵面映射三轮定案、α 域速率环与首飞记录"),
-        ("docs/05-控制与分配/CTL-006-控制机型解耦契约与分配器.md", "control/CTL-006.html",
-         "CTL-006 控制-机型解耦契约与分配器", "α/加速度契约、共轴分配器逆解、制导→动力分配、AirframeSpec 路线与 6151 断言证据"),
     ]),
     ("推进与执行机构", [
         ("docs/06-推进与执行机构/PROP-001-推进与摆座模型.md", "propulsion/PROP-001.html",
@@ -144,7 +142,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
         ("docs/07-验证与确认/VER-008-共轴执行器故障仿真-2026-11-04.md", "verification/VER-008.html",
          "VER-008 共轴执行器故障仿真", "舵机卡死、单电机推力损失的 SIL 注入与响应"),
         ("docs/07-验证与确认/VER-009-SIL验收脚本判据表-2026-11-07.md", "verification/VER-009.html",
-         "VER-009 SIL 验收脚本判据表", "21 项守卫全景、判据定义与「能失败验证」状态"),
+         "VER-009 SIL 验收脚本判据表", "快档与慢档清单、测试要求和反例验证记录"),
         ("docs/07-验证与确认/VER-010-实机烧录验证记录-2026-11-07.md", "verification/VER-010.html",
          "VER-010 实机烧录验证记录", "L4 实机证据：9.3 小时连续运行、跨 micros 回绕点 7.9 倍"),
         ("docs/07-验证与确认/VER-011-未接线模块清单-2026-11-08.md", "verification/VER-011.html",
@@ -174,7 +172,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
     ]),
     ("注册表", [
         ("docs/registers/参数数据手册.md", "registers/parameter-handbook.html",
-         "参数数据手册", "53 项参数全量手册：值、单位、来源、置信度与代码字段"),
+         "参数数据手册", "参数值、单位、来源、置信度与代码字段"),
         ("docs/registers/假设与局限日志.md", "registers/assumptions-log.html",
          "假设与局限日志", "ASM-001~015：模型假设、影响评估与解除条件"),
         ("docs/registers/行为保持红线清单.md", "registers/behavior-redlines.html",
@@ -299,6 +297,9 @@ def build_page(src: Path, out: Path, title: str, depth: int, src_rel: str, out_r
     html = html.replace("</head>", f"{PROVENANCE_STYLE}</head>", 1)
     html = rewrite_md_links(html, src_rel, out_rel)
 
+    # 内容相同就保留上次生成时间，避免一次文字修正改动整站。
+    if out.is_file() and scrub(out.read_text(encoding='utf-8')) == scrub(html):
+        return
     out.parent.mkdir(parents=True, exist_ok=True)
     # ★ 写文件加重试：实测这台机器上偶发 OSError [Errno 22]，每次落在不同页
     #   （README.html / CTL-006.html / DEC-002.html 都撞过），像是杀毒或索引服务
@@ -332,11 +333,20 @@ def build_hub(site: Path) -> None:
                 f'    <p>{desc}</p>\n'
                 f'  </a>\n')
     parts.append(HUB_FOOT)
-    (site / "index.html").write_text("".join(parts), encoding="utf-8", newline="\n")
+    index = site / 'index.html'
+    html = ''.join(parts)
+    if not index.is_file() or index.read_text(encoding='utf-8') != html:
+        index.write_text(html, encoding='utf-8', newline='\n')
 
 
 def build_all(site: Path) -> int:
     """按 SECTIONS 清单构建全部页面与文档中心，返回生成页数。"""
+    targets = {'index.html'}
+    for _, pages in SECTIONS:
+        for _, out, _, _ in pages:
+            if out.casefold() in targets:
+                raise ValueError(f'站点输出路径重复：{out}')
+            targets.add(out.casefold())
     count = 0
     for _section, pages in SECTIONS:
         for src_rel, out_rel, title, _desc in pages:
@@ -371,14 +381,11 @@ def main() -> int:
         print(f"构建完成：{n} 页 → {SITE.relative_to(ROOT)}")
         return 0
 
-    with tempfile.TemporaryDirectory() as tmp:
+    (ROOT / 'tmp').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as tmp:
         tmp_site = Path(tmp) / "site"
         build_all(tmp_site)
-        # ★ 三类问题分开报，只有「站点缺页」卡门禁：
-        #   缺失 = 新文档没进站点，别人点不进去，是真缺陷。
-        #   内容漂移 = 忘了重跑生成器，md 本身是对的；把它当门禁会逼每次改
-        #     md 都重生成 62 页 HTML（几十秒 + 大批时间戳噪音），收益不抵成本。
-        #   多余 = 清单删了但旧页没删，同样只是卫生问题。
+        # 缺页、正文漂移均失败；不删除清单以外的本地页面。
         missing, content, extra = [], [], []
         for rebuilt in sorted(tmp_site.rglob("*.html")):
             rel = rebuilt.relative_to(tmp_site)
@@ -399,13 +406,16 @@ def main() -> int:
         print("  修法：在 tools/build-docs.py 的 SECTIONS 里加条目，再跑一次 build-docs.py")
         return 1
     if content or extra:
-        print(f"[WARN] 站点与源不同步：内容漂移 {len(content)} 页、多余 {len(extra)} 页")
-        print("       不影响 md 正确性；要同步就手动跑一次 py -3.12 tools/build-docs.py")
+        level = 'FAIL' if content else 'WARN'
+        print(f"[{level}] 站点与源不同步：内容漂移 {len(content)} 页、多余 {len(extra)} 页")
+        print("       同步命令：py -3.12 tools/build-docs.py")
         for d in (content + extra)[:5]:
             print(f"         {d}")
         if len(content) + len(extra) > 5:
             print(f"         ... 另有 {len(content) + len(extra) - 5} 页")
-    print("[PASS] 站点覆盖完整（页面清单与源一一对应）。")
+    if content:
+        return 1
+    print("[PASS] 清单中的站点页面均存在且正文同步。")
     return 0
 
 

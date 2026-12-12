@@ -100,6 +100,19 @@ python -m http.server 8080
 
 其他子项目：飞控固件见 [TandemVec_FCS/README.md](TandemVec_FCS/README.md)，Python+Web 仿真研究版见 [py-web-lab/README.md](simulations/py-web-lab/README.md)。
 
+## 验证与实验归档
+
+```powershell
+py -3.12 tools/verify-all.py --list                     # 只看本次清单
+py -3.12 tools/verify-all.py                            # 快档，含 GCS、LinkHub、工具测试
+py -3.12 tools/verify-all.py --include-sil --include-host # 快档及两个慢档
+py -3.12 tools/run_evidence.py --input models/aircraft-model.json --input tools/sync-params.py --input models/aircraft-model.schema.json -- python tools/sync-params.py --check
+```
+
+每次运行在 `tmp/runs/` 下创建独立目录。用 `py -3.12 tools/run_evidence.py --check <归档目录>` 核对文件摘要；归档完整不代表运行通过，运行结果见 `manifest.json` 的 `status`。
+
+单次实验从仓库根执行。用多个 `--input` 指定脚本、输入、构建配置和绘图程序，用 `--output` 指定本次新建的结果文件。随机种子写在实际命令或输入里。保留命令、Git 提交及工作树状态、常用工具版本和分开的标准输出、错误日志；未指定的本地修改不会自动备份。不要传入凭据或私密文件。长期保留时请连同整个运行目录一起归档。
+
 ## 📐 工程约定
 
 - **坐标系**：NED 惯性系（z 向下）；机体系 x 前 / y 右 / z 下，原点在质心

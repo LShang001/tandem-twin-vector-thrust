@@ -50,14 +50,14 @@ id="目标达成度评估2026-11-08round-175">目标达成度评估（2026-11-08
 </thead>
 <tbody>
 <tr>
-<td>守卫项数</td>
-<td><strong>30 项快档 + 2 项慢档 = 32 项</strong></td>
-<td>快档 30/30（2026-12-04 实测）；慢档未在本轮复跑</td>
+<td>验证范围</td>
+<td>当前清单见 VER-009 §2.16</td>
+<td>2026-12-04 快档 30/30；当时未复跑慢档</td>
 </tr>
 <tr>
-<td>能失败验证</td>
-<td><strong>25/32 做过违规实验</strong></td>
-<td>VER-009 §2.16 的逐条表</td>
+<td>反例验证</td>
+<td>见 VER-009 §2.16</td>
+<td>运行通过不代表已用反例验证</td>
 </tr>
 <tr>
 <td>三机型 SIL</td>
@@ -81,9 +81,8 @@ id="目标达成度评估2026-11-08round-175">目标达成度评估（2026-11-08
 </tr>
 </tbody>
 </table>
-<p><strong>做到了</strong>：覆盖是宽的，且有 22 项常设守卫持续守。</p>
-<p><strong>没做到</strong>：8
-项守卫没做过「能失败」验证（多数是运行时对拍，造违规成本高）。</p>
+<p>快档和慢档覆盖范围不同。各项测试是否做过反例验证，以 VER-009 §2.16
+的记录为准。</p>
 <h3 id="12-确认修复所有问题和矛盾">1.2 「确认修复所有问题和矛盾」</h3>
 <p><strong>做到了的</strong>（按轮次，有实测支撑）：</p>
 <table>
@@ -230,19 +229,19 @@ A/B， 3 个种子的方向<strong>不一致</strong>（1 变差、2
 </thead>
 <tbody>
 <tr>
-<td>快档守卫项数</td>
-<td><strong>30</strong></td>
-<td><code>tools/verify-all.py</code> 的守卫列表长度</td>
+<td>快档清单</td>
+<td>默认档</td>
+<td><code>py -3.12 tools/verify-all.py --list</code></td>
 </tr>
 <tr>
-<td>全量守卫项数</td>
-<td><strong>32</strong></td>
-<td>上者 + <code>--include-sil</code> + <code>--include-host</code></td>
+<td>全量清单</td>
+<td>快档加两个慢档</td>
+<td><code>py -3.12 tools/verify-all.py --list --include-sil --include-host</code></td>
 </tr>
 <tr>
-<td>能失败验证</td>
-<td><strong>25/32</strong></td>
-<td>VER-009 §2.16 表</td>
+<td>反例验证</td>
+<td>按实验记录统计</td>
+<td>VER-009 §2.16</td>
 </tr>
 <tr>
 <td>实机连续运行</td>
@@ -257,9 +256,8 @@ A/B， 3 个种子的方向<strong>不一致</strong>（1 变差、2
 不断过期；写成指引就不会。</p>
 </blockquote>
 <h2 id="3-一句话总结">3 一句话总结</h2>
-<p><strong>仿真侧</strong>：覆盖从 7 项守卫扩到 <strong>32
-项</strong>，其中 <strong>25 项验过能失败</strong>（明细见 VER-009
-§2.16）； 快档 30/30（2026-12-04 实测），慢档未在本轮复跑。
+<p><strong>仿真侧</strong>：验证范围及反例记录见 VER-009 §2.16； 快档
+30/30（2026-12-04 实测），慢档未在本轮复跑。
 <strong>实机侧</strong>：板子连续跑超过 12 小时、跨回绕点超过 10
 倍（最新读数见 VER-010 §5.17），8 项自检反复通过。
 <strong>问题侧</strong>：§1.2 最初列了 5 项未完成，现在剩 <strong>2
@@ -267,5 +265,5 @@ A/B， 3 个种子的方向<strong>不一致</strong>（1 变差、2
 模块未用），另 3 项已解决或证明不需要做（F4 已修复上机、A-8 判定不做、
 <code>alpha_ref</code> 部分验证）。</p>
 <p><strong>没有做到「所有」——做到了「已发现的都有结论，未完成的都写明了」。</strong></p>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-012-目标达成度评估-2026-11-08.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-012-目标达成度评估-2026-11-08.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-12 11:37</footer></article></body>
 </html>

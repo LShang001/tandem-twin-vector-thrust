@@ -36,7 +36,20 @@
                   "type": "string",
                   "enum": ["MODEL-DEFAULT", "ASSUMED", "ESTIMATED", "DATASHEET", "BENCH-TESTED", "FLIGHT-IDENTIFIED"]
                 },
-                "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
+                "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+                "evidence": { "type": "string", "minLength": 1, "description": "相对仓库根的依据文件路径" },
+                "measuredOn": { "type": "string", "format": "date" },
+                "appliesTo": { "type": "string", "minLength": 1, "description": "适用的构型或版本" },
+                "uncertainty": { "type": "number", "minimum": 0, "description": "与 value 同单位的绝对不确定度，定义见依据文件" }
+              },
+              "allOf": [
+                { "if": { "properties": { "source": { "enum": ["DATASHEET", "BENCH-TESTED", "FLIGHT-IDENTIFIED"] } } },
+                  "then": { "required": ["evidence", "appliesTo"] } },
+                { "if": { "properties": { "source": { "enum": ["BENCH-TESTED", "FLIGHT-IDENTIFIED"] } } },
+                  "then": { "required": ["measuredOn", "uncertainty"] } }
+              ],
+              "dependentRequired": {
+                "measuredOn": ["evidence"], "uncertainty": ["evidence"]
               },
               "additionalProperties": false
             }

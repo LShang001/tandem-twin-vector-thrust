@@ -17,6 +17,9 @@
 """
 from __future__ import annotations
 
+import argparse
+from collections import Counter
+from datetime import date
 import json
 import math
 import re
@@ -51,27 +54,61 @@ def validate_model(model: dict) -> None:
     p_source_enum = param_props["source"]["enum"]
     p_conf_enum = param_props["confidence"]["enum"]
 
-    if model["status"] not in source_enum:
+    if model['status'] not in source_enum:
         raise ValueError(f"status 非法: {model['status']!r}（允许: {source_enum}）")
-
+    if not isinstance(model['sections'], list) or not model['sections']:
+        raise ValueError('sections 必须是非空数组')
+    if model.keys() - schema['properties'].keys():
+        raise ValueError('存在未登记的模型字段')
+    for key in ('id', 'version', 'name'):
+        if not isinstance(model[key], str) or not re.match(schema['properties'][key].get('pattern', r'\S'), model[key]):
+            raise ValueError(f'非法模型字段：{key}')
     seen: set[str] = set()
-    total = 0
-    for section in model["sections"]:
-        if not isinstance(section, dict) or "title" not in section or "parameters" not in section:
-            raise ValueError("section 必须包含 title 与 parameters")
-        for p in section["parameters"]:
-            total += 1
+    for section in model['sections']:
+        if (not isinstance(section, dict) or set(section) != {'title', 'parameters'}
+                or not isinstance(section['title'], str) or not section['title'].strip()
+                or section['title'].splitlines() != [section['title']]
+                or not isinstance(section['parameters'], list) or not section['parameters']):
+            raise ValueError('分组需包含标题和非空参数数组')
+        for p in section['parameters']:
+            if not isinstance(p, dict) or p.keys() - param_props.keys():
+                raise ValueError(f'存在非法参数字段：{p!r}')
             for key in ("name", "value", "unit", "description", "source", "confidence"):
                 if key not in p:
                     raise ValueError(f"参数缺少必填字段 {key}: {p.get('name', '<unnamed>')}")
             name = p["name"]
-            if not name.isidentifier():
-                raise ValueError(f"非法参数名: {name}")
+            if not isinstance(name, str) or not re.fullmatch(param_props['name']['pattern'], name):
+                raise ValueError(f'非法参数名: {name}')
+            for field in ('description', 'unit', 'appliesTo', 'evidence'):
+                if field in p and (not isinstance(p[field], str) or not p[field].strip() or p[field].splitlines() != [p[field]]):
+                    raise ValueError(f'参数 {name} 的 {field} 必须是非空单行文本')
             if name in seen:
                 raise ValueError(f"参数名重复: {name}（schema additionalProperties 要求全局唯一）")
             seen.add(name)
-            if not isinstance(p["value"], (int, float)) or isinstance(p["value"], bool):
-                raise ValueError(f"参数 {name} 的 value 必须是数字")
+            if not isinstance(p['value'], (int, float)) or isinstance(p['value'], bool) or not math.isfinite(p['value']):
+                raise ValueError(f'参数 {name} 的 value 必须是有限数字')
+            if 'uncertainty' in p:
+                u = p['uncertainty']
+                if type(u) not in (int, float) or not math.isfinite(u) or u < 0:
+                    raise ValueError(f'参数 {name} 的 uncertainty 必须是有限非负数字')
+            for field in ('measuredOn', 'uncertainty'):
+                if field in p and 'evidence' not in p:
+                    raise ValueError(f'参数 {name} 提供 {field} 时必须给出 evidence')
+            if p['source'] in {'DATASHEET', 'BENCH-TESTED', 'FLIGHT-IDENTIFIED'} and not {'evidence', 'appliesTo'} <= p.keys():
+                raise ValueError(f'参数 {name} 的 {p["source"]} 来源必须提供 evidence 和 appliesTo')
+            if p['source'] in {'BENCH-TESTED', 'FLIGHT-IDENTIFIED'}:
+                if not {'measuredOn', 'uncertainty'} <= p.keys():
+                    raise ValueError(f'参数 {name} 的实测来源必须提供 measuredOn 和 uncertainty')
+            if 'measuredOn' in p:
+                try:
+                    if date.fromisoformat(p['measuredOn']).isoformat() != p['measuredOn']:
+                        raise ValueError
+                except (ValueError, TypeError):
+                    raise ValueError(f'参数 {name} 的 measuredOn 必须是 YYYY-MM-DD') from None
+            if 'evidence' in p:
+                evidence_path = (ROOT / p['evidence']).resolve()
+                if Path(p['evidence']).is_absolute() or not evidence_path.is_relative_to(ROOT) or not evidence_path.is_file():
+                    raise ValueError(f'参数 {name} 的 evidence 不是存在的仓库内文件')
             if p["source"] not in p_source_enum:
                 raise ValueError(f"参数 {name} 的 source 非法: {p['source']!r}（允许: {p_source_enum}）")
             if p["confidence"] not in p_conf_enum:
@@ -138,12 +175,25 @@ def _warn_dmax_calibers(model: dict) -> None:
         )
 
 
-def main() -> int:
-    """CLI 入口：默认写盘生成 parameters.mjs；--check 只比对并返回退出码。"""
-    model = json.loads(MODEL_JSON.read_text(encoding="utf-8"), parse_constant=_reject_constant)
-    validate_model(model)
+def main(argv: list[str] | None = None) -> int:
+    """CLI 入口：默认生成参数模块；--check 校验来源并比对，不写生成物。"""
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--check', action='store_true', help='校验来源及生成物，不写文件')
+    args = parser.parse_args(argv)
+    try:
+        model = json.loads(MODEL_JSON.read_text(encoding='utf-8'), parse_constant=_reject_constant)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f'[FAIL] 无法读取模型 JSON：{exc}', file=sys.stderr)
+        return 1
+    try:
+        validate_model(model)
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        print(f'[FAIL] 模型来源或结构无效：{exc}', file=sys.stderr)
+        return 1
+    counts = Counter(p['source'] for s in model['sections'] for p in s['parameters'])
+    print('[来源] ' + '；'.join(f'{key}={counts[key]}' for key in sorted(counts)))
     content = render(model)
-    if "--check" in sys.argv:
+    if args.check:
         if not TARGET.exists():
             print(f"[FAIL] 生成物不存在: {TARGET}", file=sys.stderr)
             return 1

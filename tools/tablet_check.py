@@ -16,13 +16,20 @@
 """
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from urllib import request
 
 from playwright.sync_api import sync_playwright
 
-OUT = Path('tmp')
-URL = 'http://127.0.0.1:8091'
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / 'tmp'
 
 SIZES = [
     ('ipad_1024x768', 1024, 768),
@@ -44,46 +51,54 @@ TOUCH_SELECTORS = [
 ]
 
 
-def _ensure_server() -> "subprocess.Popen | None":
-    """@brief 需要时自己起一个演示后端，返回句柄（调用方负责关）
-    @return None 表示已有服务在跑（不接管别人的进程）
-    """
-    import socket
-    import subprocess
-    import time as _t
-
-    with socket.socket() as s:
-        if s.connect_ex(('127.0.0.1', 8091)) == 0:
-            return None      # 已有服务，不重复起也不去关
-    env = {**__import__('os').environ, 'GCS_DEMO': '1'}
-    proc = subprocess.Popen(
-        [sys.executable, '-m', 'uvicorn', 'server.main:app',
-         '--host', '127.0.0.1', '--port', '8091'],
-        cwd=str(Path(__file__).resolve().parent.parent / 'TandemVec_FCS' / 'GCS'),
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(60):
-        with socket.socket() as s:
-            if s.connect_ex(('127.0.0.1', 8091)) == 0:
-                return proc
-        _t.sleep(0.5)
-    return proc
+@contextmanager
+def _demo_server():
+    """由系统分配回环端口，既不复用也不关闭用户的地面站。"""
+    with tempfile.TemporaryDirectory(dir=OUT, prefix='tablet-') as work:
+        log = Path(work) / 'startup.log'
+        with log.open('wb') as output:
+            proc = subprocess.Popen(
+                [sys.executable, '-u', '-m', 'uvicorn', 'server.main:app',
+                 '--host', '127.0.0.1', '--port', '0', '--no-use-colors'],
+                cwd=ROOT / 'TandemVec_FCS' / 'GCS', stdout=output, stderr=subprocess.STDOUT,
+                env=dict(os.environ, GCS_DEMO='1', PYTHONUTF8='1', APPDATA=work))
+        try:
+            deadline = time.monotonic() + 30
+            opener = request.build_opener(request.ProxyHandler({}))
+            while proc.poll() is None and time.monotonic() < deadline:
+                match = re.search(r'Uvicorn running on (http://127\.0\.0\.1:\d+)',
+                                  log.read_text(encoding='utf-8', errors='replace'))
+                if match:
+                    url = match[1]
+                    with opener.open(url + '/', timeout=3) as response:
+                        if response.status != 200 or response.headers.get_content_type() != 'text/html':
+                            raise RuntimeError('演示首页响应不符合预期')
+                    print(f'演示后端已就绪：{url}', flush=True)
+                    yield url
+                    return
+                time.sleep(0.1)
+            raise RuntimeError(f'演示后端未就绪，退出码：{proc.poll()}')
+        except Exception:
+            print(log.read_text(encoding='utf-8', errors='replace')[-3000:], file=sys.stderr)
+            raise
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
 
 def main() -> int:
+    """在隔离的演示实例中测量两个触控视口。"""
     OUT.mkdir(exist_ok=True)
-    proc = _ensure_server()
-    try:
-        return _run_checks()
-    finally:
-        if proc is not None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=8)
-            except Exception:
-                proc.kill()
+    with _demo_server() as url:
+        return _run_checks(url)
 
 
-def _run_checks() -> int:
+def _run_checks(url: str) -> int:
     bad = 0
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -94,7 +109,8 @@ def _run_checks() -> int:
             pg = b.new_page(viewport={'width': w, 'height': h}, has_touch=True,
                             is_mobile=False)
 
-            pg.goto(URL, wait_until='networkidle')
+            pg.goto(url, wait_until='domcontentloaded')
+            pg.locator('.nav-btn:visible').first.wait_for(timeout=10000)
             pg.wait_for_timeout(3500)
             m = pg.evaluate(
                 "() => ({sw: document.documentElement.scrollWidth,"
@@ -147,7 +163,7 @@ def _run_checks() -> int:
             for x in small:
                 mark = '  <-- 偏小' if x in under else ''
                 print(f"    {x['label']:<10} {x['w']:>4}x{x['h']:<4}{mark}")
-            if under:
+            if under or not small:
                 bad += 1
             pg.screenshot(path=str(OUT / f'tablet_{name}.png'))
             pg.close()
