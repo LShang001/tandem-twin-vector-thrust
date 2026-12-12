@@ -1,4 +1,6 @@
-// 面板：参数读写（分组树 + 搜索 + 包线显示 + 写后读回）
+/** @file widgets/params.js @module LinkHub/配置
+ * @brief 参数读写面板。 @details 展示分组、搜索、取值范围和读回结果。
+ * @frame N/A @units 随参数定义 */
 import { esc, askConfirm } from '../core.js';
 
 export default {

@@ -1,4 +1,6 @@
-// 面板：姿态 3D 模型、三轴读数与标准视角预设。
+/** @file attitude.js @module LinkHub/遥测
+ * @brief 展示姿态与角度。 @details 关联三维视图和标准视角预设。
+ * @frame 沿用姿态遥测 @units 度 */
 import { num, put, isStale } from '../core.js';
 import { createAttitude } from '../att3d.js';
 import { markStale } from '../charts.js';

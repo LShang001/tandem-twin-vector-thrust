@@ -1,4 +1,6 @@
-// 画布绘制公共件：按 devicePixelRatio 与界面缩放适配尺寸、折线/面积图、频谱、柱状图。
+/** @file charts.js  @module LinkHub/图表
+ * @brief 绘制折线、面积、频谱及柱状图。 @details 根据像素倍率与界面缩放适配画布。
+ * @frame 画布坐标  @units 像素 */
 
 import { currentTheme, getUiScale, serverNow } from './core.js';
 

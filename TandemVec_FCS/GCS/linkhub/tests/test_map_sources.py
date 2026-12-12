@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import os
 import struct
+from http.client import HTTPMessage
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
@@ -124,6 +125,87 @@ class MapSourceContract(LinkHubServerTest):
                     self.assertEqual(response.read(), data)
             self.assertEqual(upstream.urlopen.call_count, 2)
             self.assertEqual(upstream.Request.call_args.kwargs['headers']['If-None-Match'], '"fixture-etag"')
+
+    def read_tile(self, path):
+        """通过回环路由获取图片及实际发给浏览器的缓存策略。"""
+        with urlopen(self.base + path, timeout=5) as response:
+            return response.read(), response.headers['Cache-Control']
+
+    def test_expired_tile_http_backoff_by_source(self):
+        old, new = png(256), png(128)
+        for x, code in enumerate((429, 500, 503), start=1):
+            with self.subTest(code=code), patch.object(self.maps, '_NETWORK_FAILURE', {}), \
+                    patch.object(self.maps, 'time', wraps=self.maps.time) as clock, \
+                    patch.object(self.maps, 'request') as upstream:
+                # 只替换地图模块的单调时钟，不能影响回环服务的超时计时。
+                clock.monotonic.return_value = 100
+                path = f'/tiles/osm/5/{x}/1'
+                expired = TileResponse(old)
+                expired.headers = {'Cache-Control': 'max-age=0'}
+                upstream.urlopen.side_effect = [expired, HTTPError('', code, 'busy', {}, io.BytesIO()),
+                                                TileResponse(new), TileResponse(new)]
+                self.assertEqual(self.read_tile(path)[0], old)
+                self.assertEqual(self.read_tile(path)[0], old)
+                clock.monotonic.return_value = 100 + self.maps._NETWORK_BACKOFF - 0.1
+                self.assertEqual(self.read_tile(path)[0], old)
+                self.verify_code(f'/tiles/osm/5/{x}/2', 404)
+                self.assertEqual(upstream.urlopen.call_count, 2)
+                self.assertEqual(self.read_tile(f'/tiles/esri-topo/5/{x}/1')[0], new)
+                clock.monotonic.return_value = 100 + self.maps._NETWORK_BACKOFF
+                self.assertEqual(self.read_tile(path)[0], new)
+                self.assertEqual(upstream.urlopen.call_count, 4)
+
+    def test_restricted_responses_discard_expired_tile(self):
+        old, new = png(256), png(128)
+        for y, status in enumerate((200, 304), start=3):
+            for x, directive in enumerate(('no-store', 'private', 'no-cache'), start=1):
+                with self.subTest(status=status, directive=directive), patch.object(self.maps, '_NETWORK_FAILURE', {}), \
+                        patch.object(self.maps, 'request') as upstream:
+                    path = f'/tiles/osm/5/{x}/{y}'
+                    cached = self.service._app_data_dir() / f'tiles/osm/5/{x}/{y}.png'
+                    expired = TileResponse(old)
+                    expired.headers = {'Cache-Control': 'max-age=0', 'ETag': '"old"'}
+                    headers = HTTPMessage()
+                    if directive == 'private':
+                        # 同名头分两行返回时也必须读取第二行的限制。
+                        headers['Cache-Control'] = 'max-age=900'
+                        headers['Cache-Control'] = directive.upper()
+                    else:
+                        headers['Cache-Control'] = f'max-age=900, {directive.upper()}'
+                    if status == 304:
+                        reply = HTTPError('', 304, 'Not Modified', headers, io.BytesIO())
+                    else:
+                        reply = TileResponse(new)
+                        reply.headers = headers
+                    upstream.urlopen.side_effect = [expired, reply, URLError('fixture offline')]
+                    self.assertEqual(self.read_tile(path)[0], old)
+                    self.assertTrue(cached.exists() and cached.with_suffix('.json').exists())
+                    data, policy = self.read_tile(path)
+                    self.assertEqual(data, old if status == 304 else new)
+                    self.assertIn(directive, policy.lower())
+                    self.assertNotIn('public', policy.lower())
+                    self.assertFalse(cached.exists())
+                    self.assertFalse(cached.with_suffix('.json').exists())
+                    # 下一次断网时既不能回退旧图，也不能带已撤销的条件请求标记。
+                    self.verify_code(path, 404)
+                    self.assertNotIn('If-None-Match', upstream.Request.call_args.kwargs['headers'])
+                    self.assertEqual(upstream.urlopen.call_count, 3)
+
+    def test_304_without_new_lifetime_preserves_previous_ttl(self):
+        data = png(256)
+        for x, headers in enumerate(({}, {'Cache-Control': 'public'}), start=1):
+            with self.subTest(headers=headers), patch.object(self.maps, 'request') as upstream:
+                path = f'/tiles/osm/5/{x}/5'
+                cached = self.service._app_data_dir() / f'tiles/osm/5/{x}/5.png'
+                first = TileResponse(data)
+                first.headers = {'Cache-Control': 'max-age=37', 'ETag': '"old"'}
+                upstream.urlopen.side_effect = [first, HTTPError('', 304, 'Not Modified', headers, io.BytesIO())]
+                self.assertEqual(self.read_tile(path)[0], data)
+                expired = self.maps.time.time() - 60
+                os.utime(cached, (expired, expired))
+                self.assertEqual(self.read_tile(path), (data, 'public, max-age=37'))
+                self.assertEqual(self.read_tile(path)[0], data)
+                self.assertEqual(upstream.urlopen.call_count, 2)
 
     def test_cache_and_failure_isolation(self):
         data = png(256)

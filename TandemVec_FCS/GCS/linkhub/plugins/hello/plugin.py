@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""示例插件 hello：证明「丢一个目录即扩展」，不改任何核心文件。
+"""@file plugins/hello/plugin.py
+@module LinkHub/示例插件
+@brief 提供回显和求和接口。
+@details 通过插件宿主注册扩展，无需更改服务核心。
+@frame N/A
+@units N/A
 
 @api     GET  /api/ext/hello/echo   回 {pong, tick, query}
 @api     POST /api/ext/hello/sum    收 {a, b} 回 {sum}

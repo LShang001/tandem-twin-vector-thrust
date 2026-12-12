@@ -1,4 +1,6 @@
-// 示波器引擎：LinkHub 实时波形面板的专业级升级。
+/** @file scope.js  @module LinkHub/波形
+ * @brief 绘制实时波形。 @details 将历史采样增量与快照缓冲交给独立渲染循环。
+ * @frame 服务端时间轴  @units 秒，幅值随通道 */
 // 数据：ctx.onTick 的 10Hz 快照累积本地环形缓冲（掉线兜底），
 //       /api/analysis/series 高密度缓冲做首屏回填与周期增量（姿态 ~97Hz，避免折线台阶）。
 //       后端 /api/history 实测只有 n 参数、仅 6 个字段，不适合全通道回填，故不用。

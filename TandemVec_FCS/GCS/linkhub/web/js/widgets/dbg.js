@@ -1,4 +1,6 @@
-// 面板：DBG 文本控制台（health / tasks / imuraw / param save 等固件命令）
+/** @file dbg.js @module LinkHub/维护
+ * @brief 调试文本控制台。 @details 提供快捷命令和操作确认。
+ * @frame N/A @units 随文本 */
 import { esc, askConfirm } from '../core.js';
 
 const QUICK = ['health', 'tasks', 'imuraw', 'navprof', 'feature', 'ver', 'flash stat',

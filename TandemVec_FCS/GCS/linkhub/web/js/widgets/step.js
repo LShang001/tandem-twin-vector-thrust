@@ -1,4 +1,6 @@
-// 面板：阶跃响应分析（上升时间/超调/稳态误差 + 振动诊断）
+/** @file step.js @module LinkHub/分析
+ * @brief 阶跃响应面板。 @details 展示上升时间、超调、稳态误差与振动数据。
+ * @frame 采样时间轴 @units 随指标 */
 import { esc, num } from '../core.js';
 import { drawLines } from '../charts.js';
 

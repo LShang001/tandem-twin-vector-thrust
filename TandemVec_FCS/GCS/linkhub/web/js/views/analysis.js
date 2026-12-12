@@ -1,4 +1,6 @@
-// 页面：频域与调参（预设布局，实际面板可自由增删与调整）
+/** @file views/analysis.js  @module LinkHub/工作台
+ * @brief 频域与调参页。 @details 向布局管理器提供分析面板预设。
+ * @frame 布局网格  @units 行、列 */
 import { renderWorkbench } from '../layout.js';
 
 export async function render(container) {

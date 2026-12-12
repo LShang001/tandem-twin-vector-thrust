@@ -1,4 +1,6 @@
-// 页面：参数（预设布局，实际面板可自由增删与调整）
+/** @file views/params.js  @module LinkHub/工作台
+ * @brief 参数页。 @details 由工作台加载参数面板初始布局。
+ * @frame 布局网格  @units 行、列 */
 import { renderWorkbench } from '../layout.js';
 
 export async function render(container) {

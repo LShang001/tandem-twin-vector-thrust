@@ -23,8 +23,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from server.cli import _param_id_of, _val_close
-from server import params as pm
+from server.cli import _param_id_of, _val_close, pm
 
 
 class TestValClose:
@@ -72,13 +71,11 @@ class TestParamIdOf:
         for probe in names[:3] + names[-3:]:
             assert _param_id_of(probe) == names.index(probe)
 
-    def test_name_with_spaces_tolerated(self):
-        names = pm.expected_names()
-        # 找一个带空格的参数名（若有），否则用首项构造
-        probe = next((n for n in names if ' ' in n), None)
-        if probe is None:
-            pytest.skip('名字表里没有带空格的参数名')
-        assert _param_id_of(probe.replace(' ', '')) == names.index(probe)
+    def test_name_with_spaces_tolerated(self, monkeypatch):
+        """不依赖当前参数表碰巧含空格，分别验证表名和输入中的空格。"""
+        monkeypatch.setattr(pm, 'expected_names', lambda: ['first', 'sample name', 'other'])
+        assert _param_id_of('samplename') == 1
+        assert _param_id_of(' ot her ') == 2
 
     def test_unknown_name_exits(self):
         with pytest.raises(SystemExit) as ei:

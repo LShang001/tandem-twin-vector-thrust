@@ -1,4 +1,6 @@
-// 示例插件面板：tick 计数 + 调自己的 ext 接口，证明插件闭环。
+/** @file hello.js  @module LinkHub/示例插件
+ * @brief 展示快照计数。 @details 调用插件扩展接口并显示响应。
+ * @frame N/A  @units 次 */
 import { setText, toast } from '../../../js/core.js';
 
 export default {

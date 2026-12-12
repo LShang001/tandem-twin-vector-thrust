@@ -1,4 +1,6 @@
-// 面板：GNSS 定位状态
+/** @file gnss.js @module LinkHub/遥测
+ * @brief 展示定位状态。 @details 分别显示定位类型和精度字段。
+ * @frame 沿用接收机定义 @units 米、米每秒 */
 // 字段语义（约定 §6，固件 communication.cpp 实测来源）：
 //   gps_fix 0/1 无定位、2 2D、3 3D、4 DGPS、5 RTK 浮点、6 RTK 固定（与 MAVLink GPS_FIX_TYPE 同构）；
 //   gps_sacc 是速度精度 m/s（不是位置精度）；gps_vacc 垂直位置精度 m，UBX 来源恒为 0 = 未提供；

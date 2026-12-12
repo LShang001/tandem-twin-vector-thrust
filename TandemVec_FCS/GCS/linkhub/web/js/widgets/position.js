@@ -1,4 +1,6 @@
-// 面板：位置与速度
+/** @file position.js @module LinkHub/遥测
+ * @brief 展示位置与速度。 @details 分别处理高度、位置、速度数据的时效性。
+ * @frame 沿用遥测定义 @units 米、米每秒 */
 // 缺测与有效零分开：融合高度为 0 是有效读数（地面），只有缺测（非有限）才退回气压高度；
 // 各帧（0x05 高度 / 0x07 速度 / 0x08 位置）过期时对应读数显示「—」，面板标「数据过期」。
 import { num, put, isStale } from '../core.js';

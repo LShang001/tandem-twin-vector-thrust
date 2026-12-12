@@ -1,4 +1,6 @@
-// 面板：原始帧发送（手工构造 AnoCom 帧，调协议时用）
+/** @file raw.js @module LinkHub/维护
+ * @brief 原始帧面板。 @details 展示预设和手工输入的十六进制帧。
+ * @frame N/A @units 字节 */
 import { esc, askConfirm } from '../core.js';
 
 const PRESETS = [

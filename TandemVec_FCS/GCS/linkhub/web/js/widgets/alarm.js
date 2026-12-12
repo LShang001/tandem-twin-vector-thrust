@@ -1,4 +1,6 @@
-// 面板：报警与事件（规则阈值 + 活动告警 + 事件历史）
+/** @file alarm.js @module LinkHub/事件
+ * @brief 展示活动告警。 @details 将最近事件与按需查询的历史记录分开显示。
+ * @frame N/A @units 条 */
 // WebSocket 每拍只带最近 50 条事件和 events_total 总数；完整历史按需走 GET /api/alarms。
 import { esc, put, setText, hasLiveStatus, setStale } from '../core.js';
 

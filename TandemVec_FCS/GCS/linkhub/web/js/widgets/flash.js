@@ -1,4 +1,6 @@
-// 面板：黑匣子（Flash 飞行记录统计、分段、分片导出与解码）
+/** @file flash.js @module LinkHub/记录
+ * @brief 显示记录分段与统计。 @details 管理分片导出和解码进度。
+ * @frame N/A @units 等待时间为毫秒 */
 import { esc } from '../core.js';
 
 // 统计与分段结果来自 DBG 文本输出：只读发命令之后新增的行，等固件安静一段时间再收尾

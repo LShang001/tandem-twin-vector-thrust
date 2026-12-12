@@ -1,4 +1,6 @@
-// 面板：原始字节监听（hex + ASCII 转储，排障用）
+/** @file hex.js @module LinkHub/维护
+ * @brief 原始字节监听。 @details 对照显示十六进制和 ASCII 文本。
+ * @frame N/A @units 字节 */
 import { esc } from '../core.js';
 
 export default {

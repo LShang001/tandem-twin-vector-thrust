@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 import anocom  # noqa: E402
 import params as pm  # noqa: E402
 
+from . import __version__ as APP_VERSION  # noqa: E402
 from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
 from . import maps  # noqa: E402
@@ -73,7 +74,6 @@ if getattr(sys, 'frozen', False):
 else:
     OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-APP_VERSION = '0.7.1'
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}, 'server': None}

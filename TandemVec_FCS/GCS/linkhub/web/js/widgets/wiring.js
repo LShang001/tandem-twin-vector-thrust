@@ -1,4 +1,6 @@
-// 面板：外部接入方式（GCS / MAVLink / 匿名助手 / 局域网 / API）
+/** @file wiring.js @module LinkHub/系统
+ * @brief 展示外部接入方式。 @details 汇总地面站、局域网和接口连接信息。
+ * @frame N/A @units N/A */
 import { copyText, esc, put, setText, toast } from '../core.js';
 
 export default {

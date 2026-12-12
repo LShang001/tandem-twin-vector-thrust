@@ -1,4 +1,6 @@
-// 独立窗口入口：只渲染一个面板（由 URL 参数 w 指定），自带 WS 与主题。
+/** @file widget-main.js  @module LinkHub/独立窗口
+ * @brief 挂载单个面板。 @details 通过 URL 参数 w 选取面板，独立管理连接和主题。
+ * @frame N/A  @units N/A */
 // 用途：把某个面板弹到第二块屏幕或单独摆放，主窗口不受影响。
 
 import { $, api, toast, state, onTick, applyTheme, loadModules, currentTheme, startWS,

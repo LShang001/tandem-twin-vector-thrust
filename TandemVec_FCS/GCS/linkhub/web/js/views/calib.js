@@ -1,4 +1,6 @@
-// 页面：传感器校准（预设布局，实际面板可自由增删与调整）
+/** @file views/calib.js  @module LinkHub/工作台
+ * @brief 传感器校准页。 @details 向工作台提供校准面板初始布局。
+ * @frame 布局网格  @units 行、列 */
 import { renderWorkbench } from '../layout.js';
 
 export async function render(container) {

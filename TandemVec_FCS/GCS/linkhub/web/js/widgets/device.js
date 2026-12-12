@@ -1,4 +1,6 @@
-// 面板：设备信息（固件版本、硬件版本、设备名）
+/** @file device.js @module LinkHub/维护
+ * @brief 展示设备信息。 @details 显示设备名称、硬件和固件版本。
+ * @frame N/A @units N/A */
 import { esc } from '../core.js';
 
 export default {

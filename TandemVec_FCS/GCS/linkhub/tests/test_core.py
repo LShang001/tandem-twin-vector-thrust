@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""核心契约测试：切帧黄金向量 / 断链自动重连 / 多消费者 UDP 分发。
+"""@file tests/test_core.py
+@module LinkHub/核心测试
+@brief 核验切帧、断链重连和多消费者 UDP 分发。
+@details 使用模拟串口和测试端口，避免连接实际设备。
+@frame N/A
+@units 字节、秒
 
 跑法：py -3.12 -m unittest discover -s TandemVec_FCS/GCS/linkhub/tests -v
 不碰真实串口与用户正在跑的服务：假串口 + 191xx 测试端口。

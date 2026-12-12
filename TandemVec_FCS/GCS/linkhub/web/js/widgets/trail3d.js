@@ -1,4 +1,6 @@
-// 面板：三维运动轨迹（纯 Canvas 2D 自绘透视投影，零依赖，不引 three.js）。
+/** @file trail3d.js @module LinkHub/遥测
+ * @brief 显示三维轨迹。 @details 使用二维画布绘制透视投影。
+ * @frame 相对位置，向上为正 @units 米 */
 // 数据源（键名以 GCS/server/anocom.py 解码表为准）：
 //   位置偏移帧 func 8：rel_n_m / rel_e_m / rel_h_m（米，固件已把向下取反，rel_h 向上为正）
 //   速度帧     func 7：vel_n_ms / vel_e_ms / vel_up_ms（米/秒，向上为正）

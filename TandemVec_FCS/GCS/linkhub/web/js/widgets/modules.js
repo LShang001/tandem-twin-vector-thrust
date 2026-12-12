@@ -1,4 +1,6 @@
-// 面板：功能模块开关 + 运行模式预设 + 插件管理（软件可插拔能力的总入口）
+/** @file modules.js @module LinkHub/系统
+ * @brief 管理功能模块。 @details 提供运行预设、模块开关和插件入口。
+ * @frame N/A @units N/A */
 import { esc, loadModules, copyText, openPairDialog, getPairCode } from '../core.js';
 
 export default {

@@ -1,4 +1,6 @@
-// 面板：频谱分析（单通道 / 多通道共模对比）
+/** @file spectrum.js @module LinkHub/分析
+ * @brief 频谱分析面板。 @details 绘制单通道频谱或多通道对比结果。
+ * @frame 频率轴 @units 赫兹 */
 import { esc, num } from '../core.js';
 import { drawSpectrum } from '../charts.js';
 

@@ -1,4 +1,6 @@
-// 面板：记录与回放（CSV 录制、文件列表、上传、tlog/CSV 回放与倍速）
+/** @file widgets/record.js @module LinkHub/记录
+ * @brief 录制和回放面板。 @details 管理文件列表、上传及 CSV 和 tlog 回放。
+ * @frame 随记录 @units 回放速度为倍率 */
 import { esc, put, authHeaders, openPairDialog } from '../core.js';
 
 export default {

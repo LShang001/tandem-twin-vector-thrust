@@ -1,4 +1,6 @@
-// 面板：选区统计（RMS/峰峰值/均值/标准差/峰因素 + 主频与频带）
+/** @file stats.js @module LinkHub/分析
+ * @brief 选区统计面板。 @details 展示均方根、峰峰值、均值、标准差和主频。
+ * @frame 采样时间轴 @units 随通道，频率为赫兹 */
 import { esc, num, serverNow } from '../core.js';
 
 export default {

@@ -1,4 +1,6 @@
-// 面板注册表：每个功能面板是一个独立模块，可挂载到任意页面或独立窗口。
+/** @file registry.js  @module LinkHub/注册表
+ * @brief 注册独立面板。 @details 向工作台和独立窗口提供相同的挂载接口。
+ * @frame 布局网格  @units 行、列 */
 // 约定：widget 模块导出 default = {
 //   id, name, group, need(依赖模块), w(默认列跨度), h(默认行跨度), mount(el, ctx)
 // }

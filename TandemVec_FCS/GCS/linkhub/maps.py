@@ -154,11 +154,33 @@ _MAX_BYTES = 2 * 1024 * 1024
 _NETWORK_FAILURE: dict[str, float] = {}
 
 
-def _cache_metadata(headers) -> dict:
-    """优先沿用服务端的有效期和条件请求标记。"""
-    ttl = _CACHE_AGE_S
-    fields = dict(part.strip().lower().split('=', 1) for part in headers.get('Cache-Control', '').split(',')
-                  if '=' in part)
+def _cache_policy(headers, path: Path | None) -> tuple[str, bool]:
+    """合并同名响应头；上游收紧策略时，旧图和条件请求标记也必须失效。"""
+    policy = (', '.join(headers.get_all('Cache-Control', [])) if hasattr(headers, 'get_all')
+              else headers.get('Cache-Control', ''))
+    directives = {part.partition('=')[0].strip().lower() for part in policy.split(',')}
+    if not directives.intersection({'no-store', 'private', 'no-cache'}):
+        return policy, True
+    if path is not None:
+        try:
+            # 图片删除失败时不能单独删元数据，否则旧图会被赋予默认有效期。
+            path.unlink(missing_ok=True)
+            path.with_suffix('.json').unlink(missing_ok=True)
+        except OSError as exc:
+            logging.getLogger(__name__).warning('受限瓦片缓存清理失败: %s', exc)
+    # 不能把受限响应改写为 public，也不让浏览器按旧的 max-age 继续复用。
+    return 'private, no-store, no-cache', False
+
+
+def _cache_metadata(headers, policy: str | None = None, default_ttl: int = _CACHE_AGE_S) -> dict:
+    """304 未给出新有效期时，沿用上一次校验的有效期。"""
+    ttl = default_ttl
+    if policy is None:
+        policy = headers.get('Cache-Control', '')
+    fields = {}
+    for part in policy.split(','):
+        key, _, value = part.partition('=')
+        fields[key.strip().lower()] = value.strip()
     try:
         if 'max-age' in fields:
             ttl = int(fields['max-age'].strip('"')) - int(headers.get('Age', 0))
@@ -224,26 +246,31 @@ def tile_image(config: dict, root: Path, user_agent: str, name: str, z: int, x: 
     try:
         req = request.Request(upstream(source, z, x, y, scale, key), headers=headers)
         with request.urlopen(req, timeout=4) as response:
+            policy, cacheable = _cache_policy(response.headers, path)
+            if not cacheable:
+                saved = None  # 后续读图失败时也不能回退到受限旧图。
             data = response.read(_MAX_BYTES + 1)
-            policy = response.headers.get('Cache-Control', '')
-            freshness = _cache_metadata(response.headers)
+            freshness = _cache_metadata(response.headers, policy)
     except error.HTTPError as exc:
         with exc:
             if exc.code == 304 and saved is not None and path is not None:
-                updated = _cache_metadata(exc.headers)
+                policy, cacheable = _cache_policy(exc.headers, path)
+                if not cacheable:
+                    # 仅本次可返回经上游确认的图片，不续存旧图。
+                    return saved[0], saved[1], policy
+                updated = _cache_metadata(exc.headers, policy, meta['ttl'])
                 updated['etag'] = updated['etag'] or headers.get('If-None-Match')
                 updated['modified'] = updated['modified'] or headers.get('If-Modified-Since')
-                if not exc.headers.get('Cache-Control') and not exc.headers.get('Expires'):
-                    updated['ttl'] = meta['ttl']
                 _save_tile(path, saved[0])
                 _save_tile(metadata, json.dumps(updated).encode('utf-8'))
                 return saved[0], saved[1], f'public, max-age={updated["ttl"]}'
+        # 退避针对整个底图源，不能因当前瓦片有旧图可用而跳过。
+        if exc.code == 429 or 500 <= exc.code < 600:
+            _NETWORK_FAILURE[name] = time.monotonic() + _NETWORK_BACKOFF
         if saved is not None:
             return saved
         if exc.code in (401, 403):
             raise TileError(403, '地图服务拒绝请求') from None
-        if exc.code == 429 or exc.code >= 500:
-            _NETWORK_FAILURE[name] = time.monotonic() + _NETWORK_BACKOFF
         raise TileError(404, '底图瓦片不可用') from None
     except OSError:
         _NETWORK_FAILURE[name] = time.monotonic() + _NETWORK_BACKOFF
@@ -256,7 +283,7 @@ def tile_image(config: dict, root: Path, user_agent: str, name: str, z: int, x: 
     if scale == 2 and (mime != 'image/png' or len(data) < 24
                        or data[16:24] != b'\x00\x00\x02\x00' * 2):
         raise TileError(502, '地图源未返回 512 像素瓦片')
-    if path is not None and not any(d in policy.lower() for d in ('no-store', 'no-cache', 'private')):
+    if path is not None and cacheable:
         _save_tile(path, data)
         _save_tile(metadata, json.dumps(freshness).encode('utf-8'))
     return data, mime, ('private, no-store' if source.credential else policy or 'public, max-age=3600')

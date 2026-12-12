@@ -1,4 +1,6 @@
-// 面板：磁标定向导（按步骤驱动固件采集，解析回传字段并判读）
+/** @file widgets/calib.js @module LinkHub/配置
+ * @brief 显示磁标定向导。 @details 按步骤展示采集进度和回传结果。
+ * @frame 沿用设备定义 @units 随字段 */
 import { esc, put } from '../core.js';
 
 export default {
