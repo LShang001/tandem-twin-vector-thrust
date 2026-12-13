@@ -137,6 +137,7 @@ def check(browser, web, width, height, device=None):
               T.Mesh.prototype.onBeforeRender=function(...args){
                 const card=this.userData.card;
                 if(card)matrices[card.id]=this.matrixWorld.toArray();
+                if(this.name==='space-menu')window.actualMenu=this;
                 if(this.name.startsWith('body-'))models[this.name.slice(5)]=this;
                 return draw.apply(this,args);
               };
@@ -238,6 +239,7 @@ def check(browser, web, width, height, device=None):
             expect(page.locator('#eyes')).to_have_count(0)
             page.locator('#clean').click()
             expect(page.locator('article button:visible')).to_have_count(22)
+            check_hands(page,advance,feed)
         assert not errors, errors
         assert not any('/record/' in s or '/download/' in s for s in requests)
         print('PASS',width,height,'双眼 AR' if device else '预览',seq,'拍',flush=True)
@@ -247,6 +249,81 @@ def check(browser, web, width, height, device=None):
         raise
     finally:
         page.close()
+
+
+def check_hands(page,advance,feed):
+    """@brief 测试原生手部关节输入、双手缩放、丢失追踪和沉浸菜单。"""
+    page.locator('#reset').click()
+    page.evaluate("useHands();handPoint('left',-.25,.265);handPoint('right',.1,.265);window.matrices={}")
+    page.locator('#enter').click()
+    page.wait_for_function('Object.keys(matrices).length===11 && xrTest.hands.length===2',polling=40)
+    assert page.evaluate("xrTest.requested.includes('hand-tracking')")
+    print('XRHand',page.evaluate('xrTest.hands'),flush=True)
+    def hand(side,x,y,z=-.28):
+        advance(f"handPoint('{side}',{x},{y},{z})")
+    def pinch(side,value):
+        advance(f"pinch('{side}',{value})")
+    def click(x,y):
+        hand('right',x,y);pinch('right',1);pinch('right',0)
+    def item(i):
+        click((128+i%4*230-480)/1000,(325-130-i//4*98)/1000)
+    # 各卡分别抓取并拉伸，再还原。所有位移均来自模拟设备关节，逐次排除其他卡片联动。
+    for key in page.evaluate('Object.keys(matrices)'):
+        before=page.evaluate('matrices')
+        x,y,z=before[key][12:15]
+        hand('right',x,y);hand('left',x-.16,y)
+        pinch('right',1);hand('right',x+.02,y+.01,-.30)
+        shifted=page.evaluate('matrices')[key]
+        assert shifted[12]>x+.02 and shifted[14]<z-.02,key
+        hand('right',x,y);pinch('left',1);hand('left',x-.22,y)
+        assert page.evaluate('matrices')[key][5]>before[key][5]*1.12,key
+        hand('left',x-.16,y);pinch('left',0);pinch('right',0)
+        after=page.evaluate('matrices')
+        assert all(before[k]==v for k,v in after.items() if k!=key),key
+        assert abs(after[key][5]-before[key][5])<.005,key
+        feed(12)
+        print('PASS 双手关节',key,flush=True)
+    hand('left',-.25,.265);hand('right',.1,.265)
+    before=page.evaluate('matrices')
+    advance("pinch('right',1);pinch('left',1)")
+    hand('left',-.42,.265)
+    assert page.evaluate('matrices.model[5]')>1.4
+    hand('left',-.25,.265);advance("pinch('right',0);pinch('left',0)")
+    pinch('right',1);hand('right',.16,.28,-.32)
+    moved=page.evaluate('matrices')
+    assert moved['model'][12]>.09 and moved['model'][14]<-1.66,(moved['model'],page.evaluate('xrTest.hands'))
+    pinch('left',1);hand('left',-.44,.265)
+    big=page.evaluate('matrices.model[5]')
+    hand('left',-.16,.265)
+    small=page.evaluate('matrices.model[5]')
+    assert big>1.4 and small<1.2,(big,small)
+    pinch('left',0);pinch('right',0)
+    released=page.evaluate('matrices')
+    assert all(before[k]==v for k,v in released.items() if k!='model')
+    hand('right',0,-.195);pinch('right',1);hand('right',-.03,-.21)
+    advance("track('right',false)");lost=page.evaluate('matrices.six')
+    hand('right',.15,-.1);advance("track('right',true)");hand('right',.19,-.08)
+    assert page.evaluate('matrices.six')==lost
+    pinch('right',0);hand('left',-.68,.85);feed(12)
+    click(.15,.82)
+    assert page.evaluate('window.actualMenu?.visible')
+    page.screenshot(path=OUT/'hands-menu.png')
+    for i in range(11):
+        item(i);assert not page.locator('#choices input').nth(i).is_checked()
+        item(i);assert page.locator('#choices input').nth(i).is_checked()
+    item(11);assert page.locator('#choices input:checked').count()==11
+    item(12);assert page.locator('#choices input:checked').count()==5
+    item(13);expect(page.locator('#contrast')).to_have_attribute('aria-pressed','true')
+    item(14);expect(page.locator('#clean')).to_have_attribute('aria-pressed','true')
+    item(15);assert not page.evaluate('actualMenu.visible')
+    click(.15,.82);item(16);item(16)
+    assert page.locator('#choices input:checked').count()==11
+    expect(page.locator('#clean')).to_have_attribute('aria-pressed','false')
+    click(.15,.82);item(18);assert not page.evaluate('actualMenu.visible')
+    click(.15,.82);item(17);hand('right',-.122,-.197)
+    page.evaluate("pinch('right',1)")
+    expect(page.locator('#eyes')).to_have_count(0)
+    print('PASS 捏合移动、推拉、双手缩放、失跟、菜单、重排、退出',flush=True)
 
 
 if __name__ == '__main__':

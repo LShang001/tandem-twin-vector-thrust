@@ -95,7 +95,7 @@ async function checkAR(){
     ready=await navigator.xr.isSessionSupported('immersive-ar');
     if(!ready)return explain('当前设备未开放沉浸式 AR。','请退出其他沉浸应用，确认头显及浏览器支持透视并重新检测。');
     $('xrHelp').hidden=true;enter.disabled=false;
-    setText(hint,'按住扳机或捏合拖动，抓住下角缩放。抓取时摇杆上下调远近，左右调大小。');
+    setText(hint,'捏合卡面移动，双手拉伸缩放。对准空白处捏合打开空间菜单。');
   }catch(e){explain('检测 AR 失败 · '+e.name,'请检查浏览器的空间权限，返回页面后重新检测。');}
   finally{checking=false;}
 }
@@ -116,7 +116,7 @@ enter.onclick=async()=>{
     if(session)await session.end().catch(stop);else stop();
   }
   try{
-    session=await navigator.xr.requestSession('immersive-ar',{optionalFeatures:['local-floor']});
+    session=await navigator.xr.requestSession('immersive-ar',{optionalFeatures:['local-floor','hand-tracking']});
     active=session;$('xrHelp').hidden=true;
     session.addEventListener('end',stop,{once:true});
     if(session.environmentBlendMode==='opaque')throw Error('设备未开放透视');
@@ -124,7 +124,15 @@ enter.onclick=async()=>{
     if(active!==session)return;
     canvas=document.createElement('canvas');canvas.id='eyes';document.body.append(canvas);
     document.body.classList.add('immersive');
-    await createRoom(canvas,session,items.filter(x=>x.check.checked),refresh,resize,fail);
+    await createRoom(canvas,session,items,refresh,resize,fail,{
+      state:()=>({clean,contrast}),
+      choose(id){
+        const item=items.find(c=>c.id===id);
+        if(item){
+          if(!item.check.disabled){item.check.checked=!item.check.checked;sync();save();}
+        }else if(['showAll','primary','contrast','reset','clean'].includes(id))$(id).click();
+      }
+    });
   }catch(e){await fail(e);}
 };
 startWS();checkAR();refresh(performance.now(),true);
