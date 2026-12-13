@@ -138,6 +138,7 @@ def check(browser, web, width, height, device=None):
                 const card=this.userData.card;
                 if(card)matrices[card.id]=this.matrixWorld.toArray();
                 if(this.name==='space-menu')window.actualMenu=this;
+                if(this.name==='surface-preview')window.previewPose=this.matrixWorld.toArray();
                 if(this.name.startsWith('body-'))models[this.name.slice(5)]=this;
                 return draw.apply(this,args);
               };
@@ -200,6 +201,32 @@ def check(browser, web, width, height, device=None):
             expect(page.locator('#eyes')).to_have_count(0)
             feed(11)
             expect(readout).to_contain_text('11.0 m')
+            # 换一个朝向和站位再进，按上一次保存的相对坐标恢复。拍摄锁定不应禁止打开菜单。
+            expect(page.locator('#layoutState')).to_contain_text('已保存')
+            page.locator('#lock').click()
+            expect(page.locator('#reset')).to_be_disabled()
+            page.evaluate('window.matrices={};head(.21,.28);point(0,0)')
+            page.locator('#enter').click()
+            page.wait_for_function('Object.keys(matrices).length===11',polling=40)
+            restored=page.evaluate('matrices')
+            for k,m in resized.items():
+                x,y,z=m[12:15]
+                target=[.21+x*math.cos(.28)+z*math.sin(.28),y,z*math.cos(.28)-x*math.sin(.28)]
+                assert math.dist(restored[k][12:15],target)<.002,(k,restored[k],target)
+                assert abs(restored[k][5]-m[5])<.001,k
+            advance('head(0,0);point(.12,.8);trigger(1)')
+            page.wait_for_function('window.actualMenu?.visible',polling=50)
+            advance('trigger(0);point(.338,-.006)')
+            advance('trigger(1)');advance('trigger(0)')
+            expect(page.locator('#lock')).to_have_attribute('aria-pressed','false')
+            advance('point(.12,.8);trigger(1)');advance('trigger(0)')
+            advance('point(.338,-.099);trigger(1)');advance('trigger(0)')
+            assert not page.evaluate('actualMenu.visible')
+            for k,m in resized.items():
+                assert math.dist(page.evaluate('k=>matrices[k]',k),m)<.002,k
+            page.evaluate('testSession.end()')
+            expect(page.locator('#eyes')).to_have_count(0)
+            print('PASS 改变初始朝向、平移恢复与手柄长按解锁、整组回正',flush=True)
             # 同一页切换出镜模式后二次进入。只移动虚拟手柄，读取真实提交的卡片矩阵。
             page.locator('#reset').click()
             page.locator('#clean').click()
@@ -240,6 +267,31 @@ def check(browser, web, width, height, device=None):
             page.locator('#clean').click()
             expect(page.locator('article button:visible')).to_have_count(22)
             check_hands(page,advance,feed)
+            # 模拟上一版只存比例、无效位姿和重载。重新打开页面必须从浏览器存储读取。
+            page.evaluate('''()=>{
+              const key='linkhub.ar.cards.v1', p=JSON.parse(localStorage.getItem(key));
+              if(Object.values(p.cards).some(c=>c.pose))throw Error('恢复默认后仍有旧位置');
+              p.cards.att.pose=[999,0,-1,0,0,0,1];p.cards.att.scale=1.2;
+              p.cards.model.pose=[.08,.31,-1.8,0,0,0,1];p.lock=true;
+              localStorage.setItem(key,JSON.stringify(p));
+            }''')
+            page.reload();expect(page.locator('#lock')).to_have_attribute('aria-pressed','true')
+            expect(page.locator('#layoutState')).to_contain_text('已保存')
+            assert page.evaluate("JSON.parse(localStorage.getItem('linkhub.ar.cards.v1')).cards.att.pose") is None
+            page.evaluate('''async()=>{
+              const T=await import('/js/xr/vendor/graphics.js');window.matrices={};
+              T.Mesh.prototype.onBeforeRender=function(){const c=this.userData.card;if(c)matrices[c.id]=this.matrixWorld.toArray()};
+            }''')
+            page.locator('#enter').click();page.wait_for_function('Object.keys(matrices).length===11',polling=40)
+            fresh=page.evaluate('matrices');assert math.dist(fresh['model'][12:15],[.08,.31,-1.8])<.002
+            assert abs(fresh['att'][5]-1.2)<.002 and abs(fresh['att'][12]-.84)<.002
+            page.evaluate('testSession.end()');expect(page.locator('#eyes')).to_have_count(0)
+            page.locator('#lock').click();page.locator('#reset').click()
+            expect(page.locator('#layoutState')).to_contain_text('默认排布')
+            page.add_init_script("Storage.prototype.setItem=()=>{throw new Error('storage unavailable')}")
+            page.reload();expect(page.locator('#layoutState')).to_contain_text('仅本页有效')
+            page.locator('#primary').click();expect(page.locator('article:visible')).to_have_count(5)
+            print('PASS 刷新读取、坏位置隔离、恢复默认、无存储回退',flush=True)
         assert not errors, errors
         assert not any('/record/' in s or '/download/' in s for s in requests)
         print('PASS',width,height,'双眼 AR' if device else '预览',seq,'拍',flush=True)
@@ -254,12 +306,29 @@ def check(browser, web, width, height, device=None):
 def check_hands(page,advance,feed):
     """@brief 测试原生手部关节输入、双手缩放、丢失追踪和沉浸菜单。"""
     page.locator('#reset').click()
-    page.evaluate("useHands();handPoint('left',-.25,.265);handPoint('right',.1,.265);window.matrices={}")
+    page.evaluate('''()=>{
+        useHands();handPoint('left',-.25,.265);handPoint('right',.1,.265);window.matrices={};
+        // IWER 无真实桌面。只替换运行时的命中结果，保留应用选卡、射线、确认、姿态和绘制。
+        const request=navigator.xr.requestSession.bind(navigator.xr);
+        window.surfaceTest={mode:'wall',cancels:0};
+        navigator.xr.requestSession=async (...args)=>{
+          const s=await request(...args),enabled=[...(s.enabledFeatures||[])];
+          Object.defineProperty(s,'enabledFeatures',{value:[...enabled,'hit-test']});
+          s.requestHitTestSource=async opts=>{
+            if(!opts.space||surfaceTest.mode==='deny')throw Error('not supported');
+            return {cancel(){surfaceTest.cancels++}};
+          };
+          XRFrame.prototype.getHitTestResults=()=>surfaceTest.mode==='none'?[]:[{getPose:()=>({transform:{
+            position:{x:.2,y:-.46,z:-1.15},orientation:surfaceTest.mode==='wall'?{x:.7071,y:0,z:0,w:.7071}:{x:0,y:0,z:0,w:1}}})}];
+          return s;
+        };
+    }''')
     page.locator('#enter').click()
     page.wait_for_function('Object.keys(matrices).length===11 && xrTest.hands.length===2',polling=40)
     assert page.evaluate("xrTest.requested.includes('hand-tracking')")
     print('XRHand',page.evaluate('xrTest.hands'),flush=True)
     def hand(side,x,y,z=-.28):
+        feed(12)
         advance(f"handPoint('{side}',{x},{y},{z})")
     def pinch(side,value):
         advance(f"pinch('{side}',{value})")
@@ -286,6 +355,8 @@ def check_hands(page,advance,feed):
     hand('left',-.25,.265);hand('right',.1,.265)
     before=page.evaluate('matrices')
     advance("pinch('right',1);pinch('left',1)")
+    hand('left',-.25,.40)
+    assert abs(page.evaluate('matrices.model[1]'))>.25
     hand('left',-.42,.265)
     assert page.evaluate('matrices.model[5]')>1.4
     hand('left',-.25,.265);advance("pinch('right',0);pinch('left',0)")
@@ -297,7 +368,15 @@ def check_hands(page,advance,feed):
     hand('left',-.16,.265)
     small=page.evaluate('matrices.model[5]')
     assert big>1.4 and small<1.2,(big,small)
-    pinch('left',0);pinch('right',0)
+    at_join=page.evaluate('matrices.model')
+    pinch('right',0)
+    assert math.dist(at_join,page.evaluate('matrices.model'))<.001
+    hand('left',-.12,.265)
+    assert page.evaluate('matrices.model[12]')>at_join[12]+.04
+    pinch('right',1);pinch('left',0)
+    hand('right',.12,.28,-.32)
+    assert abs(page.evaluate('matrices.model[12]')-at_join[12])<.002
+    pinch('right',0)
     released=page.evaluate('matrices')
     assert all(before[k]==v for k,v in released.items() if k!='model')
     hand('right',0,-.195);pinch('right',1);hand('right',-.03,-.21)
@@ -308,6 +387,24 @@ def check_hands(page,advance,feed):
     click(.15,.82)
     assert page.evaluate('window.actualMenu?.visible')
     page.screenshot(path=OUT/'hands-menu.png')
+    item(19);assert not page.evaluate('actualMenu.visible')
+    expect(page.locator('#lock')).to_have_attribute('aria-pressed','true')
+    locked=page.evaluate('matrices')
+    hand('right',.84,.19);pinch('right',1);hand('right',.91,.25);pinch('right',0)
+    click(.15,.82)
+    assert not page.evaluate('actualMenu.visible') and page.evaluate('matrices')==locked
+    feed(36);expect(page.locator('#readout')).to_contain_text('36.0 m')
+    page.screenshot(path=OUT/'hands-locked.png')
+    pinch('right',1);page.wait_for_function('actualMenu.visible',polling=50);pinch('right',0)
+    assert page.evaluate('actualMenu.material.map.image.height')==248
+    click(-.352,-.006);expect(page.locator('#contrast')).to_have_attribute('aria-pressed','true')
+    click(-.352,-.006);expect(page.locator('#contrast')).to_have_attribute('aria-pressed','false')
+    assert page.locator('#choices input:checked').count()==11 and page.evaluate('matrices')==locked
+    feed(38);expect(page.locator('#readout')).to_contain_text('38.0 m')
+    page.screenshot(path=OUT/'hands-unlock.png')
+    click(.338,-.006);click(.15,.82)
+    expect(page.locator('#lock')).to_have_attribute('aria-pressed','false')
+    print('PASS 左右手接力、锁定防误触、锁定时读数刷新、长按解锁',flush=True)
     for i in range(11):
         item(i);assert not page.locator('#choices input').nth(i).is_checked()
         item(i);assert page.locator('#choices input').nth(i).is_checked()
@@ -319,6 +416,24 @@ def check_hands(page,advance,feed):
     click(.15,.82);item(16);item(16)
     assert page.locator('#choices input:checked').count()==11
     expect(page.locator('#clean')).to_have_attribute('aria-pressed','false')
+    base=page.evaluate('matrices')
+    def surface(mode):
+        advance(f"surfaceTest.mode='{mode}'")
+        click(.15,.82);click(0,.28);item(0)
+        assert not page.evaluate('actualMenu.visible')
+    surface('wall');click(.15,.82)
+    assert base==page.evaluate('matrices') and page.evaluate('surfaceTest.cancels')==1
+    surface('table');advance('void 0');feed(40);expect(page.locator('#readout')).to_contain_text('40.0 m')
+    advance('void 0');assert page.evaluate('matrices')==base
+    page.screenshot(path=OUT/'surface.png')
+    click(.15,.82);placed=page.evaluate('matrices')
+    assert math.dist(placed['model'],page.evaluate('previewPose'))<.001
+    assert math.dist(placed['model'][12:15],[.2,-.46+.62*352/640*1.25/2+.025,-1.15])<.002,placed['model']
+    assert all(placed[k]==v for k,v in base.items() if k!='model')
+    assert page.evaluate('surfaceTest.cancels')==2
+    surface('deny');click(.15,.82);assert placed==page.evaluate('matrices')
+    print('PASS 合成水平命中定位、墙面与拒权回退、双手旋转',flush=True)
+    click(.15,.82);item(16);item(16)
     click(.15,.82);item(18);assert not page.evaluate('actualMenu.visible')
     click(.15,.82);item(17);hand('right',-.122,-.197)
     page.evaluate("pinch('right',1)")

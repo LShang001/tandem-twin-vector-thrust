@@ -6,23 +6,34 @@ import { snapshot } from './telemetry.js';
 import { paint, cards } from './draw.js';
 
 const enter=$('enter'),hint=$('hint'),key='linkhub.ar.cards.v1';
-let active=null,ready=false,contrast=false,clean=false,lastPaint=-Infinity;
+let active=null,ready=false,contrast=false,clean=false,lock=false,lastPaint=-Infinity;
 let prefs={};
 try{prefs=JSON.parse(localStorage.getItem(key))||{};}catch{ /* 无存储权限仍可使用 */ }
 const clamp=n=>Math.max(.35,Math.min(3,n));
+function readPose(value){
+  if(!Array.isArray(value)||value.length!==7||!value.every(Number.isFinite))return null;
+  const distance=Math.hypot(...value.slice(0,3)),norm=Math.hypot(...value.slice(3));
+  return distance>=.15&&distance<=12&&Math.abs(norm-1)<.001?value:null;
+}
+let storedOK=true;
 function save(){
-  const state=Object.fromEntries(items.map(x=>[x.id,{scale:x.scale,visible:x.check.checked}]));
-  try{localStorage.setItem(key,JSON.stringify({contrast,clean,cards:state}));}catch{ /* 仅本次有效 */ }
+  const state=Object.fromEntries(items.map(x=>[x.id,{scale:x.scale,visible:x.check.checked,pose:x.pose}]));
+  try{localStorage.setItem(key,JSON.stringify({contrast,clean,lock,cards:state}));storedOK=true;}
+  catch{storedOK=false;}
+  $('layoutState').dataset.warning=String(!storedOK);
+  setText($('layoutState'),!storedOK?'浏览器禁止保存 · 仅本页有效':items.some(c=>c.pose)?'自定义布局 · 已保存':'默认排布 · 松手自动保存');
 }
 function resize(card,delta,continuous=false){
   card.scale=clamp(Math.round((card.scale+delta)*1000)/1000);
   // XR 连续拖动只变换当前对象，松手时再保存设置并排版预览。
   if(continuous)return;
+  updatePreview(card);save();lastPaint=-Infinity;
+}
+function updatePreview(card){
   card.article.style.width=`${Math.max(65,Math.min(100,card.scale*100))}%`;
   card.article.style.gridColumn=card.scale>1&&innerWidth>650?'span 2':'auto';
   if(card.scale>1&&innerWidth>650)card.article.style.width=`${Math.min(100,card.scale*49)}%`;
   card.canvas.title=`${card.label} · ${Math.round(card.scale*100)}%`;
-  save();lastPaint=-Infinity;
 }
 const items=cards.map(([id,label,color])=>{
   const check=document.createElement('input'),choice=document.createElement('label');
@@ -32,7 +43,7 @@ const items=cards.map(([id,label,color])=>{
   article.dataset.card=id;canvas.width=640;canvas.height=352;canvas.setAttribute('aria-label',label);
   article.append(canvas);$('cards').append(article);
   const stored=prefs.cards?.[id]?.scale;
-  const card={id,label,color,check,article,canvas,scale:Number.isFinite(stored)?clamp(stored):1};
+  const card={id,label,color,check,article,canvas,scale:Number.isFinite(stored)?clamp(stored):1,pose:readPose(prefs.cards?.[id]?.pose)};
   for(const delta of [-.1,.1]){
     const button=document.createElement('button');
     button.setAttribute('aria-label',(delta>0?'放大':'缩小')+label);
@@ -44,11 +55,17 @@ function sync(){
   if(!items.some(x=>x.check.checked))items[0].check.checked=true;
   const count=items.filter(x=>x.check.checked).length;
   for(const card of items){
-    card.check.disabled=count===1&&card.check.checked;
+    card.check.disabled=lock||(count===1&&card.check.checked);
     card.article.hidden=!card.check.checked;
-    card.clean=clean;
-    for(const button of card.article.querySelectorAll('button'))button.hidden=clean;
+    card.clean=clean||lock;
+    for(const button of card.article.querySelectorAll('button'))button.hidden=card.clean;
   }
+  document.body.dataset.lock=String(lock);
+  for(const id of ['primary','showAll','reset','clean'])$(id).disabled=lock;
+  $('lock').setAttribute('aria-pressed',String(lock));
+  setText($('lock'),lock?'解除锁定':'拍摄锁定');
+  setText($('count'),`${count} / ${items.length}`);
+  setText($('gestures'),lock?'已锁定 · 在 AR 中持续捏合或按住扳机 1 秒打开菜单解锁':'捏住移动 · 双手拉伸、转动 · 空白处捏合打开菜单和桌面放置');
   $('clean').setAttribute('aria-pressed',String(clean));
   $('contrast').setAttribute('aria-pressed',String(contrast));lastPaint=-Infinity;
 }
@@ -62,17 +79,19 @@ function refresh(now,force=false){
   setText($('readout'),`${d.status} ${d.notice} ${d.heightLabel} ${value(d.alt)} m 升降速度 ${value(d.up)} m/s 地速 ${value(d.ground)} m/s 横滚 ${value(d.roll)}° 俯仰 ${value(d.pitch)}° 航向 ${d.heading??'—'}° 电池 ${value(d.battery)} V ${d.fix} 北东上 ${d.position.map(value).join(' / ')} m 角速度 ${d.gyro.map(value).join(' / ')} °/s 加速度 ${d.acc.map(value).join(' / ')} m/s²`);
   return true;
 }
-contrast=prefs.contrast===true;clean=prefs.clean===true;
+contrast=prefs.contrast===true;clean=prefs.clean===true;lock=prefs.lock===true;
+$('lock').onclick=()=>{lock=!lock;sync();save();};
 $('clean').onclick=()=>{clean=!clean;sync();save();};
 $('showAll').onclick=()=>{for(const c of items)c.check.checked=true;sync();save();};
-sync();for(const card of items)resize(card,0);
+sync();items.forEach(updatePreview);save();
+window.addEventListener('resize',()=>items.forEach(updatePreview));
 $('primary').onclick=()=>{
   for(const c of items)c.check.checked=['position','speed','att','gyro','acc'].includes(c.id);
   sync();save();
 };
 $('contrast').onclick=()=>{contrast=!contrast;sync();save();};
 $('reset').onclick=()=>{
-  for(const c of items){c.check.checked=true;c.scale=1;resize(c,0);}
+  for(const c of items){c.check.checked=true;c.scale=1;c.pose=null;updatePreview(c);}
   contrast=false;clean=false;sync();save();
 };
 // 普通局域网 HTTP 能显示遥测，但浏览器不会向它开放沉浸式会话。
@@ -88,14 +107,23 @@ async function checkAR(){
   if(active||checking)return;
   checking=true;ready=false;enter.disabled=true;
   try{
-    if(!window.isSecureContext)return explain('当前为非安全页面，浏览器仅允许预览。',
-      `请在头显运行 LinkHub AR，输入 ${location.host}，点“连接并打开 PICO 浏览器”。也可使用已受信任的 HTTPS 地址。`);
+    if(!window.isSecureContext){
+      explain('当前为非安全页面，浏览器仅允许预览。',
+        `请在头显运行 LinkHub AR，输入 ${location.host}，点“连接并打开 PICO 浏览器”。也可使用已受信任的 HTTPS 地址。`);
+      const link=$('getApp');link.hidden=true;
+      // 兼容未携带安装包的电脑端。忽略将未知路径回退到 HTML 的服务。
+      fetch(link.href,{method:'HEAD',cache:'no-store'}).then(r=>{
+        link.hidden=!(r.ok&&!r.redirected&&Number(r.headers.get('content-length'))>0&&
+          /^application\/(octet-stream|vnd\.android\.package-archive)\b/i.test(r.headers.get('content-type')||''));
+      }).catch(()=>{});
+      return;
+    }
     if(!navigator.xr||!window.XRWebGLLayer)return explain('浏览器未提供 WebXR。','请用头显的 PICO 浏览器直接打开，检查浏览器版本及空间权限。');
     if(document.featurePolicy?.allowsFeature('xr-spatial-tracking')===false)return explain('页面的空间跟踪权限受限。','请在 PICO 浏览器独立标签页打开，检查站点权限。');
     ready=await navigator.xr.isSessionSupported('immersive-ar');
     if(!ready)return explain('当前设备未开放沉浸式 AR。','请退出其他沉浸应用，确认头显及浏览器支持透视并重新检测。');
     $('xrHelp').hidden=true;enter.disabled=false;
-    setText(hint,'捏合卡面移动，双手拉伸缩放。对准空白处捏合打开空间菜单。');
+    setText(hint,'AR 已就绪 · 手部追踪需系统授权，也可用手柄操作');
   }catch(e){explain('检测 AR 失败 · '+e.name,'请检查浏览器的空间权限，返回页面后重新检测。');}
   finally{checking=false;}
 }
@@ -116,7 +144,7 @@ enter.onclick=async()=>{
     if(session)await session.end().catch(stop);else stop();
   }
   try{
-    session=await navigator.xr.requestSession('immersive-ar',{optionalFeatures:['local-floor','hand-tracking']});
+    session=await navigator.xr.requestSession('immersive-ar',{optionalFeatures:['local-floor','hand-tracking','hit-test']});
     active=session;$('xrHelp').hidden=true;
     session.addEventListener('end',stop,{once:true});
     if(session.environmentBlendMode==='opaque')throw Error('设备未开放透视');
@@ -125,12 +153,12 @@ enter.onclick=async()=>{
     canvas=document.createElement('canvas');canvas.id='eyes';document.body.append(canvas);
     document.body.classList.add('immersive');
     await createRoom(canvas,session,items,refresh,resize,fail,{
-      state:()=>({clean,contrast}),
+      state:()=>({clean,contrast,lock,storedOK}),save,
       choose(id){
         const item=items.find(c=>c.id===id);
         if(item){
           if(!item.check.disabled){item.check.checked=!item.check.checked;sync();save();}
-        }else if(['showAll','primary','contrast','reset','clean'].includes(id))$(id).click();
+        }else if(['showAll','primary','contrast','reset','clean','lock'].includes(id))$(id).click();
       }
     });
   }catch(e){await fail(e);}

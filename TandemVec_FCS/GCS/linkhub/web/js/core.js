@@ -536,7 +536,9 @@ async function loadView(id) {
 }
 
 let viewRequest = 0;
+let comparison=null;
 export async function showView(id) {
+  comparison?.end();
   const request = ++viewRequest;
   const def = VIEWS.find((v) => v.id === id) || VIEWS[0];
   if (def.need && !state.modules.includes(def.need)) {
@@ -993,6 +995,14 @@ function paletteCommands() {
     if (v.need && !state.modules.includes(v.need)) continue;
     cmds.push({ name: `前往：${v.name}`, kw: v.id, group: '页面', fn: () => showView(v.id) });
   }
+  if(comparison&&$('content').querySelector('.widget')){
+    cmds.push({name:'专注对照 · 选择面板',kw:'compare focus 并排 放大',group:'查看',fn:comparison.open});
+    for(const card of $('content').querySelectorAll(':scope > .widget')){
+      const name=card.querySelector('.hd h3')?.textContent;
+      if(name)cmds.push({name:`专注查看 · ${name}`,kw:`focus ${card.dataset.id}`,group:'查看',fn:()=>comparison.show([card])});
+    }
+  }
+  cmds.push({name:'打开 AR 空间卡片',kw:'pico webxr 头显',group:'查看',fn:()=>$('liveAR').click()});
   cmds.push(
     { name: '主题：深色', kw: 'dark theme', group: '界面', fn: () => applyTheme('dark') },
     { name: '主题：浅色', kw: 'light theme', group: '界面', fn: () => applyTheme('light') },
@@ -1074,22 +1084,23 @@ export function openPalette() {
       if (c.group !== group) { group = c.group; html += `<div class="pal-group">${esc(group)}</div>`; }
       html += `<button class="pal-item ${i === palState.sel ? 'sel' : ''}" data-i="${i}">${esc(c.name)}</button>`;
     });
-    if (!items.length) html = '<div class="empty">没有匹配的命令</div>';
+    if (!items.length) html = '<div class="empty">没有匹配的命令，试试“对照”“AR”或“主题”</div>';
     list.innerHTML = html;
     list.querySelector('.pal-item.sel')?.scrollIntoView({ block: 'nearest' });
   };
   const run = (i) => {
     const c = palState.items[i];
+    if(!c)return;
     closePalette();
     if (c) c.fn();
   };
   input.addEventListener('input', () => { palState.sel = 0; paint(); });
   input.addEventListener('keydown', (ev) => {
     if (ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key === 'ArrowDown') { ev.preventDefault(); palState.sel = Math.min(palState.sel + 1, palState.items.length - 1); paint(); }
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); palState.sel = Math.max(0,Math.min(palState.sel + 1, palState.items.length - 1)); paint(); }
     else if (ev.key === 'ArrowUp') { ev.preventDefault(); palState.sel = Math.max(palState.sel - 1, 0); paint(); }
     else if (ev.key === 'Enter') { ev.preventDefault(); run(palState.sel); }
-    else if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePalette(); }
   });
   list.addEventListener('click', (ev) => {
     const b = ev.target.closest('.pal-item');
@@ -1229,6 +1240,9 @@ async function boot() {
   $('workspaceMenu').addEventListener('click', toggleSide);
   setupZoomControls($('sideZoom'));
   $('sideClose').addEventListener('click', toggleSide);
+  if($('compareOpen'))import('./compare.js').then(({setupComparison})=>{
+    comparison=setupComparison(requestResize,closeDrawer,toast);
+  });
   $('liveAR')?.addEventListener('click', () => {
     closeDrawer();
     openExternal(new URL('/ar.html', location.href).href);
@@ -1267,12 +1281,15 @@ async function boot() {
 
   // 命令面板 / 切页 / 帮助 / Esc：输入框里不抢键（除 Esc 与 Ctrl+K）
   window.addEventListener('keydown', (ev) => {
-    if (ev.isComposing || ev.keyCode === 229 || $('linkDiag')?.open) return;
+    if (ev.isComposing || ev.keyCode === 229 || $('linkDiag')?.open || $('comparePicker')?.open) return;
     const inField = ev.target.closest && ev.target.closest('input,select,textarea');
     if (ev.key === 'Escape') {
       if (document.getElementById('palette')) { closePalette(); return; }
       if (document.getElementById('helpModal')) { closeModal('helpModal'); return; }
       if (document.getElementById('onboard')) { closeModal('onboard'); return; }
+      if(!inField&&!document.fullscreenElement&&!document.querySelector('dialog[open]')&&comparison?.active()){
+        comparison.end();return;
+      }
       closeDrawer();
       return;
     }

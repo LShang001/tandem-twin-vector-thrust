@@ -13,22 +13,24 @@
   <button id="enter" disabled>进入 AR</button>
 </header>
 <main>
-  <aside id="xrHelp" hidden style="padding:14px 16px;margin-bottom:18px;border:1px solid #638da3;border-radius:12px;background:#102737;line-height:1.7">
-    <strong id="reason"></strong>
-    <div id="action"></div>
+  <aside id="xrHelp" hidden>
+    <div><strong id="reason"></strong><div id="action"></div>
+      <a id="getApp" hidden href="/ar12.apk" download="LinkHub-AR-1.2.apk">下载 PICO 头显安装包 · 1.2 ↓</a>
+    </div>
     <button id="retry">重新检测</button>
   </aside>
-  <div style="margin:0 0 16px;color:var(--a);line-height:1.6">裸手操作 · 允许手部追踪后，指向卡片捏合移动，双手拉伸缩放。对准空白处捏合打开菜单，松开再捏合选择。</div>
-  <section><h2>选择悬浮卡片</h2>
+  <section id="controls"><h2>空间布局 <span id="count"></span></h2>
     <button id="showAll" title="显示所有卡片，保留当前缩放">全部显示</button>
-    <button id="clean" aria-pressed="false" title="隐藏编辑按钮和待机指针，保留数据与告警">出镜模式</button>
     <button id="primary" title="位置、速度、姿态与两张惯性测量卡片">核心五卡</button>
+    <button id="clean" aria-pressed="false" title="隐藏编辑按钮和待机指针，仍可拖动">出镜模式</button>
     <button id="contrast" aria-pressed="false">强光模式</button>
+    <button id="lock" aria-pressed="false" title="隐藏编辑标记并禁止移动，长按一秒呼出菜单解锁">拍摄锁定</button>
     <button id="reset">恢复默认</button>
     <div id="choices"></div>
   </section>
+  <div id="tips"><span id="layoutState" role="status"></span><span id="gestures"></span></div>
   <div id="cards" aria-label="实时卡片预览"></div>
-  <footer><span id="hint" role="status">正在检查设备的透视能力…</span><span>左右下角可拖拽缩放 · 松手固定 · 出镜模式同样可用</span></footer>
+  <footer><span id="hint" role="status">正在检查设备的透视能力…</span><span>松手固定 · 重新进入时按当前朝向恢复布局</span></footer>
   <output id="readout" aria-live="off"></output>
 </main>
 <script type="module" src="js/space/live.js"></script>

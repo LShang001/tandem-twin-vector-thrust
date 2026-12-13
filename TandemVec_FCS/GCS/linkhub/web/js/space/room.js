@@ -6,6 +6,7 @@ import {volumes} from './volume.js';
 import {spatial} from './scene.js';
 import {handTracker} from './hands.js';
 import {createMenu} from './menu.js';
+import {surfacePlacement} from './surface.js';
 
 const forward=new T.Vector3(0,0,-1), vertical=new T.Vector3(0,1,0);
 const width=.62, height=width*352/640;
@@ -37,8 +38,23 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
   const other=marker.clone();other.material=marker.material.clone();scene.add(other);
   let space,placed=false,drag=null,disposed=false,dirty=true;
   const tracker=handTracker();
-  let hands=new Map(),viewer=null;
-  const menu=createMenu(scene,cards,ui,id=>{
+  let hands=new Map(),viewer=null,hold=null;
+  // 布局只记录相对变换，退出时不保存用户的头部位置或真实房间坐标。
+  const origin=new T.Vector3(),basis=camera.quaternion.clone();
+  function remember(mesh){
+    const inverse=basis.clone().invert();
+    const p=mesh.position.clone().sub(origin).applyQuaternion(inverse);
+    const q=inverse.multiply(mesh.quaternion).normalize();
+    mesh.userData.card.pose=[p.x,p.y,p.z,q.x,q.y,q.z,q.w];
+  }
+  const head=new T.Vector3(),direction=new T.Vector3(),rotation=camera.quaternion.clone();
+  const surface=surfacePlacement(session,scene,()=>space,head,(mesh,preview)=>{
+    mesh.position.copy(preview.position);mesh.quaternion.copy(preview.quaternion);
+    mesh.updateMatrixWorld(true);remember(mesh);ui.save();dirty=true;
+  });
+  ui.surface=surface.state;
+  const menu=createMenu(scene,cards,ui,(id,target)=>{
+    if(id==='surface'){surface.begin(meshes.find(m=>m.userData.card.id===target));return;}
     if(id==='exit'){session.end().catch(fail);return;}
     ui.choose(id);
     for(const mesh of meshes){
@@ -48,17 +64,23 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
     if(id==='place'||id==='reset')place(viewer);
     dirty=true;
   });
-  const head=new T.Vector3(),direction=new T.Vector3(),rotation=camera.quaternion.clone();
   function place(pose){
     head.copy(pose.transform.position);rotation.copy(pose.transform.orientation);
     direction.copy(forward).applyQuaternion(rotation);direction.y=0;
     if(direction.lengthSq()<.01)direction.copy(forward);
     const yaw=Math.atan2(-direction.x,-direction.z);
+    origin.copy(head);basis.setFromAxisAngle(vertical,yaw);
     // 每张卡片在本地空间中直接定位，场景不附着到相机。
     for(const mesh of meshes){
-      const [x,y,depth]=layout[mesh.userData.card.id];
-      mesh.position.set(x,y,-depth).applyAxisAngle(vertical,yaw).add(head);
-      mesh.rotation.y=yaw-Math.atan2(x,depth);
+      const {id,pose:saved}=mesh.userData.card;
+      if(saved){
+        mesh.position.fromArray(saved).applyQuaternion(basis).add(origin);
+        mesh.quaternion.fromArray(saved,3).normalize().premultiply(basis);
+      }else{
+        const [x,y,depth]=layout[id];
+        mesh.position.set(x,y,-depth).applyQuaternion(basis).add(origin);
+        mesh.rotation.set(0,yaw-Math.atan2(x,depth),0);
+      }
       mesh.updateMatrixWorld(true);
     }
     placed=true;
@@ -79,7 +101,8 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
     if(drag){
       const card=drag.mesh.userData.card;
       card.selected=false;card.scaling=false;
-      if(card.scale!==drag.initial)resize(card,0);
+      remember(drag.mesh);
+      if(card.scale!==drag.initial)resize(card,0);else ui.save();
     }
     drag=null;dirty=true;marker.visible=other.visible=false;
   }
@@ -89,13 +112,21 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
     return ray.intersectObjects(meshes,false).find(hit=>hit.object.visible);
   }
   function press(frame,input,hand){
-    if(!viewer||!setRay(frame,input))return;
+    if(!viewer)return;
+    if(surface.active()){surface.confirm();return;}
+    if(!setRay(frame,input))return;
+    if(ui.state().lock&&!menu.mesh.visible){
+      if(!hold)hold={input,joints:!!hand,since:performance.now()};
+      return;
+    }
     if(drag){
       const first=hands.get(drag.input);
       if(first?.down&&hand&&input!==drag.input&&!drag.pair){
         const gap=first.point.distanceTo(hand.point);
         if(gap<.06)return;
-        drag.pair={input,gap,scale:drag.mesh.userData.card.scale};
+        const axis=hand.point.clone().sub(first.point).applyQuaternion(drag.mesh.quaternion.clone().invert());
+        drag.pair={input,gap,scale:drag.mesh.userData.card.scale,base:drag.mesh.quaternion.clone(),
+          angle:Math.hypot(axis.x,axis.y)>.05?Math.atan2(axis.y,axis.x):null};
         drag.mesh.userData.card.scaling=true;dirty=true;
       }
       return;
@@ -118,30 +149,58 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
   // 浏览器可能同时为一次捏合发送 select 和关节数据，二者只处理一次。
   function jointInput(e){return e.inputSource.hand&&e.frame?.getJointPose;}
   function start(e){if(!jointInput(e))press(e.frame,e.inputSource,null);}
-  function end(e){if(!drag?.start&&e.inputSource===drag?.input)release();}
-  function cancel(){release();tracker.clear();viewer=null;}
+  function end(e){
+    if(!hold?.joints&&hold?.input===e.inputSource)hold=null;
+    if(!drag?.start&&e.inputSource===drag?.input)release();
+  }
+  function cancel(){hold=null;release();tracker.clear();viewer=null;menu.hide();surface.stop();}
   function reset(e){
-    cancel();menu.hide();
+    cancel();
     // 追踪原点重置时，按运行时提供的变换保留当前摆放；无法恢复时重新布置。
     if(!e.transform){placed=false;return;}
+    const transform=meshes[0].matrix.clone().fromArray(e.transform.inverse.matrix);
+    origin.applyMatrix4(transform);
+    basis.premultiply(rotation.copy(e.transform.inverse.orientation));
     for(const mesh of meshes){
-      mesh.position.applyMatrix4(mesh.matrix.fromArray(e.transform.inverse.matrix));
+      mesh.position.applyMatrix4(transform);
       mesh.quaternion.premultiply(rotation.copy(e.transform.inverse.orientation));
       mesh.updateMatrixWorld(true);
     }
+  }
+  function continueDrag(){
+    const first=hands.get(drag.input),second=drag.pair&&hands.get(drag.pair.input);
+    // 主动松开一只手才转交。追踪中断或两手同时松开时固定卡片，不能把失跟当作交接。
+    if(!first||(drag.pair&&!second))return false;
+    if(first.down&&(!second||second.down))return true;
+    const remaining=first.down?first:second;
+    if(!remaining?.down)return false;
+    drag.input=remaining.input;drag.pair=null;drag.corner=false;
+    drag.start.copy(remaining.point);drag.origin.copy(drag.mesh.position);
+    drag.local.set(0,0,0);drag.mesh.userData.card.scaling=false;dirty=true;
+    return true;
   }
   function update(frame,pose){
     viewer=pose;
     marker.visible=other.visible=false;
     hands=tracker.sample(frame,space,session.inputSources);
-    if(drag?.start&&(!hands.get(drag.input)?.down||(drag.pair&&!hands.get(drag.pair.input)?.down))){
-      release();return;
+    if(surface.active()){
+      surface.update(frame,pose);
+      for(const hand of hands.values())if(hand.pressed){surface.confirm();break;}
+      return;
+    }
+    if(drag?.start&&!continueDrag()){release();return;}
+    if(hold){
+      const valid=hold.joints?hands.get(hold.input)?.down:
+        Array.from(session.inputSources).includes(hold.input)&&setRay(frame,hold.input);
+      if(!valid)hold=null;
+      else if(performance.now()-hold.since>=1000){hold=null;menu.show(pose);}
     }
     for(const hand of hands.values())if(hand.pressed){
       press(frame,hand.input,hand);
       // 两手同时捏住允许进入缩放，菜单和按钮同帧只接受一个动作。
       if(!drag||drag.pair)break;
     }
+    if(ui.state().lock&&!menu.mesh.visible)return;
     if(drag){
       if(!Array.from(session.inputSources).includes(drag.input)||!setRay(frame,drag.input)){release();return;}
       const m=drag.mesh,card=m.userData.card,now=performance.now();
@@ -151,6 +210,14 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
         const a=hands.get(drag.input).point,b=hands.get(drag.pair.input).point;
         const next=drag.pair.scale*a.distanceTo(b)/drag.pair.gap;
         resize(card,next-card.scale,true);m.scale.setScalar(sizeOf(card));
+        // 两手连线投影到抓取时的卡面，抑制小角度噪声，近乎垂直于面板时保留上次转角。
+        const pair=drag.pair;
+        direction.subVectors(b,a).applyQuaternion(rotation.copy(pair.base).invert());
+        if(pair.angle!==null&&Math.hypot(direction.x,direction.y)>.05){
+          const delta=Math.atan2(direction.y,direction.x)-pair.angle;
+          const angle=Math.atan2(Math.sin(delta),Math.cos(delta));
+          m.quaternion.copy(pair.base);m.rotateZ(Math.abs(angle)<.055?0:angle);
+        }
         marker.position.copy(m.position);
       }else if(drag.corner){
         // 把射线投到抓取时的平面，沿初始对角线计算比例。穿过中心时不镜像翻转。
@@ -166,7 +233,7 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
         const gain=T.MathUtils.clamp(drag.distance/0.55,1,4);
         direction.subVectors(hands.get(drag.input).point,drag.start).multiplyScalar(gain);
         m.position.copy(drag.origin).add(direction);
-        m.rotation.y=Math.atan2(head.x-m.position.x,head.z-m.position.z);
+        if(direction.lengthSq()>1e-8)m.rotation.y=Math.atan2(head.x-m.position.x,head.z-m.position.z);
         marker.position.copy(drag.local).multiplyScalar(m.scale.x).applyQuaternion(m.quaternion).add(m.position);
       }else{
         const axes=drag.input.gamepad?.axes;
@@ -181,7 +248,7 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
       }
       marker.material.color.set(card.scaling?0xffc576:0x80fff2);
     }else{
-      let hover=null,count=0;
+      const hover=[];let count=0;
       for(const input of session.inputSources){
         if(input.hand&&frame.getJointPose&&!hands.has(input))continue;
         if(!setRay(frame,input))continue;
@@ -191,7 +258,7 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
           cursor.position.copy(hit.point);cursor.quaternion.copy(hit.object.quaternion);
           const tint=input.handedness==='left'?0x9bbcff:0x80fff2;
           if(menu.mesh.visible){
-            hover=hit.uv;cursor.material.color.set(tint);cursor.visible=true;
+            hover.push(hit.uv);cursor.material.color.set(tint);cursor.visible=true;
           }else{
             cursor.material.color.set(isCorner(hit.uv)?0xffc576:tint);
             cursor.visible=!hit.object.userData.card.clean;
@@ -209,7 +276,7 @@ export async function createRoom(canvas,session,cards,refresh,resize,fail,ui){
     space?.removeEventListener('reset',reset);
     session.removeEventListener('visibilitychange',visibility);
     session.removeEventListener('selectstart',start);session.removeEventListener('selectend',end);
-    tracker.clear();menu.dispose();models?.dispose();geometry.dispose();marker.geometry.dispose();marker.material.dispose();other.material.dispose();
+    tracker.clear();surface.dispose();menu.dispose();models?.dispose();geometry.dispose();marker.geometry.dispose();marker.material.dispose();other.material.dispose();
     for(const mesh of meshes){mesh.material.map.dispose();mesh.material.dispose();}
     renderer.dispose();canvas.remove();
   }

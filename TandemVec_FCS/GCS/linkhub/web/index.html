@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="css/widgets.css">
 <!-- 移除此链接可回退本次工作台视觉覆盖。服务端对 /css/ 统一发 no-cache，无需版本参数。 -->
 <link rel="stylesheet" href="css/workbench-polish.css">
+<link rel="stylesheet" href="css/compare.css">
 </head>
 <body class="shell">
 <div class="app" id="app">
@@ -20,7 +21,8 @@
     <nav class="nav" id="nav"></nav>
     <div class="side-workbench" id="workbenchTools" aria-label="布局工具">
       <div class="side-tools">
-        <button class="ghost" id="liveAR" style="grid-column:1/-1;color:var(--cyan)" title="摆放独立的实时遥测卡片">AR 空间卡片 ↗</button>
+        <button class="ghost" id="liveAR" title="摆放独立的实时遥测卡片">AR 空间卡片 ↗</button>
+        <button class="ghost" id="compareOpen" aria-haspopup="dialog" title="选择一个或两个面板临时放大 · Alt + C">专注对照 <kbd>Alt C</kbd></button>
         <button class="ghost" data-act="menu" aria-haspopup="dialog">面板</button>
         <button class="ghost" data-act="arrange" disabled>自动布局</button>
         <button class="ghost" data-act="lock" aria-pressed="false">锁定布局</button>
@@ -90,12 +92,25 @@
     </header>
 
     <button class="ghost" id="workspaceMenu" aria-controls="side" aria-label="展开侧栏">菜单</button>
+    <div id="compareBar" hidden>
+      <strong id="compareLabel"></strong><span id="compareNames"></span>
+      <button id="compareEdit">更换面板</button><button id="compareFlip">交换位置</button>
+      <button id="compareEnd">返回布局 <kbd>Esc</kbd></button>
+    </div>
     <main class="content" id="content"></main>
   </div>
 </div>
 
 <div class="toast-wrap" id="toasts" aria-live="polite"></div>
 <div class="scrim" id="scrim"></div>
+<dialog id="comparePicker" aria-labelledby="compareTitle">
+  <form method="dialog">
+    <h2 id="compareTitle">专注对照</h2>
+    <p>从当前面板中选一张放大，或选两张并排。退出后恢复原来的布局。</p>
+    <div id="compareOptions"></div>
+    <footer><span id="compareCount" role="status"></span><button value="cancel">取消</button><button class="primary" id="compareGo" value="view">开始查看</button></footer>
+  </form>
+</dialog>
 
 <script type="module" src="js/core.js"></script>
 </body>

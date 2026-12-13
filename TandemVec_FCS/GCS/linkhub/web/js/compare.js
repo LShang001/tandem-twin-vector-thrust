@@ -1,0 +1,72 @@
+/** @file compare.js @module LinkHub/工作台
+ * @brief 单面板专注与双面板对照。@details 保留原 DOM、图表和订阅，仅临时改变布局。
+ * @frame 工作台视口 @units CSS px */
+export function setupComparison(resize,closeDrawer,toast){
+  const byId=id=>document.getElementById(id),host=byId('content'),bar=byId('compareBar');
+  const picker=byId('comparePicker'),options=byId('compareOptions'),go=byId('compareGo');
+  const name=card=>card.querySelector('.hd h3').textContent;
+  const cards=()=>Array.from(host.querySelectorAll(':scope > .widget'));
+  const active=()=>shown.length>0;
+  let shown=[],selection=[],scroll=0;
+  function end(){
+    if(picker.open)picker.close('cancel');
+    if(!active())return;
+    for(const c of shown)c.removeAttribute('data-slot');
+    shown=[];bar.hidden=true;host.classList.remove('comparing','single');
+    document.body.classList.remove('in-comparison');host.scrollTop=scroll;resize();
+  }
+  function show(next){
+    if(!next.length||next.some(c=>c.parentElement!==host))return;
+    closeDrawer();if(!active())scroll=host.scrollTop;
+    for(const c of shown)c.removeAttribute('data-slot');
+    shown=next.slice(0,2);shown.forEach((c,i)=>c.dataset.slot=String(i+1));
+    bar.hidden=false;byId('compareLabel').textContent=shown.length===1?'单屏专注':'双屏对照';
+    byId('compareNames').textContent=shown.map(name).join('  /  ');
+    byId('compareFlip').hidden=shown.length===1;
+    host.classList.add('comparing');host.classList.toggle('single',shown.length===1);
+    document.body.classList.add('in-comparison');host.scrollTop=0;resize();
+  }
+  function update(){
+    const count=selection.length;
+    byId('compareCount').textContent=`已选 ${count} / 2`;
+    go.textContent=['开始查看','专注查看','并排对照'][count];go.disabled=!count;
+    for(const btn of options.children){
+      const order=selection.indexOf(btn.card);
+      btn.setAttribute('aria-pressed',String(order!==-1));
+      btn.querySelector('i').textContent=order===-1?'+':String(order+1);
+      btn.disabled=order===-1&&count===2;
+    }
+  }
+  function open(){
+    if(picker.open)return;
+    const list=cards();if(!list.length){toast('请先在工作台添加面板');return;}
+    closeDrawer();selection=shown.slice();options.replaceChildren();picker.returnValue='cancel';
+    for(const c of list){
+      const btn=document.createElement('button');btn.type='button';btn.card=c;btn.dataset.panel=c.dataset.id;
+      btn.setAttribute('aria-label',name(c));btn.append(document.createElement('i'),name(c));
+      btn.onclick=()=>{const i=selection.indexOf(c);if(i>=0)selection.splice(i,1);else if(selection.length<2)selection.push(c);update();};
+      options.appendChild(btn);
+    }
+    update();picker.showModal();
+  }
+  picker.addEventListener('close',()=>{if(picker.returnValue==='view')show(selection);});
+  byId('compareOpen').onclick=byId('compareEdit').onclick=open;
+  byId('compareFlip').onclick=()=>show([...shown].reverse());
+  byId('compareEnd').onclick=end;
+  host.addEventListener('dblclick',e=>{
+    if(document.fullscreenElement||!e.target.closest('.hd')||e.target.closest('button,input,select,a'))return;
+    const card=e.target.closest('.widget');if(!card||card.parentElement!==host)return;
+    if(active()&&shown.length===1)end();else show([card]);
+  });
+  window.addEventListener('keydown',e=>{
+    if(!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.repeat||e.isComposing||e.code!=='KeyC')return;
+    if(document.fullscreenElement||document.querySelector('dialog[open]')||e.target.closest?.('input,textarea,select,[contenteditable]'))return;
+    e.preventDefault();open();
+  });
+  new MutationObserver(()=>{
+    if(shown.some(c=>c.parentElement!==host)||(picker.open&&selection.some(c=>c.parentElement!==host)))end();
+    byId('compareOpen').disabled=!cards().length;
+    for(const title of host.querySelectorAll(':scope > .widget > .wcard > .hd h3'))title.title='双击专注查看 · Alt+C 选择对照';
+  }).observe(host,{childList:true});
+  return {active,open,show,end};
+}

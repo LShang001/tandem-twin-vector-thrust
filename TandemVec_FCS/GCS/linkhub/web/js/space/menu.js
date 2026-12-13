@@ -10,34 +10,50 @@ export function createMenu(scene,cards,ui,action){
   map.colorSpace=T.SRGBColorSpace;map.generateMipmaps=false;map.minFilter=T.LinearFilter;
   const mesh=new T.Mesh(new T.PlaneGeometry(.96,.65),new T.MeshBasicMaterial({map,transparent:true,depthTest:false,depthWrite:false}));
   mesh.name='space-menu';mesh.renderOrder=20;mesh.visible=false;scene.add(mesh);
-  const buttons=[...cards.map(x=>[x.id,x.label]),['showAll','全部显示'],['primary','核心五卡'],['contrast','强光模式'],['clean','出镜模式'],['place','移到面前'],['reset','恢复默认'],['exit','退出 AR'],['close','收起菜单']];
-  let pending='',until=0,last='';
+  const buttons=[...cards.map(x=>[x.id,x.label]),['showAll','全部显示'],['primary','核心五卡'],['contrast','强光模式'],['clean','出镜模式'],['place','移到面前'],['reset','恢复默认'],['exit','退出 AR'],['close','收起菜单'],['lock','拍摄锁定']];
+  // 拍摄时只保留四个可执行操作，缩小面板，避免遮住整面卡片。
+  const lockedButtons=[13,17,18,19];
+  let pending='',until=0,last='',picking=false;
   function show(pose){
+    const locked=ui.state().lock;
+    const height=locked?248:650;
+    if(canvas.height!==height){map.dispose();canvas.height=height;}
+    mesh.scale.y=canvas.height/650;
     mesh.quaternion.copy(pose.transform.orientation);
     mesh.position.set(0,0,-1.05).applyQuaternion(mesh.quaternion).add(pose.transform.position);
     mesh.visible=true;mesh.updateMatrixWorld(true);pending='';last='';
   }
-  function hide(){mesh.visible=false;pending='';last='';}
+  function hide(){mesh.visible=false;pending='';last='';picking=false;}
   function index(uv){
     if(!uv)return -1;
-    const x=uv.x*960-20,y=(1-uv.y)*650-88;
+    if(!ui.state().lock&&uv.y>.88&&uv.x>.365&&uv.x<.62)return 20;
+    const x=uv.x*960-20,y=(1-uv.y)*canvas.height-88;
     if(x<0||x>=920||y<0||y>=490||x%230>216||y%98>84)return -1;
-    return Math.floor(y/98)*4+Math.floor(x/230);
+    const i=Math.floor(y/98)*4+Math.floor(x/230);
+    return ui.state().lock?(lockedButtons[i]??-1):i;
   }
   function select(uv){
-    const id=buttons[index(uv)]?.[0];if(!id)return;
+    const slot=index(uv);
+    if(slot===20){if(ui.surface()==='可用'){picking=!picking;pending='';last='';}return;}
+    const id=buttons[slot]?.[0];if(!id)return;
+    if(picking){
+      if(slot<cards.length&&cards[slot].check.checked){hide();action('surface',id);}
+      else if(id==='close')hide();
+      return;
+    }
     if((id==='reset'||id==='exit')&&(pending!==id||performance.now()>until)){
       pending=id;until=performance.now()+3500;return;
     }
     pending='';last='';
-    if(id==='close'||id==='exit'||id==='reset'||id==='place')hide();
+    if(id==='close'||id==='exit'||id==='reset'||id==='place'||id==='lock')hide();
     if(id!=='close')action(id);
   }
-  function paint(uv,tracked){
+  function paint(points,tracked){
     if(!mesh.visible)return;
     if(performance.now()>until)pending='';
-    const hover=index(uv),state=ui.state();
-    const key=[hover,pending,tracked,state.clean,state.contrast,...cards.map(x=>x.check.checked)].join('|');
+    const hover=points.map(index),state=ui.state();
+    const surface=ui.surface();
+    const key=[hover,pending,tracked,state.clean,state.contrast,state.lock,state.storedOK,surface,picking,...cards.map(x=>x.check.checked)].join('|');
     if(last===key)return;last=key;
     function box(x,y,w,h,bg,stroke){
       c.beginPath();c.roundRect(x,y,w,h,17);c.fillStyle=bg;c.fill();c.strokeStyle=stroke;c.lineWidth=3;c.stroke();
@@ -45,17 +61,31 @@ export function createMenu(scene,cards,ui,action){
     function text(str,x,y,size,color,align='center'){
       c.textAlign=align;c.textBaseline='middle';c.fillStyle=color;c.font=`600 ${size}px sans-serif`;c.fillText(str,x,y);
     }
-    c.clearRect(0,0,960,650);box(2,2,956,646,'#071925fa','#55d8d8');
-    text('LinkHub   /   空间卡片',29,43,33,'#f3fdff','left');
-    text(tracked?`手部追踪  ${tracked} / 2`:'等待手部追踪 · 可用系统指针',923,43,24,tracked?'#72ffdb':'#ffcb81','right');
+    c.clearRect(0,0,960,canvas.height);box(2,2,956,canvas.height-4,'#071925fa',state.lock?'#bf925a':'#55d8d8');
+    const count=cards.filter(x=>x.check.checked).length;
+    text(state.lock?'拍摄锁定':`空间卡片   ${count} / ${cards.length}`,29,43,33,state.lock?'#ffcb81':'#f3fdff','left');
+    if(!state.lock){
+      const enabled=surface==='可用';
+      box(352,11,240,63,picking?'#385444':'#123243',enabled&&hover.includes(20)?'#fff':'#386272');
+      text(picking?'取消放置':enabled?'桌面放置':surface,472,43,25,enabled?'#a1edff':'#a1b4bf');
+    }
+    text(tracked?`手部追踪  ${tracked} / 2`:'系统指针 / 手柄',923,43,24,tracked?'#72ffdb':'#ffcb81','right');
     buttons.forEach(([id,name],i)=>{
-      const x=20+i%4*230,y=88+Math.floor(i/4)*98;
+      const slot=state.lock?lockedButtons.indexOf(i):i;
+      if(slot<0)return;
+      const x=20+slot%4*230,y=88+Math.floor(slot/4)*98;
       const on=cards[i]?.check.checked??state[id];
-      const color=pending===id?'#ffbf71':on?'#70ffe2':'#d0e4f2';
-      box(x,y,216,84,i===hover?'#28627a':on?'#114147':'#102937',i===hover?'#fff':on?'#49ab9e':'#305267');
-      text(pending===id?'再次确认':name,x+108,y+42,26,color);
+      if(picking&&!(i<cards.length&&on)&&id!=='close')return;
+      const focus=hover.includes(i);
+      const color=pending===id||id==='lock'?'#ffcf87':on?'#70ffe2':'#d0e4f2';
+      box(x,y,216,84,focus?'#28627a':id==='lock'?'#3b3023':on?'#114147':'#102937',focus?'#fff':id==='lock'?'#bf925a':on?'#49ab9e':'#305267');
+      text(pending===id?'再次确认':id==='lock'&&state.lock?'解除锁定':name,x+108,y+42,26,color);
     });
-    text('捏合选择  ·  双手拉伸缩放  ·  捏合空白处收起',480,608,25,'#bcd7e7');
+    const note=picking?'选择要放到桌面上的卡片，随后看向水平面':state.lock?'解除锁定后可编辑卡片':!state.storedOK?'无法写入浏览器存储 · 布局仅本页有效':
+      hover.includes(19)?'锁定后持续捏合或按住扳机 1 秒打开菜单':
+      hover.includes(15)?'保留相对布局，整组移到当前朝向':
+      pending==='reset'?'再次确认会重置位置、缩放与显示设置':'捏合选择  ·  松手自动保存  ·  锁定后长按 1 秒打开菜单';
+    text(note,480,canvas.height-42,24,'#bcd7e7');
     map.needsUpdate=true;
   }
   function dispose(){mesh.geometry.dispose();map.dispose();mesh.material.dispose();}

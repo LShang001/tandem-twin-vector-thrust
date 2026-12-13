@@ -1,0 +1,55 @@
+/* LinkHub 工作台主题和临时对照。只影响主窗口，不接管图表与弹出窗口主题。 */
+html[data-theme=dark] body.shell {
+  --bg:#080f19;--side:#0c1624;--card:#101c2b;--card-2:#132235;--input:#0e1a2a;
+  --muted:#a0b2c8;--dim:#8da3be;--cyan:#55decf;--side-active:#153837;
+  --line:#213248;--line-2:#30445b;--card-border:#26384e;--shadow:0 7px 18px #01071129;
+}
+body.shell .brand .mark{background:linear-gradient(140deg,var(--cyan),var(--blue));border-radius:7px;transform:rotate(-8deg)}
+body.shell .brand .btxt b{font-size:16px;letter-spacing:.4px}
+body.shell .brand .btxt i{font:600 11px var(--mono);color:var(--cyan);letter-spacing:1.4px}
+body.shell .nav-item.on{box-shadow:inset 3px 0 var(--cyan);border-color:transparent;color:var(--text)}
+body.shell .nav-group{font-weight:650;letter-spacing:.12em;color:var(--dim)}
+body.shell .nav-item.on .ico{color:var(--cyan)}
+body.shell .top{background:var(--side);border-bottom-color:var(--line)}
+body.shell .top-stats b{font-variant-numeric:tabular-nums}
+body.shell .top-command kbd,#compareOpen kbd,#compareEnd kbd{border:1px solid var(--line-2);padding:1px 5px;border-radius:5px;font:11px var(--mono);color:var(--muted)}
+body.shell #workbenchTools :is(#liveAR,#compareOpen){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:32px;padding:4px 10px;font-size:13px;text-align:left}
+body.shell #workbenchTools #liveAR{color:var(--cyan);background:var(--side-active);border-color:color-mix(in srgb,var(--cyan) 36%,transparent)}
+body.shell #workbenchTools #compareOpen:hover{border-color:var(--cyan)}
+body.shell .widget .wcard{border-radius:11px;box-shadow:0 2px 6px #0000000b}
+body.shell .widget .wcard>.hd{background:linear-gradient(95deg,color-mix(in srgb,var(--accent,var(--cyan)) 7%,var(--card)),var(--card));border-bottom-color:var(--line)}
+body.shell .widget .hd h3{font-size:13px;font-weight:650;color:var(--text);letter-spacing:.025em}
+body.shell .widget .hd .grip{color:var(--accent,var(--cyan))}
+.widget:is([data-id=imu],[data-id=att],[data-id=trail3d]){--accent:#8baaff}
+.widget:is([data-id=power],[data-id=rc],[data-id=funcs]){--accent:#e2b572}
+body.shell .widget .hd button.mini:not(:hover,:focus-visible){background:transparent;border-color:transparent;color:var(--muted)}
+body.shell .widget .hd button[data-act=del]:hover{color:var(--bad);border-color:var(--bad)}
+body.shell .widget .wcard:focus-within{border-color:var(--cyan)}
+#palette .pal-item.sel{background:var(--side-active);color:var(--cyan);box-shadow:inset 3px 0 var(--cyan)}
+#comparePicker{margin:auto;color:var(--text);background:var(--card);width:min(580px,94vw);max-height:85dvh;padding:0;border:1px solid var(--line-2);border-radius:16px;box-shadow:var(--shadow)}
+#comparePicker::backdrop{background:#030b17b0;backdrop-filter:blur(4px)}
+#comparePicker form{padding:22px}#compareTitle{margin:0;font-size:21px}#comparePicker p{color:var(--muted);margin:7px 0 18px;line-height:1.65}
+#compareOptions{display:grid;gap:9px;grid-template-columns:repeat(2,minmax(0,1fr));overflow:auto;max-height:48dvh;padding:3px}
+#compareOptions button{display:flex;justify-content:flex-start;align-items:center;gap:10px;padding:10px;min-height:48px;text-align:left;white-space:normal}
+#compareOptions i{display:grid;place-items:center;width:23px;height:23px;border-radius:7px;font:600 14px var(--mono);color:var(--muted);background:var(--metric);border:1px solid var(--line-2)}
+#compareOptions button[aria-pressed=true]{color:var(--text);background:var(--side-active);border-color:var(--cyan)}
+#compareOptions [aria-pressed=true] i{color:var(--bg);background:var(--cyan)}
+#comparePicker footer,#compareBar:not([hidden]){display:flex;align-items:center;gap:9px}
+#comparePicker footer{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}#compareCount{margin-right:auto;color:var(--muted)}
+#compareBar{padding:8px 14px;background:var(--card);border-bottom:1px solid var(--line-2);flex-wrap:wrap}
+#compareBar strong{color:var(--cyan)}#compareNames{flex:1;min-width:0;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#compareBar [hidden],#compareBar[hidden]{display:none}
+#compareEnd{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 48%,transparent)}
+#content.comparing{grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:minmax(0,1fr)!important;align-content:stretch;grid-auto-flow:row;gap:6px;padding:10px;overflow:auto}
+#content.comparing.single{grid-template-columns:minmax(0,1fr)!important}
+#content.comparing>.widget{grid-column:auto!important;grid-row:auto!important;margin:0;min-width:0;min-height:0;align-self:stretch}
+#content.comparing>[data-slot="2"]{order:2}
+#content.comparing>.widget:not([data-slot]),#content.comparing :is(.rz,.grip,[data-act=del]),.in-comparison #workbenchTools [data-act]{display:none!important}
+#content.comparing .hd{cursor:default}#content.comparing .hd h3{font-size:15px}
+#content.comparing .wcard{--chart-h:clamp(140px,35vh,510px)}
+@media(max-width:850px){
+  #content.comparing:not(.single){grid-template-columns:minmax(0,1fr)!important;grid-template-rows:repeat(2,minmax(330px,1fr))!important}
+  #compareNames,#compareEnd kbd,#compareOpen kbd{display:none}
+  #compareBar{padding:6px;gap:4px}#compareBar strong{margin-right:auto}#compareBar button{font-size:12px;padding:4px 7px}
+  #comparePicker form{padding:14px}#compareOptions{gap:6px}#compareOptions button{gap:6px;padding:7px}
+}

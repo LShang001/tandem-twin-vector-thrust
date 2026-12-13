@@ -719,7 +719,7 @@ function enableDrag(card, container, page, items) {
   let st = null;
 
   hd.addEventListener('pointerdown', (ev) => {
-    if (document.body.classList.contains('ui-layout-locked') || document.fullscreenElement === card || ev.target.closest('button,input,select,a')) return;
+    if (container.classList.contains('comparing') || document.body.classList.contains('ui-layout-locked') || document.fullscreenElement === card || ev.target.closest('button,input,select,a')) return;
     // 触屏只从抓手起拖，标题栏其余位置留给页面滚动；触屏起拖阈值放大，防手抖误拖
     const touch = ev.pointerType === 'touch';
     if (touch && !ev.target.closest('.grip')) return;
