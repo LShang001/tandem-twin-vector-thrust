@@ -9,16 +9,18 @@ const enter=$('enter'),hint=$('hint'),key='linkhub.ar.cards.v1';
 let active=null,ready=false,contrast=false,clean=false,lastPaint=-Infinity;
 let prefs={};
 try{prefs=JSON.parse(localStorage.getItem(key))||{};}catch{ /* 无存储权限仍可使用 */ }
-const clamp=n=>Math.max(.7,Math.min(1.6,n));
+const clamp=n=>Math.max(.35,Math.min(3,n));
 function save(){
   const state=Object.fromEntries(items.map(x=>[x.id,{scale:x.scale,visible:x.check.checked}]));
   try{localStorage.setItem(key,JSON.stringify({contrast,clean,cards:state}));}catch{ /* 仅本次有效 */ }
 }
-function resize(card,delta){
-  card.scale=clamp(Math.round((card.scale+delta)*10)/10);
-  card.article.style.width=`${Math.min(100,card.scale*100)}%`;
+function resize(card,delta,continuous=false){
+  card.scale=clamp(Math.round((card.scale+delta)*1000)/1000);
+  // XR 连续拖动只变换当前对象，松手时再保存设置并排版预览。
+  if(continuous)return;
+  card.article.style.width=`${Math.max(65,Math.min(100,card.scale*100))}%`;
   card.article.style.gridColumn=card.scale>1&&innerWidth>650?'span 2':'auto';
-  if(card.scale>1&&innerWidth>650)card.article.style.width=`${card.scale*49}%`;
+  if(card.scale>1&&innerWidth>650)card.article.style.width=`${Math.min(100,card.scale*49)}%`;
   card.canvas.title=`${card.label} · ${Math.round(card.scale*100)}%`;
   save();lastPaint=-Infinity;
 }
@@ -73,14 +75,33 @@ $('reset').onclick=()=>{
   for(const c of items){c.check.checked=true;c.scale=1;resize(c,0);}
   contrast=false;clean=false;sync();save();
 };
-async function checkAR(){
-  if(!isSecureContext){setText(hint,'当前仅预览。AR 需要可信 HTTPS 或头显本地回环地址。');return;}
-  if(navigator.xr&&window.XRWebGLLayer){
-    try{ready=await navigator.xr.isSessionSupported('immersive-ar');}catch{ready=false;}
-  }
-  enter.disabled=!ready;
-  setText(hint,ready?'进入后用手柄扳机或捏合拖放，系统返回退出。':'设备未提供 AR，当前为实时卡片预览。');
+// 普通局域网 HTTP 能显示遥测，但浏览器不会向它开放沉浸式会话。
+if(location.host==='localhost:17643'){
+  $('back').removeAttribute('href');$('back').title='在 LinkHub AR 应用内切换电脑';
+  setText($('back'),'LinkHub · 无线');
 }
+function explain(reason,action){
+  $('xrHelp').hidden=false;setText($('reason'),reason);setText($('action'),action);setText(hint,reason);
+}
+let checking=false;
+async function checkAR(){
+  if(active||checking)return;
+  checking=true;ready=false;enter.disabled=true;
+  try{
+    if(!window.isSecureContext)return explain('当前为非安全页面，浏览器仅允许预览。',
+      `请在头显运行 LinkHub AR，输入 ${location.host}，点“连接并打开 PICO 浏览器”。也可使用已受信任的 HTTPS 地址。`);
+    if(!navigator.xr||!window.XRWebGLLayer)return explain('浏览器未提供 WebXR。','请用头显的 PICO 浏览器直接打开，检查浏览器版本及空间权限。');
+    if(document.featurePolicy?.allowsFeature('xr-spatial-tracking')===false)return explain('页面的空间跟踪权限受限。','请在 PICO 浏览器独立标签页打开，检查站点权限。');
+    ready=await navigator.xr.isSessionSupported('immersive-ar');
+    if(!ready)return explain('当前设备未开放沉浸式 AR。','请退出其他沉浸应用，确认头显及浏览器支持透视并重新检测。');
+    $('xrHelp').hidden=true;enter.disabled=false;
+    setText(hint,'按住扳机或捏合拖动，抓住下角缩放。抓取时摇杆上下调远近，左右调大小。');
+  }catch(e){explain('检测 AR 失败 · '+e.name,'请检查浏览器的空间权限，返回页面后重新检测。');}
+  finally{checking=false;}
+}
+$('retry').onclick=checkAR;
+navigator.xr?.addEventListener?.('devicechange',()=>{if(!ready)checkAR();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!ready)checkAR();});
 enter.onclick=async()=>{
   if(!ready||active||enter.disabled)return;
   enter.disabled=true;
@@ -91,12 +112,12 @@ enter.onclick=async()=>{
     document.body.classList.remove('immersive');refresh(performance.now(),true);
   }
   async function fail(e){
-    setText(hint,'AR 未开启或已中断：'+e.message);
+    explain('AR 未开启或已中断 · '+e.name,e.message+'。请确认透视授权并退出其他沉浸会话。');
     if(session)await session.end().catch(stop);else stop();
   }
   try{
     session=await navigator.xr.requestSession('immersive-ar',{optionalFeatures:['local-floor']});
-    active=session;
+    active=session;$('xrHelp').hidden=true;
     session.addEventListener('end',stop,{once:true});
     if(session.environmentBlendMode==='opaque')throw Error('设备未开放透视');
     const {createRoom}=await import('./room.js');

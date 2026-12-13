@@ -218,6 +218,13 @@ export function paint(card,d,contrast,immersive=false){
   }
   line(26,296,614,296,grid);
   const status=!d.live?d.status:!present?'数据缺失或过期':d.protocol==='SIM'?'模拟数据':'实时';
-  if(d.notice&&(id==='link'||(d.alarmCount>0&&present)))text(d.notice,32,322,25,d.critical?red:gold,'left',577);
-  else {text(status,32,322,23,accent,'left',282);text(note,607,322,22,dim,'right',284);}
+  if(!card.clean||card.selected){
+    for(const side of [-1,1]){
+      const x=side<0?16:624;
+      for(const len of [16,29])line(x,336-len,x-side*len,336,card.scaling?gold:accent,3);
+    }
+  }
+  if(card.selected&&!d.critical)note=`${card.scaling?'缩放':'移动'} · ${Math.round(card.scale*100)}%`;
+  if(d.notice&&(id==='link'||(d.alarmCount>0&&present)))text(d.notice,54,322,25,d.critical?red:gold,'left',530);
+  else {text(status,54,322,23,accent,'left',255);text(note,586,322,22,dim,'right',262);}
 }

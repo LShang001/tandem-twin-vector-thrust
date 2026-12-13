@@ -199,6 +199,45 @@ def check(browser, web, width, height, device=None):
             expect(page.locator('#eyes')).to_have_count(0)
             feed(11)
             expect(readout).to_contain_text('11.0 m')
+            # 同一页切换出镜模式后二次进入。只移动虚拟手柄，读取真实提交的卡片矩阵。
+            page.locator('#reset').click()
+            page.locator('#clean').click()
+            page.evaluate('window.matrices={};head(0,0);point(0,0)')
+            page.locator('#enter').click()
+            page.wait_for_function('Object.keys(matrices).length===11',polling=40)
+            for key in original:
+                before=page.evaluate('matrices')
+                m=before[key]
+                x,y,z=m[12:15]
+                advance(f'point({x},{y})')
+                advance('trigger(1)')
+                advance(f'point({x+.02},{y+.02},-.23)')
+                mid=page.evaluate('matrices')[key]
+                assert abs(mid[12]-x-.02)<.002 and abs(mid[14]-z+.03)<.002,key
+                advance(f'point({x+.04},{y+.03},-.26)')
+                advance('trigger(0)')
+                placed=page.evaluate('matrices')[key]
+                assert abs(placed[12]-x-.04)<.002 and abs(placed[14]-z+.06)<.002,key
+                def corner(factor):
+                    # 卡面局部坐标右下角，利用实际旋转与缩放换算射线起点。
+                    return f'point({placed[12]+.27*placed[0]*factor},{placed[13]-.14*placed[5]*factor},{placed[14]+.27*placed[2]*factor+.36})'
+                advance(corner(1))
+                advance('trigger(1)')
+                advance(corner(1.14))
+                mid=page.evaluate('matrices')[key]
+                assert abs(mid[5]/placed[5]-1.14)<.004,(key,mid)
+                advance(corner(.92))
+                advance('trigger(0)')
+                advance('point(0,0)')
+                after=page.evaluate('matrices')
+                assert abs(after[key][5]/placed[5]-.92)<.004,key
+                assert after[key][12:15]==placed[12:15]
+                assert all(after[k]==v for k,v in before.items() if k!=key),key
+                print('PASS',key,'移动、远近、连续放大缩小、松手、隔离',flush=True)
+            page.evaluate('testSession.end()')
+            expect(page.locator('#eyes')).to_have_count(0)
+            page.locator('#clean').click()
+            expect(page.locator('article button:visible')).to_have_count(22)
         assert not errors, errors
         assert not any('/record/' in s or '/download/' in s for s in requests)
         print('PASS',width,height,'双眼 AR' if device else '预览',seq,'拍',flush=True)

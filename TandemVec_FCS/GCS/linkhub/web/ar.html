@@ -8,11 +8,16 @@
 </head>
 <body>
 <header>
-  <a href="/#/telemetry" title="返回遥测波形">‹ LinkHub</a><h1>实时空间卡片</h1>
+  <a id="back" href="/#/telemetry" title="返回遥测波形">‹ LinkHub</a><h1>实时空间卡片</h1>
   <span id="health" role="status">等待服务</span>
   <button id="enter" disabled>进入 AR</button>
 </header>
 <main>
+  <aside id="xrHelp" hidden style="padding:14px 16px;margin-bottom:18px;border:1px solid #638da3;border-radius:12px;background:#102737;line-height:1.7">
+    <strong id="reason"></strong>
+    <div id="action"></div>
+    <button id="retry">重新检测</button>
+  </aside>
   <section><h2>选择悬浮卡片</h2>
     <button id="showAll" title="显示所有卡片，保留当前缩放">全部显示</button>
     <button id="clean" aria-pressed="false" title="隐藏编辑按钮和待机指针，保留数据与告警">出镜模式</button>
@@ -22,7 +27,7 @@
     <div id="choices"></div>
   </section>
   <div id="cards" aria-label="实时卡片预览"></div>
-  <footer><span id="hint" role="status">正在检查设备的透视能力…</span><span>拖动标题栏摆放 · − / + 单独缩放 · 松手固定</span></footer>
+  <footer><span id="hint" role="status">正在检查设备的透视能力…</span><span>左右下角可拖拽缩放 · 松手固定 · 出镜模式同样可用</span></footer>
   <output id="readout" aria-live="off"></output>
 </main>
 <script type="module" src="js/space/live.js"></script>
