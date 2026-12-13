@@ -21,6 +21,7 @@ import { esc, toast, api, state, onTick, currentTheme, toggleUiPref, readUiPrefs
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 import { packCards } from './auto-layout.js';
 import { openWorkspaces } from './workspaces.js';
+import { screenPlan } from './screen-layout.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
@@ -47,6 +48,7 @@ function backupStale(key, raw) {
   toast('旧版布局存档已备份并回到默认布局');
 }
 const automatic = new WeakSet();
+const planned = new WeakSet();
 // 文本和表单按实际内容定高。画布、示波器和滚动控制台保留明确的绘图区。
 const contentSized = new Set(['flightstate', 'gnss', 'position', 'power', 'actuator', 'rc',
   'link', 'record', 'device', 'calib', 'stats', 'params', 'modules', 'wiring', 'raw',
@@ -74,7 +76,7 @@ const AUTO_ROW = 6;
 // 绘图区宽高比及高度区间，卡片标题和工具条另按当前宽度实测。
 const PLOT = {
   pfd: ['canvas', 1.8, 140, 260], attitude: ['.att3d', 2.6, 105, 225],
-  trend: ['.scope-stage', 3, 86, 230], trail3d: ['.t3d-stage', 2.6, 115, 310],
+  trend: ['.flight-stage,.scope-stage', 2.6, 170, 420], trail3d: ['.t3d-stage', 2.6, 115, 310],
   map: ['.map-stage', 2.6, 108, 300], velvec: ['canvas', 2.6, 78, 150],
 };
 
@@ -156,6 +158,11 @@ const PHONE_LAYOUTS = {
   telemetry: [['trend', 12, 3.25]],
   params: [['params', 12, 3.2]],
   diag: [['dbg', 12, 3]],
+};
+const WIDE_PHONE_LAYOUTS = {
+  ...PHONE_LAYOUTS,
+  overview: [['pfd',6,2.6],['attitude',6,2.6],['flightstate',12,1.5]],
+  telemetry: [['trend',7,2.5],['imu',5,2.5]],
 };
 
 // 按屏幕宽度把面板排成行（跟网格排布规则一致，用于估算总高）
@@ -256,7 +263,7 @@ function measureSizes(container, cards, grid, width, profile) {
 }
 
 /** @brief 按当前工作区宽高重排已挂载卡片，保留面板状态与存档中暂未挂载的条目。 */
-function arrangeVisible(container, items, applyGrid, profile) {
+function arrangeVisible(container, items, applyGrid, profile, defaultsOnly=false) {
   const visible = new Map([...container.querySelectorAll(':scope > .widget')]
     .map(card => [card.dataset.id, card]));
   const css = getComputedStyle(container);
@@ -271,14 +278,23 @@ function arrangeVisible(container, items, applyGrid, profile) {
     return { id: it.id, card, host, minWidth, preferredWidth: minWidth * (host ? 1.05 : 1.2),
       orderWeight: TIER[it.id] === 1 ? 28 : 5, sizes: [] };
   });
-  measureSizes(container, cards, gridFor(container.clientWidth), width, profile);
-  const arranged = packCards(cards, BASE, AUTO_ROW, height);
+  const grid = gridFor(container.clientWidth);
+  const plan = screenPlan(cards,width,height,profile,
+    (card,w)=>{card.style.gridColumn=`span ${spanCols(w,grid.cols)}`;},
+    (card,host)=>fitHeight(card,host,height)+2);
+  if (plan) planned.add(items);
+  else {
+    planned.delete(items);
+    if (defaultsOnly) { applyGrid(); return; }
+    measureSizes(container, cards, grid, width, profile);
+  }
+  const arranged = plan || packCards(cards, BASE, AUTO_ROW, height);
   const byId = new Map(items.map(it => [it.id, it]));
   const ordered = arranged.map(({ id, w, h }) => {
     const it = byId.get(id);
     it.w = w;
-    it.h = h * AUTO_ROW / BASE_ROW;
-    it.fit = contentSized.has(id) || undefined;
+    it.h = h * (plan ? 1 : AUTO_ROW) / BASE_ROW;
+    it.fit = !plan && contentSized.has(id) || undefined;
     return it;
   });
   items.splice(0, items.length, ...ordered, ...items.filter(it => !visible.has(it.id)));
@@ -289,7 +305,7 @@ function arrangeVisible(container, items, applyGrid, profile) {
 function defaultsFor(page, width, height) {
   const profile = displayProfile();
   const table = profile === 'desktop' ? DEFAULT_LAYOUTS : profile === 'landscape'
-    ? PAD_LANDSCAPE_LAYOUTS : profile === 'portrait' ? PAD_PORTRAIT_LAYOUTS : PHONE_LAYOUTS;
+    ? PAD_LANDSCAPE_LAYOUTS : profile === 'portrait' ? PAD_PORTRAIT_LAYOUTS : profile === 'phoneWide' ? WIDE_PHONE_LAYOUTS : PHONE_LAYOUTS;
   const rows = table[page] || PAD_PORTRAIT_LAYOUTS[page] || [];
   const items = rows.map(([id, widthUnits, h]) => ({ id, w: profile === 'phone' ? 12 : widthUnits, h }));
   return fitToScreen(items, width, height);
@@ -334,6 +350,8 @@ function persistLayout(page, items, requireLocal = false) {
 }
 function save(page, items) {
   automatic.delete(items);
+  planned.delete(items);
+  for (const item of items) delete item.flow;
   persistLayout(page, items);
 }
 
@@ -381,7 +399,7 @@ export async function pullLayouts() {
         }
         continue;
       }
-      if (!['desktop','landscape','portrait','phone'].includes(profile)) continue;
+      if (!['desktop','landscape','portrait','phone','phoneWide'].includes(profile)) continue;
       const storageKey = KEY(page, profile);
       // 本地缺失或服务端更新时采用服务端存档；同一页在别的设备上改过也能同步过来
       if (localStorage.getItem(storageKey) !== null && !(Number(rec.ts) > localTs(storageKey))) continue;
@@ -448,12 +466,15 @@ export async function renderWorkbench(container, page, opts = {}) {
 
   // 屏形切换和收藏恢复共用替换逻辑。保留共有面板的 DOM、订阅与拖动闭包引用的条目。
   const replaceItems = (updated, isDefault) => {
+    planned.delete(items);
     if (isDefault) automatic.add(items); else automatic.delete(items);
     const kept = new Map(items.map(it => [it.id, it]));
     const cards = new Map([...container.querySelectorAll(':scope > .widget')].map(card => [card.dataset.id, card]));
-    items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it, { fit: it.fit })));
+    items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it, { fit: it.fit, flow: it.flow })));
     for (const it of items) {
-      if (!cards.delete(it.id)) mountItem(container, page, items, it);
+      if (!cards.delete(it.id)) mountItem(container, page, items, it).then(()=>{
+        if(!done && items.includes(it)){lastSize='';onWinResize();}
+      });
     }
     for (const card of cards.values()) {
       card._abortDrag?.();
@@ -491,8 +512,8 @@ export async function renderWorkbench(container, page, opts = {}) {
       const reason = blocked();
       if (reason) { toast(reason); return; }
       if (!persistLayout(page, wasDefault ? null : previous, true)) { toast(failure, 'err'); return; }
-      replaceItems(wasDefault ? defaultsFor(page, widthOf(), heightOf()) : previous, wasDefault);
-      applyGrid();
+      replaceItems(previous, wasDefault);
+      relayout();
     } });
   };
   const showWorkspaces = () => {
@@ -511,7 +532,7 @@ export async function renderWorkbench(container, page, opts = {}) {
     } else if (b.dataset.act === 'menu') {
       if (!menu?.open) menu = openMenu(container, page, items, opts);
     } else if (b.dataset.act === 'arrange') {
-      if (!ready || document.body.classList.contains('ui-layout-locked')) return;
+      if (!ready || blocked()) return;
       if (!container.querySelector(':scope > .widget')) {
         toast('请先在「面板」中选择要显示的面板');
         return;
@@ -521,7 +542,8 @@ export async function renderWorkbench(container, page, opts = {}) {
       const previousProfile = profile;
       const wasDefault = automatic.delete(items);
       arrangeVisible(container, items, applyGrid, profile);
-      save(page, items);
+      for (const item of items) item.flow = true;
+      persistLayout(page, items);
       const arranged = JSON.stringify(items);
       container.scrollTop = 0;
       if (document.getElementById('side').classList.contains('open')) document.getElementById('sideClose').click();
@@ -531,13 +553,14 @@ export async function renderWorkbench(container, page, opts = {}) {
           if (done || profile !== previousProfile || JSON.stringify(items) !== arranged
               || document.body.classList.contains('ui-layout-locked')) return;
           const byId = new Map(items.map(it => [it.id, it]));
-          items.splice(0, items.length, ...previous.map(it => Object.assign(byId.get(it.id), it, { fit: it.fit })));
+          items.splice(0, items.length, ...previous.map(it => Object.assign(byId.get(it.id), it, { fit: it.fit, flow: it.flow })));
           orderCards(container, items);
           if (wasDefault) {
             resetLayout(page);
             automatic.add(items);
-          } else save(page, items);
-          applyGrid();
+          } else persistLayout(page, items);
+          planned.delete(items);
+          relayout();
         },
       });
     }
@@ -550,23 +573,30 @@ export async function renderWorkbench(container, page, opts = {}) {
     if (resizeFrame) return;
     resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; relayout(); });
   };
+  let lastSize='';
   const relayout = () => {
-    if (done || container.querySelector('.resizing,.dragging')) return;
+    if (done || container.classList.contains('comparing') || container.querySelector('.resizing,.dragging')) return;
     const next = displayProfile();
-    if (next !== profile) {
+    const changed = next !== profile;
+    if (changed) {
       profile = next;
       // 只有换了屏形（旋屏、跨设备档位）才关菜单；地址栏收起、软键盘弹出不打断操作
       closeMenu();
       const saved = savedLayout(page);
       replaceItems(saved ?? defaultsFor(page, widthOf(), heightOf()), saved === null);
-    } else if (automatic.has(items)) {
+    } else if (automatic.has(items) && (!document.body.classList.contains('ui-layout-locked') || !lastSize)) {
       const preset = defaultsFor(page, widthOf(), heightOf());
       for (const it of items) {
         const match = preset.find(other => other.id === it.id);
         if (match) Object.assign(it, match);
       }
     }
-    applyGrid();
+    const size=`${profile}/${widthOf()}/${heightOf()}`;
+    const follow = items.length && items.every(it=>it.flow===true) && !document.body.classList.contains('ui-layout-locked');
+    if ((automatic.has(items) && (!document.body.classList.contains('ui-layout-locked') || !lastSize || changed)) || (follow && (size!==lastSize || changed))) {
+      arrangeVisible(container,items,applyGrid,profile,automatic.has(items));
+    } else applyGrid();
+    lastSize=size;
   };
   // 启用模块变化：挂上新满足依赖的面板，卸下失去依赖的面板（停掉它们的轮询）
   // 挂载是异步的：同步进行中又来一次变化时只记一笔，结束后再跑一轮，避免同一面板挂两次
@@ -598,14 +628,17 @@ export async function renderWorkbench(container, page, opts = {}) {
       }
     }
     orderCards(container, items);
-    applyGrid();
+    lastSize='';
+    relayout();
   };
+  const areaObserver=new ResizeObserver(onWinResize);
   const cleanup = () => {
     if (done) return;
     done = true;
     active.delete(container);
     tools.removeEventListener('click', onToolClick);
     workspaceButton?.removeEventListener('click', showWorkspaces);
+    areaObserver.disconnect();
     closeMenu();
     cancelAnimationFrame(resizeFrame);
     window.removeEventListener('resize', onWinResize);
@@ -630,6 +663,7 @@ export async function renderWorkbench(container, page, opts = {}) {
     // 卡片全部挂载后再注册监听，回调用到的尺寸计算此时已就绪；首次重排同步执行
     window.addEventListener('resize', onWinResize);
     window.addEventListener('linkhub:modules', onModules);
+    areaObserver.observe(container);
     relayout();
   }
   return () => teardown(container);
@@ -729,7 +763,7 @@ async function mountItem(container, page, items, item) {
   if (natural && card.isConnected) {
     const header = card.querySelector('.hd');
     const fit = () => {
-      if ((!automatic.has(items) && !item.fit) || !card.isConnected || document.fullscreenElement === card
+      if (planned.has(items) || (!automatic.has(items) && !item.fit) || !card.isConnected || document.fullscreenElement === card || container.classList.contains('comparing')
           || container.querySelector('.dragging,.resizing')) return;
       // 长列表留在卡片内滚动，避免某个模块独占整个工作台。
       const fitted = fitHeight(card, host, container.clientHeight);

@@ -20,7 +20,7 @@ const defs = [
   { id: 'imu', name: 'IMU 六轴', group: '监控', need: 'monitor', w: 4, h: 3, mod: './widgets/imu.js' },
   { id: 'target', name: '目标与实际', group: '监控', need: 'monitor', w: 5, h: 3, mod: './widgets/target.js' },
   { id: 'power', name: '电源与压力', group: '监控', need: 'monitor', w: 4, h: 2, mod: './widgets/power.js' },
-  { id: 'trend', name: '实时曲线', group: '监控', need: 'monitor', w: 5, h: 3, mod: './widgets/trend.js' },
+  { id: 'trend', name: '飞行趋势', group: '监控', need: 'monitor', w: 5, h: 3, mod: './widgets/trend.js' },
   { id: 'link', name: '链路状态', group: '监控', need: null, w: 3, h: 2, mod: './widgets/link.js' },
   { id: 'funcs', name: '帧类型分布', group: '监控', need: 'monitor', w: 3, h: 2, mod: './widgets/funcs.js' },
   { id: 'alarm', name: '报警', group: '监控', need: 'alarm', w: 3, h: 2, mod: './widgets/alarm.js' },

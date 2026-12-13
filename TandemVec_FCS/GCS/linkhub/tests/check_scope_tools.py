@@ -73,6 +73,7 @@ def check(browser, web, overrides, width, height, touch, compare):
     page.route('**/*', route)
     page.route_web_socket('**/*', lambda ws: None)
     page.goto(ORIGIN + ('/#/telemetry' if compare else '/widget.html?w=trend'))
+    page.locator('.flight-bar [data-tools]').click()
     root = page.locator('.scope-root.sc-tools')
     expect(root).to_be_visible()
     expect(page.locator('html')).to_have_attribute('data-theme', 'dark')

@@ -123,11 +123,10 @@ def check(browser, width, theme, profile):
     page.locator('#compareOptions button').first.click()
     page.locator('#compareGo').click()
     expect(page.locator('#content.comparing')).to_have_count(1)
-    open_dialog()
+    page.locator('#compareWorkspace').click()
+    expect(dialog).to_be_visible()
     expect(rows.last.get_by_text('切换')).to_be_disabled()
     close()
-    if mobile:
-        page.locator('#sideClose').click()
     page.locator('#compareEnd').click()
     open_dialog()
     page.set_viewport_size({'width': 760, 'height': 1000})

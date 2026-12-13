@@ -62,5 +62,26 @@ export function packCards(cards, columns, rowHeight, viewportHeight) {
       if (beam.length === SEARCH_WIDTH) break;
     }
   }
-  return beam[0].placed;
+  const best=beam[0];
+  // 自选组合仍走密排搜索。若内容明显未用满一屏，把多余空间留给可伸缩图形，
+  // 不拉伸文字卡。每次扩容重新试排，避免一张图的增长把后排挤出可视区。
+  const budget=Math.floor((viewportHeight-2)/rowHeight);
+  if(best.rows.length>=budget)return best.placed;
+  const growable=new Set(['trend','imu','pfd','attitude','map','trail3d','velvec','spectrum','step','target']);
+  const result=best.placed.map(item=>({...item}));
+  const heights=()=>result.reduce((rows,p)=>place(rows,p.w,p.h,columns),[]).length;
+  const flexible=result.filter(p=>growable.has(p.id));
+  const max=Math.floor(792/rowHeight);
+  if(flexible.length && result.length<=14){
+    let room=budget-best.rows.length;
+    for(const [index,panel] of flexible.entries()){
+      const original=panel.h;
+      const allowance=Math.ceil(room/Math.max(1,flexible.length-index));
+      panel.h=Math.min(max,original+allowance);
+      let high=heights();
+      if(high>budget){panel.h=original;continue;}
+      room=budget-high;
+    }
+  }
+  return result;
 }

@@ -22,6 +22,8 @@ body.shell .widget .hd h3{font-size:13px;font-weight:650;color:var(--text);lette
 body.shell .widget .hd .grip{color:var(--accent,var(--cyan))}
 .widget:is([data-id=imu],[data-id=att],[data-id=trail3d]){--accent:#8baaff}
 .widget:is([data-id=power],[data-id=rc],[data-id=funcs]){--accent:#e2b572}
+/* 进出对照时标题按钮即时调整尺寸，避免高度动画让浏览器滚动锚点漂移。 */
+body.shell .widget .hd button.mini{transition-property:background-color,border-color,color}
 body.shell .widget .hd button.mini:not(:hover,:focus-visible){background:transparent;border-color:transparent;color:var(--muted)}
 body.shell .widget .hd button[data-act=del]:hover{color:var(--bad);border-color:var(--bad)}
 body.shell .widget .wcard:focus-within{border-color:var(--cyan)}
@@ -36,20 +38,60 @@ body.shell .widget .wcard:focus-within{border-color:var(--cyan)}
 #compareOptions [aria-pressed=true] i{color:var(--bg);background:var(--cyan)}
 #comparePicker footer,#compareBar:not([hidden]){display:flex;align-items:center;gap:9px}
 #comparePicker footer{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}#compareCount{margin-right:auto;color:var(--muted)}
-#compareBar{padding:8px 14px;background:var(--card);border-bottom:1px solid var(--line-2);flex-wrap:wrap}
+#compareBar{padding:4px 10px;background:var(--card);border-bottom:1px solid var(--line-2);flex:none;flex-wrap:nowrap}
 #compareBar strong{color:var(--cyan)}#compareNames{flex:1;min-width:0;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #compareBar [hidden],#compareBar[hidden]{display:none}
 #compareEnd{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 48%,transparent)}
-#content.comparing{grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:minmax(0,1fr)!important;align-content:stretch;grid-auto-flow:row;gap:6px;padding:10px;overflow:auto}
-#content.comparing.single{grid-template-columns:minmax(0,1fr)!important}
+/* 临时占满工作台，不改用户保存的侧栏、顶栏和网格状态。 */
+body.shell.in-comparison .app{grid-template-columns:minmax(0,1fr)}
+body.shell.in-comparison :is(#side,#topBar,#workspaceMenu,#watchStrip){display:none}
+#compareBar button{white-space:nowrap}
+#compareBar #compareWorkspace{color:var(--muted);background:transparent}
+#content.comparing{
+  grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(340px,1fr)!important;
+  align-content:stretch;grid-auto-flow:row;gap:0;padding:5px;overflow:auto;scrollbar-width:thin;overflow-anchor:none;
+}
+/* 留出中线，矮屏从工作台整体滚动，避免把绘图区挤到操作栏下面。 */
+#content.comparing:not(.single){
+  --compare-min:312px;--compare-space:calc(100% - 16px);
+  --compare-limit:min(var(--compare-min),var(--compare-space) / 2);
+  --compare-edge:clamp(var(--compare-limit),var(--compare-space) * var(--compare-split,.5),var(--compare-space) - var(--compare-limit));
+  grid-template-columns:var(--compare-edge) 16px minmax(0,1fr)!important;
+}
+#content.comparing.stacked{
+  --compare-min:270px;--compare-space:max(700px,100% - 16px);
+  grid-template-columns:minmax(0,1fr)!important;
+  grid-template-rows:var(--compare-edge) 16px calc(var(--compare-space) - var(--compare-edge))!important;
+}
+#content.comparing .scope-root{min-height:296px}
+.compare-divider{order:1;position:relative;display:grid;place-items:center;cursor:col-resize;touch-action:none;user-select:none;outline:none;z-index:1}
+.compare-divider::before,.compare-divider::after{content:'';position:absolute;border-radius:8px}
+.compare-divider::before{width:4px;height:52px;background:var(--muted)}
+.compare-divider::after{width:calc(44px / var(--ui-scale,1));height:70px}
+.stacked>.compare-divider{cursor:row-resize}
+.stacked>.compare-divider::before{width:52px;height:4px}
+.stacked>.compare-divider::after{width:70px;height:calc(44px / var(--ui-scale,1))}
+.compare-divider:is(:hover,:focus-visible,:active)::before{background:var(--cyan);box-shadow:0 0 0 4px color-mix(in srgb,var(--cyan) 20%,transparent)}
 #content.comparing>.widget{grid-column:auto!important;grid-row:auto!important;margin:0;min-width:0;min-height:0;align-self:stretch}
 #content.comparing>[data-slot="2"]{order:2}
 #content.comparing>.widget:not([data-slot]),#content.comparing :is(.rz,.grip,[data-act=del]),.in-comparison #workbenchTools [data-act]{display:none!important}
 #content.comparing .hd{cursor:default}#content.comparing .hd h3{font-size:15px}
 #content.comparing .wcard{--chart-h:clamp(140px,35vh,510px)}
 @media(max-width:850px){
-  #content.comparing:not(.single){grid-template-columns:minmax(0,1fr)!important;grid-template-rows:repeat(2,minmax(330px,1fr))!important}
   #compareNames,#compareEnd kbd,#compareOpen kbd{display:none}
   #compareBar{padding:6px;gap:4px}#compareBar strong{margin-right:auto}#compareBar button{font-size:12px;padding:4px 7px}
   #comparePicker form{padding:14px}#compareOptions{gap:6px}#compareOptions button{gap:6px;padding:7px}
 }
+@media(pointer:coarse){
+  #compareBar button,#comparePicker button,body.shell #workbenchTools #compareOpen,#content.comparing .hd .mini{min-height:calc(40px / var(--ui-scale,1));min-width:calc(40px / var(--ui-scale,1))}
+  #content.comparing .scope-top :is(button,select){min-height:calc(40px / var(--ui-scale,1));min-width:calc(40px / var(--ui-scale,1))}
+  #compareEnd kbd,#compareOpen kbd{display:none}
+}
+@media(max-height:540px){
+  #comparePicker form{padding:10px 14px}#comparePicker p{margin:3px 0 6px}
+  #comparePicker footer{margin-top:6px;padding-top:6px}
+  #compareOptions{max-height:42dvh;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #compareBar:not([hidden]){padding:2px 6px}
+  #content.comparing{padding:2px 4px}
+}
+@media(max-width:380px){#compareBar:not([hidden]){gap:3px;padding:3px}#compareBar button{padding-inline:5px}#compareBar strong{display:none}#compareWorkspace{margin-right:auto}}

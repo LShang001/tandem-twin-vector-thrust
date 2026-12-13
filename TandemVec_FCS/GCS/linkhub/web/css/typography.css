@@ -1,0 +1,96 @@
+/* 按阅读任务定字号。高分屏由根节点统一缩放，窄卡片再按可用宽度细调。 */
+:root {
+  --key-reading:32px; --plot-reading:22px; --instrument:23px;
+  --lead-title:19px; --panel-title:16px; --operation:14px; --caption:12px; --scale-text:12px;
+}
+html[data-screen=pad-wide],html[data-screen=pad-tall]{
+  --key-reading:28px; --plot-reading:19px; --instrument:20px;
+  --lead-title:18px; --panel-title:15px; --operation:14px; --caption:12px;
+}
+html[data-screen=hand-tall],html[data-screen=hand-wide]{
+  --key-reading:22px; --plot-reading:16px; --instrument:18px;
+  --lead-title:17px; --panel-title:15px; --operation:13px; --caption:11px; --scale-text:11px;
+}
+/* 指标栏用最大字号和等宽数字，单位和时间刻度弱化，避免数字跳动。 */
+#watchStrip .watch-tile{align-content:center;padding-block:2px;row-gap:0}
+#watchStrip .watch-tile strong{font-size:var(--key-reading);font-weight:700;letter-spacing:-.045em;line-height:1.08;font-variant-numeric:tabular-nums}
+#watchStrip .watch-tile span{font-size:var(--caption);line-height:1.45;font-weight:550;color:var(--muted)}
+#watchStrip .watch-tile small{font-size:var(--caption);font-weight:500;line-height:1.1}
+#watchStrip .watch-tile.quiet strong{font-size:var(--instrument);font-weight:500}
+#watchStrip .watch-tile.quiet small{font-family:inherit}
+#watchStrip .watch-tile svg{height:35px;stroke-width:2px}
+html[data-screen=hand-wide] #watchStrip .watch-tile strong{font-size:21px}
+html[data-screen=hand-wide] #watchStrip .watch-tile svg{height:22px}
+html[data-screen=hand-tall] #watchStrip .watch-tile{column-gap:3px;padding-inline:6px}
+html[data-screen=hand-tall] #watchStrip .watch-tile small{font-size:10.5px}
+@media(max-width:370px){html[data-screen=hand-tall]{--key-reading:20px}}
+/* 标题层级取决于主视图和辅助视图。导航、工具按钮不与曲线读数争抢视觉重点。 */
+body.shell .brand .btxt b{font-size:22px;font-weight:700;letter-spacing:-.65px}
+body.shell .brand .btxt i{font-size:11px;font-weight:500}
+body.shell #nav .nav-group{font-size:11px;letter-spacing:.14em;color:var(--dim);font-weight:550}
+body.shell #nav .nav-item{font-size:14px}
+body.shell #nav .nav-item.on{font-size:15px;font-weight:700}
+body.shell .widget .hd h3,#content.comparing .hd h3{font-size:var(--panel-title);line-height:1.25;letter-spacing:.015em;font-weight:650;color:var(--text)}
+body.shell .widget:is([data-id=trend],[data-id=pfd],[data-id=attitude]) .hd h3,
+#content.comparing .widget .hd h3,.solo .solo-bar .ttl{font-size:var(--lead-title);font-weight:700;letter-spacing:0;color:var(--text)}
+body.shell .widget.tier-3 .hd h3{font-size:var(--operation);font-weight:600;color:var(--muted)}
+body.shell .widget .hd .grip{opacity:.65}
+body.shell .widget .hd button.mini:not(.back-flight,:focus-visible,:hover){color:var(--dim)}
+body.shell .widget .hd button.back-flight{font-weight:650;color:var(--cyan)}
+body.shell .widget .hd .spacer{min-width:0}
+body.shell .widget .hd h3{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#topBar #pLinkTxt{font-size:var(--operation);font-weight:650}
+#topBar #pLink:has(.dot.bad) #pLinkTxt{color:var(--bad)}
+#topBar #pLink:has(.dot.warn) #pLinkTxt{color:var(--warn)}
+#topBar .top-stats b{font-size:14px}
+#topBar .top-stats span{font-size:var(--caption)}
+/* 保留状态色，只有明确异常使用更醒目的字重。 */
+.widget .state-chip:is(.bad,.warn) b,.widget .alert.bad b{font-weight:750}
+.widget .alert.bad{font-size:15px;border-inline-start:3px solid var(--bad)}
+.widget :is(.hint,.t3d-foot,.map-foot,.metric small,.ang small,.state-chip small){font-size:var(--caption);letter-spacing:0}
+.widget .imu-top{gap:4px;align-items:baseline}
+.widget .imu-top small{font-size:var(--caption);letter-spacing:0;color:var(--muted)}
+.widget .imu-top b{font-size:15px;letter-spacing:-.02em}
+.widget .imu-top b i{font-size:11px}
+.widget .state-chip b{font-size:15px;font-weight:650}
+.widget .ang b{font-size:var(--instrument)}
+.widget[data-id=position] .metric b:not([data-k=pos]),.widget[data-id=power] .metric b{font-size:var(--instrument)}
+.widget .metric b i,.widget .ang b i{font-size:var(--caption);font-weight:500;color:var(--muted)}
+.widget .rc-row b,.widget .kv b{font-size:14px}
+.widget .rc-row small,.widget .func{font-size:var(--caption)}
+.widget .rc-row small{letter-spacing:-.02em}
+.watch-review>div>div{font-size:13px}.watch-review strong{font-size:17px;margin-block:2px}
+.deck-dialog h2,#workspaceDialog h2,#compareTitle{font-size:22px;line-height:1.3;letter-spacing:-.025em}
+.flight-trend .flight-foot{font-size:var(--caption)}
+.flight-trend .flight-labels button b{font-size:var(--plot-reading);letter-spacing:-.04em;line-height:1.1;font-weight:700}
+.flight-trend .flight-labels button small{font-size:var(--caption);font-weight:500}
+.flight-trend .flight-labels button{font-size:var(--operation);font-weight:550}
+.flight-trend .flight-bar :is(select,button){font-size:var(--operation)}
+.flight-trend .flight-bar [data-group]{font-weight:650}
+@container flight (max-width:799px){
+  .flight-trend .flight-labels button b{font-size:17px}
+  .flight-trend .flight-labels button{font-size:12px}
+  .flight-trend .flight-bar :is(select,button){font-size:13px}
+  .flight-trend .flight-labels button small{font-size:11px}
+}
+@container flight (max-width:510px){
+  .flight-trend .flight-labels button b{font-size:15px}
+  .flight-trend .flight-bar :is(select,button){font-size:12px}
+}
+@container flight (min-width:1100px) and (min-height:520px){
+  .flight-trend .flight-labels button b{font-size:25px}
+  .flight-trend .flight-labels button{padding-inline:16px}
+}
+@container (max-width:470px){
+  .widget .imu-top b{font-size:13px}.widget .imu-top small{font-size:11px}
+  .widget .state-chip b,.widget .rc-row b,.widget .kv b{font-size:13px}
+  .widget .state-chip small,.widget .metric small,.widget .ang small{font-size:11px}
+  .widget[data-id=position] .metric b:not([data-k=pos]),.widget[data-id=power] .metric b,.widget .ang b{font-size:18px}
+  .widget .metric b i,.widget .ang b i{font-size:10px}
+}
+@container (max-width:355px){
+  .widget .rc-row small,.widget .imu-top small{font-size:10.5px}
+  .widget .state-chip b{font-size:12px}
+  .widget[data-id=position] .metric b:not([data-k=pos]),.widget[data-id=power] .metric b,.widget .ang b{font-size:16px}
+  body.shell .widget .hd h3{font-size:14px}
+}

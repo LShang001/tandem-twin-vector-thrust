@@ -1,0 +1,153 @@
+/* LinkHub · 主窗口导航与指标。默认保留收起两栏后的菜单入口。 */
+#quickNav { display: contents; }
+#quickNav [data-quick], #workspaceMenu svg { display: none; }
+body.shell #nav { gap: 3px; }
+#nav .nav-item { font-weight: 500; border-radius: 9px; gap: 12px; }
+#nav .nav-item.on {
+  color: var(--cyan); font-weight: 650;
+  background: var(--side-active); border-color: color-mix(in srgb,var(--cyan) 20%,transparent);
+  box-shadow: none;
+}
+#nav .nav-item .ico { width: 19px; height: 19px; opacity: 1; }
+#nav .nav-group { margin: 10px 9px 3px; }
+#side .side-tools button { border-radius: 8px; }
+#side .side-foot .side-tools button:hover { color: var(--text); background: var(--metric); }
+
+/* 端口列表的最长选项不参与顶栏宽度计算。按主区实际宽度收起次要信息，
+   让出空间给录制、回放和配对按钮，兼容拖宽侧栏和应用缩放。 */
+#topBar { container: topbar / inline-size; }
+#topBar #btnMenu { align-items: center; justify-content: center; }
+#topBar .top-connect { min-width: 0; max-width: 100%; }
+#topBar .top-connect select { min-width: 0; text-overflow: ellipsis; }
+#topBar #pLink { min-width: 0; }
+#topBar #pLinkTxt, #topBar .dot { flex: none; }
+#topBar #pDevice { min-width: 0; }
+#topBar #pLink[data-sim]:has(.dot.on) { color: var(--blue); }
+#topBar #pLink[data-sim] .dot.on {
+  background: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb,var(--blue) 15%,transparent);
+}
+#topBar #pSession { font-size: 13px; font-weight: 600; padding-inline: 9px; }
+#topBar #pSession[data-recording] {
+  color: var(--bad); background: color-mix(in srgb,var(--bad) 8%,var(--card));
+  border-color: color-mix(in srgb,var(--bad) 32%,var(--line));
+}
+#topBar #pSession[data-recording]::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+}
+@container topbar (width < 1360px) {
+  #topBar :is(#btnPalette span,#btnPalette kbd,#pinSetup span) { display: none; }
+  #topBar .top-stats { gap: 8px; margin-left: 0; }
+  #topBar #portSel { width: 128px; }
+}
+@container topbar (width < 1180px) {
+  body.link-off #topBar .top-stats { display: none; }
+  #topBar #pDevice { max-width: 125px; }
+  #topBar .top-connect { gap: 5px; }
+  #topBar .top-connect > * { padding-inline: 7px; }
+}
+@container topbar (width < 900px) {
+  #topBar #pDevice { display: none; }
+}
+@container topbar (width < 780px) {
+  #topBar .top-stats { display: none; }
+  body.link-off #topBar .top-connect {
+    display: grid; flex-basis: 100%; grid-template-columns: minmax(0,1fr) auto auto auto auto; gap: 4px;
+  }
+  body.link-off #topBar :is(#portSel,#protocolSel,#baudSel) { width: 100%; }
+  body.link-off #topBar #btnProbe { grid-column: auto; }
+}
+@container topbar (width < 560px) {
+  #topBar #pLink { padding-inline: 7px; gap: 6px; }
+  #topBar #pSession, #topBar #pCode { padding-inline: 6px; gap: 5px; font-size: 12px; }
+  #topBar .top-chevron { display: none; }
+  body.link-off #topBar .top-connect > * { padding-inline: 5px; font-size: 13px; }
+}
+@container topbar (width < 365px) {
+  body.link-off #topBar .top-connect { grid-template-columns: minmax(0,1fr) auto auto; }
+  body.link-off #topBar #btnProbe { grid-column: 1/3; }
+  #topBar #pCode:not([hidden]) ~ #btnPalette { display: none; }
+}
+@container topbar (width < 425px) {
+  #topBar #pSession:not([hidden]) ~ #pCode:not([hidden]) ~ #btnPalette { display: none; }
+}
+
+/* 保留趋势图、静默态及横滑行为。窄屏以读数优先，避免单位压住趋势线。 */
+#watchStrip .watch-tile {
+  background: linear-gradient(110deg,color-mix(in srgb,var(--ink) 5%,var(--card)),var(--card) 72%);
+  border-radius: 10px; column-gap: 5px;
+}
+#watchStrip .watch-tile span { font-weight: 550; }
+#watchStrip .watch-tile span::before { width: 3px; height: 10px; margin: 0 6px -1px 0; }
+#watchStrip .watch-tile svg { width: min(100%,132px); }
+#watchStrip .watch-tile:active { border-color: var(--ink); }
+@media (max-width: 640px) {
+  #watchStrip .watch-tile { flex-basis: max(88px,calc((100% - 15px)/4)); column-gap: 3px; }
+}
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 780px) {
+  #watchStrip .watch-tile {
+    display: grid; grid-template-columns: max-content max-content max-content minmax(0,1fr);
+    grid-template-rows: auto; padding-inline: 9px;
+  }
+  #watchStrip .watch-tile > * { grid-area: auto; align-self: center; }
+  #watchStrip .watch-tile svg { display: block; width: min(100%,90px); height: 23px; }
+}
+
+@media (pointer: coarse) {
+  body.shell #topBar { gap: 5px; padding: max(4px,env(safe-area-inset-top)) 8px 4px; }
+  #topBar :is(button,select), #side :is(.nav-item,.side-tools button,.side-theme button) {
+    min-height: max(44px,calc(40px / var(--ui-scale,1)));
+  }
+  #topBar :is(#btnMenu,#btnPalette,#pinSetup,.fs-toggle,#btnProbe,#btnConnect), #side .side-theme button {
+    min-width: max(44px,calc(40px / var(--ui-scale,1))); padding-inline: 6px; justify-content: center;
+  }
+  body.shell #topBar #themeSeg { display: none; }
+  body.shell #side #themeSegSide { display: inline-flex; }
+  body.shell #side #sideSearch { display: block; }
+  body.shell #side #sideLink { grid-column: auto; }
+  #side { padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
+  #side .nav-item { flex: none; }
+  #watchStrip .watch-tile { min-height: calc(40px / var(--ui-scale,1)); }
+  body.shell #watchStrip { scrollbar-width: none; overscroll-behavior-x: contain; }
+
+  /* 菜单、遮罩与对话框沿用各自的层级。竖屏导航参与 flex 排版，不遮挡内容末行。 */
+  html:not(:fullscreen) body.shell:not(.in-comparison) #quickNav {
+    display: flex; flex: none; align-items: center; justify-content: center; gap: 4px;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+    background: var(--side); border-top: 1px solid var(--line); z-index: 15;
+  }
+  #quickNav :is([data-quick],#workspaceMenu) {
+    display: flex; flex: 1; max-width: 148px; min-width: 0; min-height: max(47px,calc(40px / var(--ui-scale,1)));
+    flex-direction: column; justify-content: center; align-items: center; gap: 3px;
+    padding: 3px 0; font: inherit; font-size: 12px; line-height: 1.2; font-weight: 550;
+    border: 0; border-radius: 10px; background: transparent; color: var(--muted);
+    position: static; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  #quickNav :is([data-quick],#workspaceMenu):is([aria-current=page],:active:not(:disabled),[aria-expanded=true]) {
+    color: var(--cyan); background: var(--side-active); font-weight: 650;
+  }
+  #quickNav svg { display: block; width: 21px; height: 21px; flex: none; }
+  :is(html:fullscreen,body.in-comparison) #quickNav { display: none; }
+  html:not(:fullscreen) body:not(.in-comparison) #toasts {
+    bottom: calc(max(64px,40px / var(--ui-scale,1) + 16px) + env(safe-area-inset-bottom));
+    max-width: calc(100% - 36px);
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  /* 侧边栏只占横向空间。全屏和专注对照还原主区原始尺寸。 */
+  html:not(:fullscreen) body.shell:not(.in-comparison) .main:has(> #quickNav) {
+    --rail-width: calc(max(54px,48px / var(--ui-scale,1)) + env(safe-area-inset-left));
+    padding-inline: var(--rail-width) env(safe-area-inset-right);
+  }
+  html:not(:fullscreen) body.shell:not(.in-comparison) #quickNav {
+    position: fixed; inset: 0 auto 0 0; width: var(--rail-width);
+    flex-direction: column; gap: clamp(4px,1.6vh,14px); overflow-y: auto;
+    justify-content: safe center; padding: 6px 3px 6px calc(3px + env(safe-area-inset-left));
+    border-top: 0; border-right: 1px solid var(--line);
+  }
+  #quickNav :is([data-quick],#workspaceMenu) {
+    width: 100%; flex: none; min-height: max(46px,calc(40px / var(--ui-scale,1)));
+  }
+  #quickNav button span { display: none; }
+  #quickNav button svg { width: 23px; height: 23px; }
+  html:not(:fullscreen) body:not(.in-comparison) #toasts { bottom: 12px; max-width: calc(100% - 84px); }
+}

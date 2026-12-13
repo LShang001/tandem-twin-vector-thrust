@@ -1,0 +1,57 @@
+/* 飞行趋势以时间和遥测单位为主，使用独立容器断点适配独立窗口与双屏。 */
+.flight-trend{height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;container:flight / size}
+.flight-bar,.flight-labels,.flight-foot{display:flex;align-items:center;gap:6px;flex:none}
+.flight-bar :is(select,button),.flight-labels button{min-width:0;white-space:nowrap;font-size:13px;line-height:1.25;min-height:32px;padding:5px 10px;border-radius:8px}
+.flight-bar [data-group]{font-weight:650;color:var(--text);background-color:var(--metric)}
+.flight-bar [data-tools],.flight-bar [data-anchor]{margin-left:auto;color:var(--muted)}
+.flight-bar [data-anchor]{color:var(--cyan);font-weight:600}
+.flight-bar button[hidden]{display:none}
+.flight-bar [aria-pressed=true]{color:var(--cyan);border-color:var(--cyan);background:var(--side-active)}
+.flight-labels{overflow-x:auto;scrollbar-width:thin}
+.flight-labels button{display:flex;align-items:baseline;gap:6px;flex:none;background:var(--metric);border:1px solid transparent;color:var(--muted)}
+.flight-labels button[aria-pressed=false]{text-decoration:line-through;opacity:.62}
+.flight-labels button:hover{border-color:var(--curve)}
+.flight-labels i{width:12px;height:3px;border-radius:3px;align-self:center;background:var(--curve)}
+.flight-labels b{color:var(--curve);font:600 16px/1.15 var(--mono)}.flight-labels small{font:12px var(--mono);color:var(--muted)}
+.flight-foot{justify-content:space-between;color:var(--muted);font-size:12px;padding-inline:4px;line-height:1.35}
+.flight-foot [data-feed]{font-weight:600;color:var(--cyan)}
+.flight-stage{flex:1 1 0;min-height:calc(66px * var(--lanes,1) + 32px);position:relative;border-radius:7px;background:var(--chart)}
+.flight-stage canvas.scope-cv{display:block;position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:pan-y;outline-offset:-2px}
+.back-flight{color:var(--cyan)}
+@media(pointer:coarse){.flight-bar :is(button,select),.flight-labels button{min-height:max(40px,calc(40px / var(--ui-scale,1)))}.flight-bar button{min-width:max(40px,calc(40px / var(--ui-scale,1)))}}
+.flight-trend:has(.flight-stage) .flight-labels button{align-items:center}
+.flight-trend{overflow:auto;overscroll-behavior-x:contain}
+@media(pointer:coarse) and (orientation:landscape){.flight-bar,.flight-labels{gap:4px}.flight-trend{gap:4px}}
+@container flight (width < 520px){
+  .flight-bar,.flight-labels{gap:4px}.flight-bar :is(button,select){font-size:12px;padding-inline:6px}
+  .flight-labels button{padding:4px 6px;gap:4px;font-size:12px}.flight-labels b{font-size:14px}.flight-labels i{width:7px}
+  .flight-bar [data-group]{max-width:30%}.flight-bar [data-window]{max-width:23%}
+  .flight-labels{scrollbar-width:none}.flight-foot{font-size:11px}
+}
+@container flight (width < 345px){.flight-bar :is(select,button){padding-inline:3px}.flight-bar [data-group]{max-width:28%}.flight-bar [data-window]{max-width:21%}.flight-labels button{padding-inline:4px}.flight-labels i{display:none}}
+@container flight (height < 282px){.flight-foot{display:none}.flight-bar :is(button,select),.flight-labels button{padding-block:2px}.flight-labels{scrollbar-width:none}}
+@container flight (height > 420px) and (width > 690px){.flight-labels b{font-size:19px}.flight-labels button{padding:8px 14px}.flight-bar :is(button,select){font-size:14px}}
+.flight-bar [data-hold][aria-pressed=true]{font-weight:700;color:var(--warn);border-color:var(--warn);background:var(--metric)}
+.flight-trend .flight-labels button{min-width:max-content}
+@container flight (height < 310px){.flight-foot{display:none}}
+@container flight (width < 440px){
+  .flight-trend .flight-labels button{display:grid;grid-template-columns:auto auto;justify-content:center;flex:1;min-width:max-content;column-gap:3px;row-gap:1px;padding:3px 5px;line-height:1.12}
+  .flight-labels button i{display:none}.flight-labels b{grid-column:1;grid-row:2;font-size:13px}.flight-labels small{grid-column:2;grid-row:2;font-size:11px}
+}
+/* 平板和宽屏把通道读数与时间窗放在同一行，释放第二排工具栏的高度。 */
+.flight-trend{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(min-content,1fr) auto;align-content:stretch}
+.flight-stage{grid-row:3;grid-column:1/-1}
+.flight-foot{grid-row:4;grid-column:1/-1}
+@container flight (width >= 625px){
+  .flight-bar{grid-column:1;grid-row:1;align-self:center;width:fit-content}
+  .flight-labels{grid-column:1;grid-row:1;align-self:center;justify-self:stretch;margin-left:340px;justify-content:safe end}
+  .flight-bar :is(select,button){padding-inline:7px;font-size:13px}
+  .flight-bar [data-group]{width:106px}.flight-bar [data-window]{width:78px}
+  .flight-labels button{padding-inline:7px;gap:4px;font-size:12px}
+  .flight-labels b{font-size:15px}
+}
+@container flight (width >= 625px) and (width < 800px){
+  .flight-labels button{display:grid;grid-template-columns:auto auto;justify-content:center;flex:1;row-gap:1px;padding:3px;line-height:1.15}
+  .flight-labels button i{display:none}.flight-labels b{grid-column:1;grid-row:2;font-size:13px}.flight-labels small{grid-column:2;grid-row:2;font-size:11px}
+}
+@container flight (width >= 900px){.flight-labels b{font-size:18px}.flight-labels button{padding:7px 12px;gap:7px;font-size:13px}}

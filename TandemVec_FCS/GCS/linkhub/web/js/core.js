@@ -141,15 +141,24 @@ const SCALE_KEY = 'linkhub.ui.scale';
 export function displayProfile() {
   const w = window.innerWidth, h = window.innerHeight;
   if (w < 600) return 'phone';
-  if (matchMedia('(pointer:coarse)').matches || w < 1000) {
+  const touch = matchMedia('(pointer:coarse)').matches;
+  // 原生屏幕尺寸只作辅助。地址栏会压低高度，分屏和桌面窗口按当前可用区域判断。
+  if (touch && w >= h && h < 520 && (w / h >= 1.88 || Math.min(screen.width,screen.height) < 500)) return 'phoneWide';
+  if (touch || w < 1000) {
     return w >= h ? 'landscape' : 'portrait';
   }
   return 'desktop';
 }
 function recommendedScale(profile) {
+  if (profile === 'phoneWide') return 0.95;
   if (profile === 'landscape') return 0.90;
   if (profile === 'portrait') return 0.95;
   if (profile === 'desktop' && (window.innerWidth < 1550 || window.innerHeight < 850)) return 0.95;
+  if (profile === 'desktop') {
+    // 使用浏览器报告的逻辑尺寸，避免给 Windows 已经做的高 DPI 缩放再乘一次像素比。
+    const gain = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    return Math.min(1.8,Math.max(1, Math.round((1 + (gain-1)*.8)*20)/20));
+  }
   return 1;
 }
 let appliedScale = 1;
@@ -179,7 +188,8 @@ export function applyUiScale() {
   appliedScale = Number.isFinite(value) && value > 0
     ? Math.max(0.7, Math.min(1.8, value)) : recommendedScale(profile);
   const root = document.documentElement;
-  root.dataset.display = profile;
+  root.dataset.display = profile === 'phoneWide' ? 'landscape' : profile;
+  root.dataset.screen = {phone:'hand-tall',phoneWide:'hand-wide',portrait:'pad-tall',landscape:'pad-wide',desktop:'desk'}[profile];
   root.style.zoom = String(appliedScale);
   root.style.setProperty('--ui-scale', String(appliedScale));
   updateZoomControls();
@@ -832,6 +842,7 @@ function renderTop() {
   }
   paintLink();
   const playing = live && s.replay?.on;
+  $('pLink')?.toggleAttribute('data-sim', !!(live && s.running && !playing && String(s.protocol).toLowerCase()==='sim'));
   const source = s.protocol === 'mavlink' ? 'MAVLink' : s.protocol === 'anocom' ? 'AnoCom' : '';
   setText($('pDevice'), playing ? `${s.replay.speed || 1}×` : live && s.running ? [s.port, source].filter(Boolean).join(' · ') : '');
   const decoding = live && s.running && s.mode !== 'dbg' && s.modules?.includes('monitor');
@@ -841,6 +852,7 @@ function renderTop() {
   setText($('ver'), 'v' + (s.version || '—'));
   const session = $('pSession');
   if (session) {
+    session.toggleAttribute('data-recording', !!(live && s.record?.on));
     const labels = [];
     if (live && s.record?.on) labels.push('录制中');
     if (live && s.replay?.on) labels.push('回放中');

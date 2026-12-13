@@ -4,7 +4,7 @@
  * @frame 工作台网格  @units 布局基准单位 */
 import { widgetDef } from './registry.js';
 
-const profiles = { desktop: '电脑', landscape: '平板横屏', portrait: '平板竖屏', phone: '手机' };
+const profiles = { desktop: '电脑', landscape: '平板横屏', portrait: '平板竖屏', phone: '手机竖屏', phoneWide: '手机横屏' };
 const copy = items => items.map(({ id, w, h, fit }) => ({ id, w, h, fit: fit || undefined }));
 const valid = items => Array.isArray(items) && items.length > 0 && items.every(it =>
   typeof it?.id === 'string' && Number.isFinite(it.w) && it.w > 0 && Number.isFinite(it.h) && it.h > 0
