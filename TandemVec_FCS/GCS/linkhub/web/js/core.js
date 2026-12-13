@@ -740,7 +740,8 @@ function paintLink() {
   const h = linkHealth();
   const dot = p.querySelector('.dot');
   if (dot.className !== 'dot ' + h.cls) dot.className = 'dot ' + h.cls;
-  setText($('pLinkTxt'), h.txt);
+  const sim=String(state.status?.protocol).toLowerCase()==='sim';
+  setText($('pLinkTxt'), sim && h.txt==='遥测在线' ? '模拟数据' : h.txt);
   p.title = h.tip;
 }
 
@@ -830,11 +831,13 @@ function renderTop() {
     window.dispatchEvent(new Event('linkavailability'));
   }
   paintLink();
-  setText($('pDevice'), live && s.running ? (s.port || '') : '');
+  const playing = live && s.replay?.on;
+  const source = s.protocol === 'mavlink' ? 'MAVLink' : s.protocol === 'anocom' ? 'AnoCom' : '';
+  setText($('pDevice'), playing ? `${s.replay.speed || 1}×` : live && s.running ? [s.port, source].filter(Boolean).join(' · ') : '');
   const decoding = live && s.running && s.mode !== 'dbg' && s.modules?.includes('monitor');
   setText($('pFps'), decoding ? num(s.fps, 0) + ' fps' : '—');
   setText($('pAge'), live && s.running && s.last_rx_age_ms != null ? num(s.last_rx_age_ms, 0) + ' ms' : '—');
-  setText($('pMode'), live && s.running ? (s.mode === 'dbg' ? 'DBG' : decoding ? '遥测' : '中转') : '');
+  setText($('pMode'), live && s.running && !decoding ? (s.mode === 'dbg' ? 'DBG' : '中转') : '');
   setText($('ver'), 'v' + (s.version || '—'));
   const session = $('pSession');
   if (session) {
@@ -904,7 +907,7 @@ async function loadPorts(probe = false, silent = false) {
     }));
     const preferred = d.current?.running ? d.current.port : selected || d.current?.port;
     if (items.some((it) => it.device === preferred)) sel.value = preferred;
-    if (!items.length) sel.add(new Option('未发现串口', ''));
+    if (!items.length) sel.add(new Option('无候选串口', ''));
     if (probe) toast(items.length ? '探测完成 · ' + items.length + ' 个串口' : '未发现串口');
   } catch (e) {
     // 只有一次都没成功过才锁住「连接」；之前已拿到的列表继续可用
@@ -1003,6 +1006,8 @@ function paletteCommands() {
     }
   }
   cmds.push({name:'打开 AR 空间卡片',kw:'pico webxr 头显',group:'查看',fn:()=>$('liveAR').click()});
+  cmds.push({name:'自定义指标栏',kw:'pin 固定 读数 趋势 排序',group:'查看',fn:()=>$('pinSetup').click()});
+  cmds.push({name:'我的工作区',kw:'workspace 收藏 切换 布局',group:'查看',fn:()=>$('workspaceOpen').click()});
   cmds.push(
     { name: '主题：深色', kw: 'dark theme', group: '界面', fn: () => applyTheme('dark') },
     { name: '主题：浅色', kw: 'light theme', group: '界面', fn: () => applyTheme('light') },
@@ -1222,9 +1227,7 @@ async function boot() {
   $('themeSeg').addEventListener('click', onThemeClick);
   $('themeSegSide').addEventListener('click', onThemeClick);
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    let m = 'dark';
-    try { m = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* 忽略 */ }
-    if (m === 'auto') applyTheme('auto');
+    if ($('themeSeg').querySelector('[data-mode=auto].on')) applyTheme('auto',false);
   });
   const toggleSide = () => {
     if (narrowSidebar.matches) {
@@ -1281,7 +1284,7 @@ async function boot() {
 
   // 命令面板 / 切页 / 帮助 / Esc：输入框里不抢键（除 Esc 与 Ctrl+K）
   window.addEventListener('keydown', (ev) => {
-    if (ev.isComposing || ev.keyCode === 229 || $('linkDiag')?.open || $('comparePicker')?.open) return;
+    if (ev.isComposing || ev.keyCode === 229 || document.querySelector('dialog[open]:not(#palette):not(#helpModal):not(#onboard)')) return;
     const inField = ev.target.closest && ev.target.closest('input,select,textarea');
     if (ev.key === 'Escape') {
       if (document.getElementById('palette')) { closePalette(); return; }

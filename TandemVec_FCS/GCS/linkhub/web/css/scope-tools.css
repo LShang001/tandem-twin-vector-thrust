@@ -1,0 +1,112 @@
+/* LinkHub 示波器按面板宽度收起工具和统计。 */
+.scope-root.sc-tools {
+  --sc-hit: 30px;
+  --sc-gap: 5px;
+  container-type: inline-size;
+  min-width: 0;
+  gap: var(--sc-gap);
+}
+.sc-tools [hidden], .sc-tools .sc-replaced { display: none !important; }
+.sc-tools .scope-top, .sc-tools .sc-advanced, .sc-tools .sc-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--sc-gap);
+  flex: none;
+  min-width: 0;
+}
+.scope-root.sc-tools .scope-top { flex-wrap: wrap; overflow: visible; padding: 0; }
+.sc-tools .sc-advanced { display: contents; }
+.sc-tools .scope-top :is(button,select), .sc-tools .sc-btn, .sc-tools .sc-badge {
+  min-height: var(--sc-hit);
+  padding-inline: 7px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sc-tools .scope-top .sc-span { display: block; width: 78px; font: 12px var(--mono); }
+.sc-tools .scope-top .sc-tb { display: none; }
+.sc-tools .scope-top [data-k=stats] { margin-left: auto; order: 1; }
+.sc-tools .sc-btn[aria-expanded=true] {
+  color: var(--cyan);
+  border-color: color-mix(in srgb, var(--cyan) 55%, var(--line-2));
+  background: color-mix(in srgb, var(--cyan) 10%, var(--card));
+}
+.sc-tools :is(button,select):focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.sc-tools .sc-strip { flex-wrap: nowrap; }
+.sc-tools.is-stale > .sc-strip { opacity: 1; filter: none; }
+.sc-tools .sc-strip .sc-source { font: 600 12px var(--mono); flex: none; }
+.sc-tools .scope-desk {
+  flex: none;
+  min-width: 0;
+  flex-wrap: nowrap;
+  max-height: none;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+  overscroll-behavior-x: contain;
+}
+.sc-tools .sc-strip .scope-desk { flex: 1 1 auto; }
+.sc-tools .scope-desk .sc-chip { touch-action: pan-x; border-radius: 7px; padding: 1px 5px; }
+.sc-tools .sc-chip .sc-badge { font-size: 11px; }
+.sc-tools .sc-pop { max-width: min(320px, calc(100% - 8px)); min-width: min(190px, 95%); }
+.sc-tools .sc-refit {
+  position: absolute;
+  z-index: 5;
+  top: 4px;
+  right: 50px;
+  color: var(--warn);
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 9%, var(--card));
+  font-weight: 600;
+}
+.sc-tools .sc-refit:hover { border-color: var(--warn); background: var(--card); }
+
+/* 浮层只展开二级操作，保留原工具栏和通道菜单的事件委托。 */
+.scope-root.sc-tools.sc-compact .scope-top { flex-wrap: nowrap; }
+.sc-tools.sc-compact .scope-top > :is(button,select) { padding-inline: 4px; min-width: 40px; }
+.sc-tools.sc-compact .scope-top .sc-span { width: 72px; min-width: 62px; flex-shrink: 1; }
+.sc-tools.sc-compact .sc-advanced {
+  display: flex;
+  flex-wrap: wrap;
+  position: absolute;
+  z-index: 20;
+  top: calc(var(--sc-hit) + 4px);
+  right: 0;
+  max-width: 100%;
+  max-height: calc(100% - var(--sc-hit) - 6px);
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+#content.comparing .widget[data-id=trend] > .wcard > .bd { padding-block: 2px; }
+.scope-root.sc-tools.sc-compact { gap: 4px; }
+.scope-root.sc-tools.sc-compact .scope-stage { min-height: min(160px, 54%); }
+.scope-root.sc-tools.sc-compact:has(.scope-meas:not([hidden]):not(:empty)) .scope-stage {
+  min-height: 90px;
+}
+.scope-root.sc-tools.sc-compact .scope-meas { max-height: clamp(64px, 100% - 190px, 150px); }
+@container (max-width: 300px) {
+  .scope-root.sc-tools.sc-compact .scope-top { gap: 4px; }
+  .scope-root.sc-tools.sc-compact .scope-top .sc-span { width: 62px; padding-inline: 1px; }
+}
+@container (max-width: 281px) {
+  .scope-root.sc-tools.sc-compact .scope-top { flex-wrap: wrap; }
+}
+/* 独立窗口没有工作台侧栏，窄屏也要保留主题切换。 */
+@media (max-width: 640px) {
+  body:not(.ui-no-theme) .solo:has(.sc-tools) #themeSeg { display: inline-flex; }
+}
+@container (min-width: 960px) {
+  .sc-tools:not(.sc-compact) .scope-top .sc-tb { display: inline-flex; }
+  .sc-tools:not(.sc-compact) .scope-top .sc-span { display: none; }
+}
+@media (pointer: coarse) {
+  .scope-root.sc-tools { --sc-hit: 40px; }
+  .sc-tools :is(.sc-btn,.sc-badge,.sc-pi,.sc-seg button,.sc-row input,.sc-row select) {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .scope-root.sc-tools .scope-top .sc-tb { display: none; }
+  .scope-root.sc-tools .scope-top .sc-span { display: block; }
+}

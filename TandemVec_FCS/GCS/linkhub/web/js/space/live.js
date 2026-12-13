@@ -102,6 +102,19 @@ if(location.host==='localhost:17643'){
 function explain(reason,action){
   $('xrHelp').hidden=false;setText($('reason'),reason);setText($('action'),action);setText(hint,reason);
 }
+// 新页面也可能由仅带旧安装包的电脑提供。先查新版，下载名和页面版本都以实际响应为准。
+async function findApp(){
+  const link=$('getApp');link.hidden=true;
+  for(const [path,version] of [['/ar13.apk','1.3'],['/ar12.apk','1.2']]){
+    try{
+      const r=await fetch(path,{method:'HEAD',cache:'no-store'});
+      if(!r.ok||r.redirected||!(Number(r.headers.get('content-length'))>0)||
+        !/^application\/(octet-stream|vnd\.android\.package-archive)\b/i.test(r.headers.get('content-type')||''))continue;
+      link.href=path;link.download=`LinkHub-AR-${version}.apk`;
+      setText(link,`下载 PICO 头显安装包 · ${version} ↓`);link.hidden=false;return;
+    }catch{/* 旧服务可能无法响应新版路径 */}
+  }
+}
 let checking=false;
 async function checkAR(){
   if(active||checking)return;
@@ -110,12 +123,7 @@ async function checkAR(){
     if(!window.isSecureContext){
       explain('当前为非安全页面，浏览器仅允许预览。',
         `请在头显运行 LinkHub AR，输入 ${location.host}，点“连接并打开 PICO 浏览器”。也可使用已受信任的 HTTPS 地址。`);
-      const link=$('getApp');link.hidden=true;
-      // 兼容未携带安装包的电脑端。忽略将未知路径回退到 HTML 的服务。
-      fetch(link.href,{method:'HEAD',cache:'no-store'}).then(r=>{
-        link.hidden=!(r.ok&&!r.redirected&&Number(r.headers.get('content-length'))>0&&
-          /^application\/(octet-stream|vnd\.android\.package-archive)\b/i.test(r.headers.get('content-type')||''));
-      }).catch(()=>{});
+      findApp();
       return;
     }
     if(!navigator.xr||!window.XRWebGLLayer)return explain('浏览器未提供 WebXR。','请用头显的 PICO 浏览器直接打开，检查浏览器版本及空间权限。');
@@ -154,6 +162,10 @@ enter.onclick=async()=>{
     document.body.classList.add('immersive');
     await createRoom(canvas,session,items,refresh,resize,fail,{
       state:()=>({clean,contrast,lock,storedOK}),save,
+      restore(settings){
+        if(settings){clean=settings.clean;contrast=settings.contrast;}
+        sync();items.forEach(updatePreview);save();
+      },
       choose(id){
         const item=items.find(c=>c.id===id);
         if(item){

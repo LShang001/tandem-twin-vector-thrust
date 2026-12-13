@@ -9,20 +9,24 @@
 <!-- 移除此链接可回退本次工作台视觉覆盖。服务端对 /css/ 统一发 no-cache，无需版本参数。 -->
 <link rel="stylesheet" href="css/workbench-polish.css">
 <link rel="stylesheet" href="css/compare.css">
+<link rel="stylesheet" href="css/deck.css">
+<link rel="stylesheet" href="css/workspaces.css">
+<link rel="stylesheet" href="css/scope-tools.css">
 </head>
 <body class="shell">
 <div class="app" id="app">
   <!-- 侧边导航 -->
   <aside class="side" id="side">
     <div class="brand">
-      <span class="mark"></span>
-      <span class="btxt"><b>UniGNC</b><i>LinkHub</i></span>
+      <svg class="deck-mark" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path d="M5 17h5l4-10 4 18 4-11 2 3h3" fill="none" stroke="var(--side)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="btxt"><b>LinkHub</b><i>UniGNC</i></span>
     </div>
     <nav class="nav" id="nav"></nav>
     <div class="side-workbench" id="workbenchTools" aria-label="布局工具">
       <div class="side-tools">
-        <button class="ghost" id="liveAR" title="摆放独立的实时遥测卡片">AR 空间卡片 ↗</button>
+        <button class="ghost" id="liveAR" title="摆放独立的实时遥测卡片">AR 空间卡片 <span aria-hidden="true">↗</span></button>
         <button class="ghost" id="compareOpen" aria-haspopup="dialog" title="选择一个或两个面板临时放大 · Alt + C">专注对照 <kbd>Alt C</kbd></button>
+        <button class="ghost" id="workspaceOpen" aria-haspopup="dialog">我的工作区</button>
         <button class="ghost" data-act="menu" aria-haspopup="dialog">面板</button>
         <button class="ghost" data-act="arrange" disabled>自动布局</button>
         <button class="ghost" data-act="lock" aria-pressed="false">锁定布局</button>
@@ -67,6 +71,7 @@
       </div>
       <button class="top-session" id="pSession" hidden></button>
       <button class="top-code" id="pCode" hidden title="局域网写操作需要配对码">填写配对码</button>
+      <button id="pinSetup" class="ghost" aria-label="自定义指标栏" title="选择、排序或隐藏指标栏" aria-haspopup="dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg><span>指标栏</span></button>
       <button class="top-command" id="btnPalette" aria-label="搜索命令" aria-haspopup="dialog" title="搜索命令（Ctrl+K）">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
         <span>搜索命令</span><kbd>Ctrl K</kbd>
@@ -92,6 +97,7 @@
     </header>
 
     <button class="ghost" id="workspaceMenu" aria-controls="side" aria-label="展开侧栏">菜单</button>
+    <section id="watchStrip" aria-label="固定指标" hidden></section>
     <div id="compareBar" hidden>
       <strong id="compareLabel"></strong><span id="compareNames"></span>
       <button id="compareEdit">更换面板</button><button id="compareFlip">交换位置</button>
@@ -113,5 +119,7 @@
 </dialog>
 
 <script type="module" src="js/core.js"></script>
+<script type="module" src="js/deck.js"></script>
+<script type="module" src="js/scope-tools.js"></script>
 </body>
 </html>

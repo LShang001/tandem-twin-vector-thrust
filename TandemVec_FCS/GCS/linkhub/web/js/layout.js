@@ -20,6 +20,7 @@ import { esc, toast, api, state, onTick, currentTheme, toggleUiPref, readUiPrefs
   getUiScale, displayProfile, openExternal, requestResize, writeBlocked, serverNow } from './core.js';
 import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 import { packCards } from './auto-layout.js';
+import { openWorkspaces } from './workspaces.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
@@ -112,8 +113,8 @@ export const DEFAULT_LAYOUTS = {
   ],
   telemetry: [
     ['trend', 7, 3.2], ['imu', 5, 3.2],
-    ['funcs', 4, 2.1], ['velvec', 4, 2.1], ['rc', 4, 2.1],
-    ['trail3d', 6, 2.2], ['map', 6, 2.2],
+    ['trail3d', 4, 2.9], ['rc', 4, 2.1], ['velvec', 4, 2.1],
+    ['funcs', 4, 2.1], ['map', 12, 2.65],
   ],
   params: [['params', 8, 5], ['link', 4, 2]],
   calib: [['calib', 7, 3], ['device', 5, 1.5], ['imu', 5, 2.6]],
@@ -187,7 +188,9 @@ function fitToScreen(items, width, height) {
   const avail = Math.max(240, inner - 18);
   let k = avail / (totalRows * BASE_ROW);
   k = Math.max(0.82, Math.min(1.35, k));
-  return items.map(it => ({ ...it, h: Math.max(it.h * k, MIN_H[it.id] || 1.2) }));
+  // 同一行的主图保持相同底边，避免紧密网格把后排卡片塞进单边空出的几行。
+  const paired = rows.some(row => row.some(it => it.id === 'trend') && row.some(it => it.id === 'imu'));
+  return items.map(it => ({ ...it, h: Math.max(it.h * k, paired && it.id === 'imu' ? MIN_H.trend : MIN_H[it.id] || 1.2) }));
 }
 
 /** @brief 量取内容自然高度和卡片自身的内外边距。 */
@@ -322,11 +325,16 @@ function savedLayout(page) {
 }
 
 // 本地存档带 ts（服务端时钟秒），与服务端存档比较新旧；items 为 null 表示「恢复默认」
+function persistLayout(page, items, requireLocal = false) {
+  const record = { v: LAYOUT_VERSION, items, ts: serverNow() };
+  try { localStorage.setItem(KEY(page), JSON.stringify(record)); }
+  catch { if (requireLocal) return false; }
+  pushLayout(page, items);
+  return true;
+}
 function save(page, items) {
   automatic.delete(items);
-  const record = { v: LAYOUT_VERSION, items, ts: serverNow() };
-  try { localStorage.setItem(KEY(page), JSON.stringify(record)); } catch { /* 存储不可用 */ }
-  pushLayout(page, items);
+  persistLayout(page, items);
 }
 
 const pendingLayouts = new Map();   // key -> { timer, body }
@@ -384,9 +392,7 @@ export async function pullLayouts() {
 }
 
 export function resetLayout(page) {
-  try { localStorage.setItem(KEY(page), JSON.stringify({ v: LAYOUT_VERSION, items: null, ts: serverNow() })); }
-  catch { /* 忽略 */ }
-  pushLayout(page, null);
+  persistLayout(page, null);
 }
 
 // 每个容器当前这版的卸载函数：重复渲染或切页时先把上一版清干净
@@ -424,7 +430,8 @@ export async function renderWorkbench(container, page, opts = {}) {
   const lockButton = tools.querySelector('[data-act=lock]');
   const arrangeButton = tools.querySelector('[data-act=arrange]');
   const menuButton = tools.querySelector('[data-act=menu]');
-  let menu;
+  const workspaceButton = tools.querySelector('#workspaceOpen');
+  let menu, workspace;
   let done = false;
   let ready = false;
   const updateLock = () => {
@@ -434,9 +441,66 @@ export async function renderWorkbench(container, page, opts = {}) {
     lockButton.title = locked ? '解锁后可移动或调整面板' : '锁定面板位置、尺寸和侧栏宽度';
     arrangeButton.disabled = locked || !ready;
     menuButton.disabled = !ready;
+    if (workspaceButton) workspaceButton.disabled = !ready;
   };
   updateLock();
-  const closeMenu = () => menu?.close();
+  const closeMenu = () => { menu?.close(); workspace?.close(); };
+
+  // 屏形切换和收藏恢复共用替换逻辑。保留共有面板的 DOM、订阅与拖动闭包引用的条目。
+  const replaceItems = (updated, isDefault) => {
+    if (isDefault) automatic.add(items); else automatic.delete(items);
+    const kept = new Map(items.map(it => [it.id, it]));
+    const cards = new Map([...container.querySelectorAll(':scope > .widget')].map(card => [card.dataset.id, card]));
+    items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it, { fit: it.fit })));
+    for (const it of items) {
+      if (!cards.delete(it.id)) mountItem(container, page, items, it);
+    }
+    for (const card of cards.values()) {
+      card._abortDrag?.();
+      try { card._cleanup?.(); } catch (e) { console.error(e); }
+      card.remove();
+    }
+    orderCards(container, items);
+    container.scrollTop = 0;
+  };
+  const blocked = () => {
+    if (done || profile !== displayProfile()) return '页面或屏形已变化，请重新打开工作区。';
+    if (container.classList.contains('comparing')) return '退出专注对照后可切换布局。';
+    if (document.body.classList.contains('ui-layout-locked')) return '解锁布局后可切换工作区。';
+    if (container.querySelector('.resizing,.dragging')) return '请先完成面板调整。';
+    return '';
+  };
+  const applyWorkspace = (next, name) => {
+    if (!next.some(it => {
+      const def = widgetDef(it.id);
+      return def && (!def.need || state.modules.includes(def.need));
+    })) return '此工作区没有可用面板，请先启用对应模块。';
+    const previous = items.map(it => ({ ...it }));
+    const wasDefault = automatic.has(items), previousProfile = profile;
+    const failure = '无法写入本机存储，当前布局未改变。';
+    if (!persistLayout(page, next, true)) return failure;
+    replaceItems(next, false);
+    applyGrid();
+    const applied = JSON.stringify(items);
+    if (document.getElementById('side').classList.contains('open')) document.getElementById('sideClose').click();
+    toast(`已切换到「${name}」`, '', { label: '撤销', fn: () => {
+      if (done || previousProfile !== profile || JSON.stringify(items) !== applied) {
+        toast('布局已变化，无法撤销此次切换');
+        return;
+      }
+      const reason = blocked();
+      if (reason) { toast(reason); return; }
+      if (!persistLayout(page, wasDefault ? null : previous, true)) { toast(failure, 'err'); return; }
+      replaceItems(wasDefault ? defaultsFor(page, widthOf(), heightOf()) : previous, wasDefault);
+      applyGrid();
+    } });
+  };
+  const showWorkspaces = () => {
+    if (!ready || workspace?.open) return;
+    workspace = openWorkspaces({ page, title: opts.title || page, profile, version: LAYOUT_VERSION,
+      items, blocked, apply: applyWorkspace, addPanels: () => menuButton.click() });
+  };
+  workspaceButton?.addEventListener('click', showWorkspaces);
 
   const onToolClick = (ev) => {
     const b = ev.target.closest('button[data-act]');
@@ -494,18 +558,7 @@ export async function renderWorkbench(container, page, opts = {}) {
       // 只有换了屏形（旋屏、跨设备档位）才关菜单；地址栏收起、软键盘弹出不打断操作
       closeMenu();
       const saved = savedLayout(page);
-      if (saved === null) automatic.add(items); else automatic.delete(items);
-      const updated = saved ?? defaultsFor(page, widthOf(), heightOf());
-      const kept = new Map(items.map(it => [it.id, it]));
-      const cards = new Map([...container.querySelectorAll('.widget')].map(card => [card.dataset.id, card]));
-      items.splice(0, items.length, ...updated.map(it => Object.assign(kept.get(it.id) || {}, it, { fit: it.fit })));
-      for (const it of items) {
-        const card = cards.get(it.id);
-        if (card) { container.appendChild(card); cards.delete(it.id); }
-        else mountItem(container, page, items, it);
-      }
-      for (const card of cards.values()) { card._cleanup?.(); card.remove(); }
-      container.scrollTop = 0;
+      replaceItems(saved ?? defaultsFor(page, widthOf(), heightOf()), saved === null);
     } else if (automatic.has(items)) {
       const preset = defaultsFor(page, widthOf(), heightOf());
       for (const it of items) {
@@ -552,6 +605,7 @@ export async function renderWorkbench(container, page, opts = {}) {
     done = true;
     active.delete(container);
     tools.removeEventListener('click', onToolClick);
+    workspaceButton?.removeEventListener('click', showWorkspaces);
     closeMenu();
     cancelAnimationFrame(resizeFrame);
     window.removeEventListener('resize', onWinResize);
@@ -975,7 +1029,7 @@ function openMenu(container, page, items, opts) {
       cb.closest('.wb-mi').classList.toggle('off', !cb.checked);
       if (cb.checked) {
         const def = widgetDef(id);
-        await addItem(container, page, items, { id, w: def.w, h: def.h });
+        await addItem(container, page, items, { id, w: displayProfile() === 'phone' ? BASE : def.w, h: def.h });
       } else {
         removeItem(container, page, items, id, true);
       }

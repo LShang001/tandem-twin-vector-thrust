@@ -1,0 +1,55 @@
+/* LinkHub 本机工作区。颜色随工作台主题，弹窗尺寸按应用缩放折算。 */
+body.shell #workbenchTools #workspaceOpen {
+  grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;
+  min-height:32px;padding:4px 10px;font-size:13px;text-align:left;
+}
+body.shell #workspaceOpen::after {content:'›';font:18px/1 var(--mono);color:var(--muted)}
+body.shell #workspaceOpen:is(:hover,:focus-visible) {border-color:var(--cyan)}
+#workspaceDialog {
+  --ws-accent:color-mix(in srgb,var(--cyan) 46%,var(--line));
+  --ws-error:color-mix(in srgb,var(--bad) 78%,var(--text));
+  width:min(550px,calc(100% - 24px));max-height:calc(100dvh / var(--ui-scale,1) - 24px);
+  margin:auto;padding:0;overflow:auto;overscroll-behavior:contain;container-type:inline-size;
+  color:var(--text);background:var(--card);border:1px solid var(--line-2);
+  border-radius:var(--r);box-shadow:var(--shadow);
+}
+#workspaceDialog::backdrop {background:rgb(3 11 23 / .62);backdrop-filter:blur(4px)}
+#workspaceDialog :is(h2,h3,p,ul) {margin:0;padding:0}
+#workspaceDialog :is(header,form,li,.ws-actions,.ws-note) {display:flex;align-items:center;gap:8px}
+#workspaceDialog [hidden] {display:none}
+#workspaceDialog header {
+  justify-content:space-between;padding:16px 20px;
+  background:linear-gradient(110deg,var(--side-active),var(--card));border-bottom:1px solid var(--line);
+}
+#workspaceDialog h2 {font-size:19px;font-weight:650}
+#workspaceDialog h3 {font-size:13px;margin:18px 0 9px;color:var(--muted)}
+#workspaceDialog :is(p,small,.ws-note) {font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+#workspaceDialog .ws-body {padding:18px 20px 20px}
+#workspaceDialog :is(input,button) {min-height:36px;padding:6px 10px;font-size:13px;border-radius:8px}
+#workspaceDialog input {flex:1;min-width:0;font-size:14px}
+#workspaceDialog button {white-space:nowrap;touch-action:manipulation}
+#workspaceDialog :focus-visible {outline:2px solid var(--cyan);outline-offset:2px}
+#workspaceDialog .ws-accent {background:var(--side-active);border-color:var(--ws-accent);color:var(--cyan);font-weight:600}
+#workspaceDialog button:enabled:hover {border-color:var(--cyan);color:var(--cyan)}
+#workspaceDialog .ws-note {margin-top:10px;justify-content:space-between;color:var(--cyan)}
+#workspaceDialog .ws-note:empty {display:none}
+#workspaceDialog .ws-note.error,#workspaceDialog button.ws-danger {color:var(--ws-error)}
+#workspaceDialog button.ws-danger {border-color:var(--ws-error)}
+#workspaceDialog ul {list-style:none;display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+#workspaceDialog li {padding:12px;border-radius:10px;background:var(--card-2);border:1px solid var(--line)}
+#workspaceDialog li.current {border-color:var(--ws-accent)}
+#workspaceDialog li strong {display:block;overflow-wrap:anywhere;font-weight:600}
+#workspaceDialog .ws-info {min-width:0;flex:1}
+#workspaceDialog small {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin-top:3px}
+#workspaceDialog .ws-empty {padding:26px 12px;border:1px dashed var(--line-2);border-radius:10px;text-align:center}
+#workspaceDialog .ws-empty strong {display:block;color:var(--text);font-size:14px;margin-bottom:4px}
+@container (max-width:405px) {
+  #workspaceDialog header,#workspaceDialog .ws-body {padding:14px}
+  #workspaceDialog li {align-items:stretch;flex-direction:column}
+  #workspaceDialog .ws-actions button {flex:1}
+  #workspaceDialog form {flex-wrap:wrap}
+  #workspaceDialog input {flex-basis:135px}
+}
+@media (pointer:coarse) {
+  #workspaceDialog :is(input,button),body.shell #workbenchTools #workspaceOpen {min-height:calc(42px / var(--ui-scale,1))}
+}

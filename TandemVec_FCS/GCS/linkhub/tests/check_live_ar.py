@@ -25,6 +25,7 @@ def check(browser, web, width, height, device=None):
     page = browser.new_page(viewport={'width': width, 'height': height}, has_touch=width < 800)
     page.set_default_timeout(6000)
     errors, sockets, requests = [], [], []
+    packages = set()
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
     if device:
@@ -35,6 +36,11 @@ def check(browser, web, width, height, device=None):
     def route(r):
         path = urlsplit(r.request.url).path
         requests.append(path)
+        if path in ('/ar13.apk','/ar12.apk'):
+            assert r.request.method == 'HEAD'
+            if path in packages:
+                return r.fulfill(status=200,headers={'Content-Type':'application/vnd.android.package-archive','Content-Length':'2048'})
+            return r.fulfill(status=200,headers={'Content-Type':'text/html','Content-Length':'120'})
         assert r.request.url.startswith(URL + '/') and r.request.method == 'GET'
         if path == '/api/modules':
             return r.fulfill(json={'ok':True,'enabled':['relay','monitor']})
@@ -97,6 +103,14 @@ def check(browser, web, width, height, device=None):
         if not device:
             expect(page.locator('#enter')).to_be_disabled()
             page.screenshot(path=OUT/f'live-{width}.png',full_page=True)
+            page.locator('#themeSeg [data-mode=light]').click()
+            expect(page.locator('html')).to_have_attribute('data-theme','light')
+            assert page.locator('#enter').evaluate('(b)=>getComputedStyle(b).backgroundColor!==getComputedStyle(b).color')
+            page.wait_for_function('''()=>document.querySelector('[data-card=att] canvas').getContext('2d').getImageData(40,85,1,1).data[0]>180''')
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            page.screenshot(path=OUT/f'live-light-{width}.png',full_page=True)
+            page.locator('#themeSeg [data-mode=dark]').click()
+            page.wait_for_function('''()=>document.querySelector('[data-card=att] canvas').getContext('2d').getImageData(40,85,1,1).data[0]<90''')
             expect(page.locator('article:visible')).to_have_count(11)
             page.locator('#clean').click()
             expect(page.locator('article button:visible')).to_have_count(0)
@@ -127,6 +141,19 @@ def check(browser, web, width, height, device=None):
             expect(readout).not_to_contain_text('45.0 m')
             feed(82)
             expect(readout).to_contain_text('82.0 m')
+            if width>800:
+                # 模拟局域网 HTTP，旧版服务可能给未知路径返回站点首页。
+                page.add_init_script("Object.defineProperty(window,'isSecureContext',{value:false})")
+                for version in ['1.2','1.3']:
+                    path='/ar'+version.replace('.','')+'.apk'
+                    packages.add(path);requests_before=len(requests);page.reload()
+                    link=page.locator('#getApp');expect(link).to_be_visible()
+                    expect(link).to_have_attribute('href',path)
+                    expect(link).to_have_attribute('download',f'LinkHub-AR-{version}.apk')
+                    expect(link).to_contain_text(version)
+                    assert [p for p in requests[requests_before:] if p.endswith('.apk')]==(
+                        ['/ar13.apk','/ar12.apk'] if version=='1.2' else ['/ar13.apk'])
+                print('PASS 安装包 1.3 优先、1.2 回退及 HTML 误响应过滤',flush=True)
         else:
             expect(page.locator('#enter')).to_be_enabled()
             # 只读截取 Three.js 实际提交的每张卡片的世界矩阵和双眼视图。
@@ -138,7 +165,8 @@ def check(browser, web, width, height, device=None):
                 const card=this.userData.card;
                 if(card)matrices[card.id]=this.matrixWorld.toArray();
                 if(this.name==='space-menu')window.actualMenu=this;
-                if(this.name==='surface-preview')window.previewPose=this.matrixWorld.toArray();
+                if(this.name==='surface-preview'){window.previewPose=this.matrixWorld.toArray();window.outline=this;}
+                if(this.name==='placement-help')window.placementHelp=this;
                 if(this.name.startsWith('body-'))models[this.name.slice(5)]=this;
                 return draw.apply(this,args);
               };
@@ -223,6 +251,11 @@ def check(browser, web, width, height, device=None):
             advance('point(.338,-.099);trigger(1)');advance('trigger(0)')
             assert not page.evaluate('actualMenu.visible')
             for k,m in resized.items():
+                assert math.dist(page.evaluate('k=>matrices[k]',k),m)<.002,k
+            advance('point(.12,.8);trigger(1)');advance('trigger(0)')
+            advance('point(.307,.282);trigger(1)');advance('trigger(0)')
+            assert not page.evaluate('actualMenu.visible')
+            for k,m in restored.items():
                 assert math.dist(page.evaluate('k=>matrices[k]',k),m)<.002,k
             page.evaluate('testSession.end()')
             expect(page.locator('#eyes')).to_have_count(0)
@@ -336,6 +369,11 @@ def check_hands(page,advance,feed):
         hand('right',x,y);pinch('right',1);pinch('right',0)
     def item(i):
         click((128+i%4*230-480)/1000,(325-130-i//4*98)/1000)
+    def undo():
+        click(.15,.82);click(.307,.282)
+        assert not page.evaluate('actualMenu.visible')
+    def stored():
+        return page.evaluate("JSON.parse(localStorage.getItem('linkhub.ar.cards.v1'))")
     # 各卡分别抓取并拉伸，再还原。所有位移均来自模拟设备关节，逐次排除其他卡片联动。
     for key in page.evaluate('Object.keys(matrices)'):
         before=page.evaluate('matrices')
@@ -379,6 +417,7 @@ def check_hands(page,advance,feed):
     pinch('right',0)
     released=page.evaluate('matrices')
     assert all(before[k]==v for k,v in released.items() if k!='model')
+    before_loss=stored()
     hand('right',0,-.195);pinch('right',1);hand('right',-.03,-.21)
     advance("track('right',false)");lost=page.evaluate('matrices.six')
     hand('right',.15,-.1);advance("track('right',true)");hand('right',.19,-.08)
@@ -387,6 +426,18 @@ def check_hands(page,advance,feed):
     click(.15,.82)
     assert page.evaluate('window.actualMenu?.visible')
     page.screenshot(path=OUT/'hands-menu.png')
+    click(.307,.282)
+    assert not page.evaluate('actualMenu.visible') and page.evaluate('matrices')==released
+    assert stored()==before_loss
+    click(.15,.82)
+    # 没有下一步可撤销时保持菜单打开，已消费的快照不能再次生效。
+    click(.307,.282);assert page.evaluate('actualMenu.visible')
+    advance("document.documentElement.dataset.theme='light'")
+    menu_bg="actualMenu.material.map.image.getContext('2d').getImageData(15,80,1,1).data[2]"
+    light_bg=page.evaluate(menu_bg)
+    advance("document.documentElement.dataset.theme='dark'")
+    assert light_bg>page.evaluate(menu_bg)
+    print('PASS 失跟后撤销拖动、保存状态与单步边界、深浅菜单切换',flush=True)
     item(19);assert not page.evaluate('actualMenu.visible')
     expect(page.locator('#lock')).to_have_attribute('aria-pressed','true')
     locked=page.evaluate('matrices')
@@ -413,26 +464,51 @@ def check_hands(page,advance,feed):
     item(13);expect(page.locator('#contrast')).to_have_attribute('aria-pressed','true')
     item(14);expect(page.locator('#clean')).to_have_attribute('aria-pressed','true')
     item(15);assert not page.evaluate('actualMenu.visible')
+    before_reset=stored()
     click(.15,.82);item(16);item(16)
     assert page.locator('#choices input:checked').count()==11
     expect(page.locator('#clean')).to_have_attribute('aria-pressed','false')
+    undo();assert stored()==before_reset
+    assert page.locator('#choices input:checked').count()==5
+    expect(page.locator('#contrast')).to_have_attribute('aria-pressed','true')
+    expect(page.locator('#clean')).to_have_attribute('aria-pressed','true')
+    click(.15,.82);item(16);item(16)
     base=page.evaluate('matrices')
     def surface(mode):
         advance(f"surfaceTest.mode='{mode}'")
         click(.15,.82);click(0,.28);item(0)
         assert not page.evaluate('actualMenu.visible')
     surface('wall');click(.15,.82)
+    assert page.evaluate('placementHelp.visible && surfaceTest.cancels===0')
+    click(.294,-.57)
     assert base==page.evaluate('matrices') and page.evaluate('surfaceTest.cancels')==1
-    surface('table');advance('void 0');feed(40);expect(page.locator('#readout')).to_contain_text('40.0 m')
+    surface('table');advance('void 0')
+    assert page.evaluate('outline.visible')
+    advance("surfaceTest.mode='none'");click(.15,.82)
+    assert page.evaluate('placementHelp.visible && !outline.visible && surfaceTest.cancels===1')
+    assert page.evaluate('matrices')==base
+    advance("surfaceTest.mode='table'");feed(40,alarm=True)
+    expect(page.locator('#readout')).to_contain_text('40.0 m')
+    expect(page.locator('#readout')).to_contain_text('测试告警')
     advance('void 0');assert page.evaluate('matrices')==base
+    assert page.evaluate('''()=>{
+      const c=outline.material.map.image.getContext('2d');
+      return outline.visible && c.getImageData(320,176,1,1).data[3]===0 &&
+        c.getImageData(320,7,1,1).data[3]>200 && placementHelp.position.y<-.5;
+    }''')
     page.screenshot(path=OUT/'surface.png')
     click(.15,.82);placed=page.evaluate('matrices')
     assert math.dist(placed['model'],page.evaluate('previewPose'))<.001
     assert math.dist(placed['model'][12:15],[.2,-.46+.62*352/640*1.25/2+.025,-1.15])<.002,placed['model']
     assert all(placed[k]==v for k,v in base.items() if k!='model')
     assert page.evaluate('surfaceTest.cancels')==2
-    surface('deny');click(.15,.82);assert placed==page.evaluate('matrices')
-    print('PASS 合成水平命中定位、墙面与拒权回退、双手旋转',flush=True)
+    undo();assert base==page.evaluate('matrices')
+    assert stored()['cards']['model']['pose'] is None
+    click(.15,.82);item(13);item(18)
+    surface('table');advance('void 0');assert page.evaluate('outline.visible')
+    click(.294,-.57);assert base==page.evaluate('matrices') and page.evaluate('surfaceTest.cancels')==3
+    surface('deny');click(.15,.82);assert base==page.evaluate('matrices')
+    print('PASS 空心预览、丢标后重获、强光与普通模式主动取消、撤销、墙面和拒权回退、双手旋转',flush=True)
     click(.15,.82);item(16);item(16)
     click(.15,.82);item(18);assert not page.evaluate('actualMenu.visible')
     click(.15,.82);item(17);hand('right',-.122,-.197)

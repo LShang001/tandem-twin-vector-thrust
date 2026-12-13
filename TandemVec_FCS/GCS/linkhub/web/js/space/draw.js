@@ -3,8 +3,9 @@
  * @frame 位置与速度北向上、东向右，姿态和惯性数据沿用遥测轴序 @units 米、米每秒、度、度每秒、米每二次方秒、伏、安 */
 import {channels} from './imu-series.js';
 import {prepare,preview,spatial} from './scene.js';
-const white='#f4fbff',dim='#afc9d9',gold='#ffca76',red='#ff837b',grid='#a4cded30';
-const axes=['#54e8ff','#61f0b0','#ffbb70'];
+const night=['#f4fbff','#afc9d9','#ffca76','#ff837b','#a4cded30',['#54e8ff','#61f0b0','#ffbb70']];
+const day=['#102c41','#465f74','#915100','#b21f35','#244c702e',['#006396','#00704c','#ab4b00']];
+const daylight={model:'#006d69',six:'#125785',position:'#006596',speed:'#087354',att:'#384e9f',gyro:'#006596',acc:'#007549',height:'#075e9a',gnss:'#6041a5',power:'#96500b',link:'#126082'};
 const ok=Number.isFinite,rad=Math.PI/180;
 const fmt=(v,d=1,sign=false)=>ok(v)?(sign&&v>0?'+':'')+v.toFixed(d):'—';
 const angle=v=>ok(v)?fmt(v,1,true)+'°':'—';
@@ -16,7 +17,10 @@ export const cards=[
   ['gnss','卫星定位','#bfabff'],['power','电源监测','#ffca76'],['link','链路与告警','#77e2ff']
 ];
 export function paint(card,d,contrast,immersive=false){
-  const {canvas,id,label,color}=card,c=canvas.getContext('2d');
+  const {canvas,id,label}=card,c=canvas.getContext('2d');
+  const light=document.documentElement.dataset.theme==='light';
+  const [white,dim,gold,red,grid,axes]=light?day:night;
+  const color=light?daylight[id]:card.color;
   c.clearRect(0,0,640,352);
   function text(value,x,y,size,col=white,align='left',width=560,weight=600){
     c.fillStyle=col;c.font=`${weight} ${size}px "Segoe UI","Microsoft YaHei",sans-serif`;
@@ -71,7 +75,7 @@ export function paint(card,d,contrast,immersive=false){
     const pts=d.tracks.path;
     const limit=2**Math.ceil(Math.log2(Math.max(1,...pts.map(p=>Math.max(Math.abs(p.n),Math.abs(p.e))))));
     const scale=82/limit;
-    box(49,94,208,180,13,'#081520',grid);
+    box(49,94,208,180,13,light?'#e9f2f7':'#081520',grid);
     for(let i=-2;i<=2;i++){
       const col=i===0?'#5791a7':grid;
       line(x+41*i,y-82,x+41*i,y+82,col);line(x-82,y+41*i,x+82,y+41*i,col);
@@ -112,9 +116,11 @@ export function paint(card,d,contrast,immersive=false){
       c.save();c.beginPath();c.arc(0,0,86,0,2*Math.PI);c.clip();c.rotate(-d.roll*rad);
       c.translate(0,Math.max(-120,Math.min(120,d.pitch*3)));
       const sky=c.createLinearGradient(0,-95,0,0);sky.addColorStop(0,'#144775');sky.addColorStop(1,'#3785ab');
-      c.fillStyle=sky;c.fillRect(-130,-240,260,240);c.fillStyle='#664932';c.fillRect(-130,0,260,240);line(-130,0,130,0,white,3);
-      for(let i=-60;i<=60;i+=10)if(i){line(-20,i*3,20,i*3,white);text(Math.abs(i),36,i*3,15,white,'center');}
-      c.restore();line(-65,0,-17,0,gold,6);line(17,0,65,0,gold,6);line(-17,0,-17,10,gold,5);line(17,0,17,10,gold,5);
+      // 天地球底色始终较深，浅色面板同样使用亮刻度。
+      const ticks='#f4fbff',reference='#ffca76';
+      c.fillStyle=sky;c.fillRect(-130,-240,260,240);c.fillStyle='#664932';c.fillRect(-130,0,260,240);line(-130,0,130,0,ticks,3);
+      for(let i=-60;i<=60;i+=10)if(i){line(-20,i*3,20,i*3,ticks);text(Math.abs(i),36,i*3,15,ticks,'center');}
+      c.restore();line(-65,0,-17,0,reference,6);line(17,0,65,0,reference,6);line(-17,0,-17,10,reference,5);line(17,0,17,10,reference,5);
     }else text('缺测',0,0,28,dim,'center');
     c.restore();row(118,'横滚',angle(d.roll),290);row(172,'俯仰',angle(d.pitch),290);
     row(227,'航向',ok(d.heading)?d.heading+'°':'—',290,color);
@@ -159,7 +165,8 @@ export function paint(card,d,contrast,immersive=false){
     speed:ok(d.ground)&&ok(d.up),gyro:d.gyro.every(ok),acc:d.acc.every(ok),power:ok(d.battery),gnss:d.fix!=='—',link:d.live}[id];
   const accent=d.critical?red:!present?gold:color;
   const glass=c.createLinearGradient(0,0,570,352);
-  glass.addColorStop(0,contrast?'#081420':'#0c2537f2');glass.addColorStop(1,contrast?'#040d14':'#04121fe8');
+  glass.addColorStop(0,light?(contrast?'#ffffff':'#f8fcfffa'):(contrast?'#081420':'#0c2537f2'));
+  glass.addColorStop(1,light?(contrast?'#f5faff':'#e6f0f8f7'):(contrast?'#040d14':'#04121fe8'));
   box(3,3,634,346,26,glass,card.selected?white:accent+'a8');
   box(22,19,8,36,4,accent);text(label,46,38,30,white);
   const unit={model:'NED',six:'m / °',position:'m',speed:'m/s',att:'°',gyro:'°/s',acc:'m/s²',height:'m',gnss:'GNSS',power:'V',link:'LINK'}[id];
@@ -172,13 +179,16 @@ export function paint(card,d,contrast,immersive=false){
     text(unit,460,38,23,color,'right',91);
   }
   if(!card.clean)for(const [x,symbol] of [[482,'−'],[560,'+']]){
-    box(x,10,66,56,14,'#a2d6fb12','#bfdcf936');text(symbol,x+33,37,38,dim,'center');
+    box(x,10,66,56,14,light?'#ffffffac':'#a2d6fb12',light?'#b2c6d6':'#bfdcf936');text(symbol,x+33,37,38,dim,'center');
   }
   line(25,74,615,74,grid);
   let note='';
   if(spatial(id)){
     const v=card.view;
-    if(!immersive)preview(c,v,text,line);
+    if(!immersive){
+      if(light)box(23,85,317,198,16,'#0c2234',grid);
+      preview(c,v,text,line);
+    }
     else if(!v.located||(!v.six&&!v.pose))text(v.note,165,175,24,gold,'center');
     line(352,97,352,274,grid);
     if(v.six){

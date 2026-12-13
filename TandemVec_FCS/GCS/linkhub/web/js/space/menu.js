@@ -26,7 +26,10 @@ export function createMenu(scene,cards,ui,action){
   function hide(){mesh.visible=false;pending='';last='';picking=false;}
   function index(uv){
     if(!uv)return -1;
-    if(!ui.state().lock&&uv.y>.88&&uv.x>.365&&uv.x<.62)return 20;
+    if(!ui.state().lock&&uv.y>.88){
+      if(uv.x>.365&&uv.x<.62)return 20;
+      if(!picking&&uv.x>.66&&uv.x<.98)return 21;
+    }
     const x=uv.x*960-20,y=(1-uv.y)*canvas.height-88;
     if(x<0||x>=920||y<0||y>=490||x%230>216||y%98>84)return -1;
     const i=Math.floor(y/98)*4+Math.floor(x/230);
@@ -35,6 +38,7 @@ export function createMenu(scene,cards,ui,action){
   function select(uv){
     const slot=index(uv);
     if(slot===20){if(ui.surface()==='可用'){picking=!picking;pending='';last='';}return;}
+    if(slot===21){if(ui.undoName()){hide();action('undo');}return;}
     const id=buttons[slot]?.[0];if(!id)return;
     if(picking){
       if(slot<cards.length&&cards[slot].check.checked){hide();action('surface',id);}
@@ -52,8 +56,9 @@ export function createMenu(scene,cards,ui,action){
     if(!mesh.visible)return;
     if(performance.now()>until)pending='';
     const hover=points.map(index),state=ui.state();
-    const surface=ui.surface();
-    const key=[hover,pending,tracked,state.clean,state.contrast,state.lock,state.storedOK,surface,picking,...cards.map(x=>x.check.checked)].join('|');
+    const surface=ui.surface(),undo=ui.undoName();
+    const light=document.documentElement.dataset.theme==='light'&&!state.contrast;
+    const key=[hover,pending,tracked,state.clean,state.contrast,state.lock,state.storedOK,surface,picking,undo,light,...cards.map(x=>x.check.checked)].join('|');
     if(last===key)return;last=key;
     function box(x,y,w,h,bg,stroke){
       c.beginPath();c.roundRect(x,y,w,h,17);c.fillStyle=bg;c.fill();c.strokeStyle=stroke;c.lineWidth=3;c.stroke();
@@ -61,15 +66,21 @@ export function createMenu(scene,cards,ui,action){
     function text(str,x,y,size,color,align='center'){
       c.textAlign=align;c.textBaseline='middle';c.fillStyle=color;c.font=`600 ${size}px sans-serif`;c.fillText(str,x,y);
     }
-    c.clearRect(0,0,960,canvas.height);box(2,2,956,canvas.height-4,'#071925fa',state.lock?'#bf925a':'#55d8d8');
+    const panel=state.contrast?'#02070b':light?'#233f54fa':'#071925fa';
+    const control=state.contrast?'#081520':light?'#34556d':'#123243';
+    c.clearRect(0,0,960,canvas.height);box(2,2,956,canvas.height-4,panel,state.lock?'#bf925a':'#55d8d8');
     const count=cards.filter(x=>x.check.checked).length;
     text(state.lock?'拍摄锁定':`空间卡片   ${count} / ${cards.length}`,29,43,33,state.lock?'#ffcb81':'#f3fdff','left');
     if(!state.lock){
       const enabled=surface==='可用';
-      box(352,11,240,63,picking?'#385444':'#123243',enabled&&hover.includes(20)?'#fff':'#386272');
-      text(picking?'取消放置':enabled?'桌面放置':surface,472,43,25,enabled?'#a1edff':'#a1b4bf');
+      box(352,11,240,63,picking?'#385444':control,enabled&&hover.includes(20)?'#fff':'#6090a7');
+      text(picking?'取消放置':enabled?'桌面放置':surface,472,43,27,enabled?'#a1edff':'#a1b4bf');
+      if(!picking){
+        box(634,11,306,63,undo&&hover.includes(21)?'#28627a':control,undo?hover.includes(21)?'#fff':'#87cadc':'#436278');
+        text(undo?'撤销 · '+undo:'暂无可撤销操作',787,43,26,undo?'#f4fbff':'#a1b4bf');
+      }
     }
-    text(tracked?`手部追踪  ${tracked} / 2`:'系统指针 / 手柄',923,43,24,tracked?'#72ffdb':'#ffcb81','right');
+    if(state.lock||picking)text(tracked?`手部追踪  ${tracked} / 2`:'系统指针 / 手柄',923,43,24,tracked?'#72ffdb':'#ffcb81','right');
     buttons.forEach(([id,name],i)=>{
       const slot=state.lock?lockedButtons.indexOf(i):i;
       if(slot<0)return;
@@ -77,14 +88,17 @@ export function createMenu(scene,cards,ui,action){
       const on=cards[i]?.check.checked??state[id];
       if(picking&&!(i<cards.length&&on)&&id!=='close')return;
       const focus=hover.includes(i);
-      const color=pending===id||id==='lock'?'#ffcf87':on?'#70ffe2':'#d0e4f2';
-      box(x,y,216,84,focus?'#28627a':id==='lock'?'#3b3023':on?'#114147':'#102937',focus?'#fff':id==='lock'?'#bf925a':on?'#49ab9e':'#305267');
+      const caution=id==='lock'||id==='reset'||id==='exit';
+      const color=caution?'#ffcf87':on?'#70ffe2':'#e3f1fc';
+      const bg=caution?'#3b3023':on?(light?'#105256':'#114147'):control;
+      box(x,y,216,84,focus?'#28627a':bg,focus?'#fff':caution?'#bf925a':on?'#49ab9e':'#547a91');
       text(pending===id?'再次确认':id==='lock'&&state.lock?'解除锁定':name,x+108,y+42,26,color);
     });
     const note=picking?'选择要放到桌面上的卡片，随后看向水平面':state.lock?'解除锁定后可编辑卡片':!state.storedOK?'无法写入浏览器存储 · 布局仅本页有效':
       hover.includes(19)?'锁定后持续捏合或按住扳机 1 秒打开菜单':
       hover.includes(15)?'保留相对布局，整组移到当前朝向':
-      pending==='reset'?'再次确认会重置位置、缩放与显示设置':'捏合选择  ·  松手自动保存  ·  锁定后长按 1 秒打开菜单';
+      pending==='reset'?'再次确认会重置位置、缩放与显示设置':
+      `${tracked?`手部追踪  ${tracked} / 2`:'系统指针 / 手柄'}  ·  松手自动保存  ·  锁定后长按 1 秒打开菜单`;
     text(note,480,canvas.height-42,24,'#bcd7e7');
     map.needsUpdate=true;
   }

@@ -10,12 +10,13 @@
 <header>
   <a id="back" href="/#/telemetry" title="返回遥测波形">‹ LinkHub</a><h1>实时空间卡片</h1>
   <span id="health" role="status">等待服务</span>
+  <div id="themeSeg" role="group" aria-label="空间卡片配色"><button data-mode="dark">深色</button><button data-mode="light">浅色</button><button data-mode="auto">自动</button></div>
   <button id="enter" disabled>进入 AR</button>
 </header>
 <main>
   <aside id="xrHelp" hidden>
     <div><strong id="reason"></strong><div id="action"></div>
-      <a id="getApp" hidden href="/ar12.apk" download="LinkHub-AR-1.2.apk">下载 PICO 头显安装包 · 1.2 ↓</a>
+      <a id="getApp" hidden href="/ar13.apk" download="LinkHub-AR-1.3.apk">下载 PICO 头显安装包 · 1.3 ↓</a>
     </div>
     <button id="retry">重新检测</button>
   </aside>
@@ -33,5 +34,6 @@
   <footer><span id="hint" role="status">正在检查设备的透视能力…</span><span>松手固定 · 重新进入时按当前朝向恢复布局</span></footer>
   <output id="readout" aria-live="off"></output>
 </main>
+<script type="module" src="js/space/appearance.js"></script>
 <script type="module" src="js/space/live.js"></script>
 </body></html>

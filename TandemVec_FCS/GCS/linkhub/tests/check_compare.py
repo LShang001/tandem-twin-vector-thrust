@@ -28,7 +28,7 @@ def test(browser,width,height):
             return r.fulfill(json={'ok':True,'series':{k:[[1800000000+sample*.06-j*.01,math.sin((sample*6-j)*.045*(i+1))*.35+math.cos(j*.022)*.1] for j in range(420,-1,-1)] for i,k in enumerate(channels)}})
         f=WEB/('index.html' if u.path=='/' else u.path[1:])
         if f.is_file():return r.fulfill(path=f)
-        if u.path=='/ar12.apk':return r.fulfill(status=404)
+        if u.path in ('/ar12.apk','/ar13.apk'):return r.fulfill(status=404)
         return r.fulfill(json={'ok':True,'enabled':['monitor','record','alarm','relay','analysis'],'ports':[],'series':{}})
     page.route('**/*',route);page.route_web_socket('**/ws',lambda w:clients.append(w))
     page.goto('http://localhost:17519/#/telemetry')
@@ -80,7 +80,7 @@ def test(browser,width,height):
         page.locator('#themeSeg [data-mode=light]').click();pump(44);page.screenshot(path=OUT/'desk-light.png')
     assert not errors and not writes,(errors,writes)
     page.goto('http://192.168.0.208:8093/ar.html');expect(page.locator('#action')).to_contain_text('192.168.0.208:8093');expect(page.locator('#enter')).to_be_disabled()
-    if (WEB/'ar12.apk').exists():expect(page.locator('#getApp')).to_be_visible()
+    if (WEB/'ar13.apk').exists() or (WEB/'ar12.apk').exists():expect(page.locator('#getApp')).to_be_visible()
     else:expect(page.locator('#getApp')).to_be_hidden()
     page.close();print('PASS',width,height,'对照、交换、恢复、无写入、AR 入口')
 
