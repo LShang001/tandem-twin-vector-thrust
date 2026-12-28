@@ -89,6 +89,30 @@ def test_input_changed_during_run(tmp_path, monkeypatch):
     assert info['changed_inputs'] == ['inputs/example.txt']
 
 
+@pytest.mark.parametrize('exit_code, status', [(0, 'error'), (7, 'fail')])
+def test_missing_output_keeps_other_outputs_verifiable(tmp_path, monkeypatch, exit_code, status):
+    """缺项前后的产物都要归档，命令自身的失败也要保留。"""
+    monkeypatch.setattr(run_evidence, 'ROOT', tmp_path)
+    command = ("from pathlib import Path; Path('trace.csv').write_bytes(b'trace'); "
+               "Path('summary.txt').write_bytes(b'done'); "
+               f"raise SystemExit({exit_code})")
+    assert run_evidence.main(['--output', 'trace.csv', '--output', 'report.json',
+                              '--output', 'summary.txt', '--output', 'plot.png',
+                              '--', sys.executable, '-c', command]) == 1
+
+    folder, = (tmp_path / 'tmp' / 'runs').iterdir()
+    info = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+    result, = info['results']
+    assert info['status'] == 'fail'
+    assert (result['returncode'], result['status']) == (exit_code, status)
+    assert {p for p in info['files'] if p.startswith('outputs/')} == {
+        'outputs/trace.csv', 'outputs/summary.txt'}
+    assert 'report.json' in result['output_error'] and 'plot.png' in result['output_error']
+    assert run_evidence.check(folder)
+    (folder / 'outputs/trace.csv').write_bytes(b'changed')
+    assert not run_evidence.check(folder)
+
+
 def test_archive_verification_detects_tampering_and_does_not_run_commands(tmp_path, capsys):
     folder = tmp_path / 'run'
     folder.mkdir()

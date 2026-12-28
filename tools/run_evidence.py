@@ -201,10 +201,17 @@ def main(argv: list[str]) -> int:
     folder, info = start('experiment', args.input)
     print(f'归档：{folder}', flush=True)
     result = execute(folder, 1, 'experiment', cmd, ROOT, args.timeout)
-    try:
-        info['files'].update(snapshot(folder, 'outputs', args.output))
-    except (ValueError, OSError) as exc:
-        result.update(status='error' if result['status'] == 'pass' else result['status'], output_error=str(exc))
+    # 实验可能只生成部分产物，逐个登记，避免单个缺项中断其余文件的归档。
+    output_errors = []
+    for name in args.output:
+        try:
+            info['files'].update(snapshot(folder, 'outputs', [name]))
+        except (ValueError, OSError) as exc:
+            output_errors.append(str(exc))
+    if output_errors:
+        result['output_error'] = '；'.join(output_errors)
+        if result['status'] == 'pass':
+            result['status'] = 'error'
     record(folder, info, result)
     ok = finish(folder, info)
     print(f"运行：{info['status']}，退出码：{result['returncode']}", result.get('error', ''), result.get('output_error', ''))
