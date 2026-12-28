@@ -67,3 +67,85 @@ def test_corruption_is_not_published_as_a_complete_csv(tmp_path, offset):
     with pytest.raises(ValueError):
         nand_log.decode(raw, out)
     assert not out.exists()
+    assert not out.with_suffix('.csv.part').exists()
+
+
+def test_ulog_old_columns_and_unclosed_flight(tmp_path):
+    from pyulog import ULog
+    from flight_ulog import ULogReplaySource
+    raw = tmp_path / 'old.bin'
+    raw.write_bytes(page(64, 1, 0, False))
+    out = tmp_path / 'old.ulg'
+    report = nand_log.decode(raw, out)
+    assert not report['raw_pwm'] and not report['complete']
+    log = ULog(str(out))
+    assert not log.file_corruption and log.msg_info_dict['unignc_complete'] == 0
+    assert [ds.name for ds in log.data_list] == ['unignc_flight']
+    source = ULogReplaySource(out)
+    source.open()
+    row = source.next_row()
+    assert row['v12'] == 12 and row['t_ms'] == 123 and 'pwm1_us' not in row
+    assert source.next_row() is None
+    source.close()
+
+
+def test_px4_ulog_raw_outputs_and_millis_wrap(tmp_path):
+    from pyulog import ULog
+    from flight_ulog import ULogReplaySource
+    import math
+
+    def seal(data):
+        return data + struct.pack('<H', bb.crc16(data))
+
+    cols = 'roll_deg,pwm1_us,pwm2_us,pwm3_us,pwm4_us,pwm7_us,armed,' + ','.join(f'v{i}' for i in range(15))
+    start = 0xfffffffe
+    payload = seal(struct.pack('<3sHI225s', b'\xaa\x55S', 3, start, cols.encode()))
+    for i, stamp in enumerate((start, 3)):
+        payload += seal(struct.pack('<3sHI22f', b'\xaa\x55I', i, stamp,
+                                    -7, 1500+i, 1300, 1872, 1000, 1200-i, 1, *([0]*15)))
+    payload += seal(struct.pack('<3sHII', b'\xaa\x55E', 3, 10, 2))
+    raw = tmp_path / 'wrap.bin'
+    header = seal(struct.pack('<4sIIIHHBB', b'UGL3', 1, 3, start, 0, 24+len(payload), 1, 22))
+    raw.write_bytes((header + payload).ljust(2048, b'\xff'))
+    dest = tmp_path / 'wrap.ulg'
+    assert nand_log.decode(raw, dest)['complete']
+    log = ULog(str(dest))
+    assert not log.file_corruption and log.start_timestamp == start * 1000
+    assert log.msg_info_dict['unignc_pwm_ports'] == '1,2,3,4,7'
+    flight = log.get_dataset('unignc_flight').data
+    actuators = log.get_dataset('actuator_outputs').data
+    assert list(flight['timestamp']) == list(actuators['timestamp']) == [start*1000, (start+5)*1000]
+    assert list(actuators['noutputs']) == [5, 5]
+    assert list(actuators['output[4]']) == [1200, 1199]
+    assert math.isnan(actuators['output[5]'][0])
+    source = ULogReplaySource(dest)
+    source.open()
+    assert source.next_row()['unlocked'] == 1
+    assert source.next_row()['t_ms'] == start + 5
+    source.close()
+    dest.write_bytes(dest.read_bytes()[:-15])
+    with pytest.raises(ValueError):
+        source.open()
+
+
+def test_import_native_px4_topics(tmp_path):
+    from flight_ulog import ULogReplaySource
+    def packet(key, body):
+        return struct.pack('<Hc', len(body), key) + body
+
+    # 独立的 PX4 主题样本，检查单位、NED 符号和时间合并。
+    fixture = b'ULog\x01\x12\x35\x01' + struct.pack('<Q', 1000) + packet(b'B', bytes(40))
+    fixture += packet(b'F', b'vehicle_angular_velocity:uint64_t timestamp;float[3] xyz;')
+    fixture += packet(b'F', b'vehicle_local_position:uint64_t timestamp;float vz;')
+    fixture += packet(b'A', struct.pack('<BH', 0, 1) + b'vehicle_angular_velocity')
+    fixture += packet(b'A', struct.pack('<BH', 0, 2) + b'vehicle_local_position')
+    fixture += packet(b'D', struct.pack('<HQ3f', 1, 2000, 1, 0, 0))
+    fixture += packet(b'D', struct.pack('<HQf', 2, 3100, -2))
+    path = tmp_path / 'external.ulg'
+    path.write_bytes(fixture)
+    source = ULogReplaySource(path)
+    source.open()
+    assert source.next_row()['gyro_x_dps'] == pytest.approx(57.29578)
+    assert source.next_row() == {'t_ms': 3.1, 'vel_up_ms': 2.0}
+    assert source.next_row() is None
+    source.close()

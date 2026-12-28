@@ -47,10 +47,11 @@ const CHANNELS = [
   { key: 'mag_y_ut', label: '磁 Y', unit: 'µT', group: '磁' },
   { key: 'mag_z_ut', label: '磁 Z', unit: 'µT', group: '磁' },
   { key: 'temp_c', label: '温度', unit: '°C', group: '磁' },
-  { key: 'tvc_upper_deg', label: '上摆角', unit: '°', group: '执行器' },
-  { key: 'tvc_lower_deg', label: '下摆角', unit: '°', group: '执行器' },
-  { key: 'motor_front_pct', label: '前电机', unit: '%', group: '执行器' },
-  { key: 'motor_rear_pct', label: '后电机', unit: '%', group: '执行器' },
+  ...[1, 2, 3, 4, 7].map(i => ({ key: `pwm${i}_us`, label: `OUT ${i}`, unit: 'µs', group: '板载 PWM' })),
+  { key: 'tvc_upper_deg', label: '角度 1', unit: '°', group: '遥测指令' },
+  { key: 'tvc_lower_deg', label: '角度 2', unit: '°', group: '遥测指令' },
+  { key: 'motor_front_pct', label: '输出 3', unit: '%', group: '遥测指令' },
+  { key: 'motor_rear_pct', label: '输出 4', unit: '%', group: '遥测指令' },
 ];
 // 12 色通道palette：叠加/分轨、desk 色标、轴标签、测量行共用同一颜色
 const COLORS = ['#22d3ee', '#22c55e', '#f59e0b', '#ef4444', '#3b82f6', '#a78bfa',
@@ -65,7 +66,7 @@ const TRIM_AT = Math.round(MAX_KEEP * 1.25);        // 超过 1.25 倍上限才�
 const HD_MS = 300;                                 // 高密度增量补数据节奏
 const MEAS_MS = 250;                                // 测量行 DOM 写入节流
 const LIVE_FRAME_MS = 33;                           // 实时滚动重绘最小间隔（约 30 fps）
-const HD_RATE = 130;                                // 回填点数估算用的每秒采样数上限
+const HD_RATE = 220;                                // 包含 200 Hz 板载记录和时标抖动余量
 const VDIVS = [];                                   // 1-2-5 步进垂直档位
 for (let e = -3; e <= 4; e++) for (const m of [1, 2, 5]) VDIVS.push(m * Math.pow(10, e));
 const STORE_KEY = 'linkhub.scope';

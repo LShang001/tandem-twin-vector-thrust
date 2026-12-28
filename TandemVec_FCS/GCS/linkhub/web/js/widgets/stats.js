@@ -47,7 +47,9 @@ export default {
       const ch = q('ch').value;
       if (!ch) { st.textContent = '先选通道'; return; }
       const p = new URLSearchParams({ channel: ch });
-      const now = serverNow();
+      const replay = ctx.state.status?.replay?.on;
+      const now = replay ? ctx.state.tele?.replay?.t_ms / 1000 : serverNow();
+      if (!Number.isFinite(now)) { st.textContent = '等待读取日志时标'; return; }
       const win = q('win').value;
       if (win === 'custom') {
         const t0 = parseT(q('t0').value, now), t1 = parseT(q('t1').value, now);
@@ -74,7 +76,7 @@ export default {
           + cell('主频', d.main_freq_hz === null || d.main_freq_hz === undefined
             ? '低频主导' : num(d.main_freq_hz, 2), d.main_freq_hz ? 'Hz' : '');
         q('res').innerHTML = html;
-        const clock = (t) => (Number.isFinite(t) ? new Date(t * 1000).toLocaleTimeString() : '—');
+        const clock = (t) => Number.isFinite(t) ? (replay ? t.toFixed(3) + ' s' : new Date(t * 1000).toLocaleTimeString()) : '—';
         st.textContent = d.main_freq_note || `区间 ${clock(d.t0)} – ${clock(d.t1)}`;
       } catch (e) { st.textContent = e.message; }
     };

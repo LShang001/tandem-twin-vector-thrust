@@ -117,7 +117,10 @@ class LinkCore:
         self._ser = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._serial_write_lock = threading.Lock()
+        self._serial_write_lock = threading.RLock()
+        self._board_job = threading.Lock()
+        self._board_port = None
+        self.board_progress = {'phase': 'idle'}
 
         # 统计
         self._bytes_total = 0
@@ -225,6 +228,10 @@ class LinkCore:
 
     def stop(self) -> None:
         """@brief 停止线程并释放串口与 UDP 端口；正在录制的 CSV 先刷盘关闭"""
+        port = self._board_port
+        if port:
+            port.cancel.set()
+            port.done.wait(port.timeout + 0.5)
         self.record_stop()
         self.replay_stop()
         self._stop.set()
@@ -307,7 +314,11 @@ class LinkCore:
                 with self._lock:
                     self._bytes_total += len(chunk)
                     self._last_rx_ms = time.time() * 1000.0
-                self._dbg_feed(chunk)
+                port = self._board_port
+                if port:
+                    port.chunks.put(chunk)
+                else:
+                    self._dbg_feed(chunk)
                 continue
 
             if self._mav_input is not None:
@@ -774,6 +785,8 @@ class LinkCore:
     def record_start(self, path: str) -> str:
         """@brief 开始把遥测快照写 CSV"""
         from datalog import CsvRecorder
+        if self._board_port:
+            raise RuntimeError('板载日志读取中')
         self.replay_stop()
         self.record_stop()
         rec = CsvRecorder(path)
@@ -807,13 +820,19 @@ class LinkCore:
                 同一个缓冲里，频谱与统计结果没有意义。
         """
         from datalog import ReplaySource, TlogReplaySource
+        if self._board_port:
+            raise RuntimeError('板载日志读取中')
         self.replay_stop()
         self.record_stop()
         p = Path(path)
         if not p.is_file():
             raise RuntimeError(f'文件不存在: {path}')
         is_tlog = p.suffix.lower() in ('.tlog', '.bin')
-        src = TlogReplaySource(str(p)) if is_tlog else ReplaySource(str(p))
+        if p.suffix.lower() == '.ulg':
+            from flight_ulog import ULogReplaySource
+            src = ULogReplaySource(str(p))
+        else:
+            src = TlogReplaySource(str(p)) if is_tlog else ReplaySource(str(p))
         src.open()
         self.clear_hist()
         self._replay_cancel = threading.Event()
@@ -824,7 +843,8 @@ class LinkCore:
             target=self._replay_loop, args=(src, self._replay_cancel, self._replay_speed),
             name='link-replay', daemon=True)
         self._replay_thread.start()
-        return {'on': True, 'file': p.name, 'speed': self._replay_speed}
+        return {'on': True, 'file': p.name, 'speed': self._replay_speed,
+                'complete': getattr(src, 'complete', None)}
 
     def replay_stop(self) -> None:
         self._replay_cancel.set()
@@ -875,7 +895,10 @@ class LinkCore:
                 self._record_hist(snap, ts=t_now / 1000.0)
                 with self._lock:
                     if self._replay is src:
-                        self._replay_snap = snap
+                        if getattr(src, 'multi_topic', False):
+                            self._replay_snap.update(snap)
+                        else:
+                            self._replay_snap = snap
         except Exception as exc:
             with self._lock:
                 self._last_error = f'回放失败: {exc}'
@@ -990,25 +1013,29 @@ class LinkCore:
         if 'diag' not in self.modules:
             raise RuntimeError('诊断模块未启用（设置 → 功能模块里打开「固件诊断」）')
         from blackbox import DbgSession
-        if self._dbg is None:
-            self._dbg = DbgSession(self.send_raw)
-        self._dbg.reset_export()
-        self._dbg.enter()
-        self._mode = 'dbg'
+        with self._serial_write_lock:
+            if self._board_port:
+                raise RuntimeError('板载日志读取中')
+            if self._dbg is None:
+                self._dbg = DbgSession(self.send_raw)
+            self._dbg.reset_export()
+            self._dbg.enter()
+            self._mode = 'dbg'
         return True
 
     def dbg_exit(self) -> bool:
         """@brief 退出 DBG 回到遥测"""
-        if self._dbg is None:
+        with self._serial_write_lock:
+            if self._board_port:
+                return False
+            if self._dbg is not None:
+                self._dbg.reset_export()
+                self._dbg.exit()
             self._mode = 'telemetry'
-            return True
-        self._dbg.reset_export()
-        self._dbg.exit()
-        self._mode = 'telemetry'
         return True
 
     def dbg_cmd(self, line: str) -> bool:
-        if self._mode != 'dbg' or self._dbg is None:
+        if self._board_port or self._mode != 'dbg' or self._dbg is None:
             return False
         self._dbg.send_cmd(line)
         return True
@@ -1055,7 +1082,7 @@ class LinkCore:
         @note  DAP-Link VCP 在大流量下会丢字节，实测 32 页以上必丢，
                 所以必须分片 + 按 n×2048B 长度校验。
         """
-        if self._mode != 'dbg' or self._dbg is None:
+        if self._board_port or self._mode != 'dbg' or self._dbg is None:
             raise RuntimeError('需要先进入 DBG 模式')
         CHUNK = 16
         total = bytearray()
@@ -1164,6 +1191,8 @@ class LinkCore:
     def send_raw(self, data: bytes) -> int:
         """@brief 原始字节写串口（调用方保证是完整帧）"""
         with self._serial_write_lock:
+            if self._board_port:
+                raise RuntimeError('板载日志读取中，串口已独占')
             ser = self._ser
             if not ser or not ser.is_open:
                 raise RuntimeError('链路未连接')

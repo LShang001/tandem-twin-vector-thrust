@@ -13,7 +13,8 @@ export default {
     el.innerHTML = `
       <div class="toolbar">
         <button data-act="stat">统计</button>
-        <button data-act="seg">列出飞行段</button>
+        <button data-act="flights">板载日志</button>
+        <button data-act="seg">最新飞行段</button>
         <input type="number" data-k="start" value="0" min="0" style="max-width:90px" title="起始页" aria-label="起始页">
         <input type="number" data-k="count" value="512" min="1" style="max-width:90px" title="页数" aria-label="页数">
         <button class="primary" data-act="export">导出解码</button>
@@ -68,7 +69,10 @@ export default {
       const act = b.dataset.act;
       setBusy(true);
       try {
-        if (act === 'stat' || act === 'seg') {
+        if (act === 'flights') {
+          const { openBoardLogs } = await import('./board-logs.js');
+          if (alive) openBoardLogs(ctx);
+        } else if (act === 'stat' || act === 'seg') {
           st.textContent = '等待固件响应…';
           const mark = tail();
           await ctx.api(act === 'stat' ? '/api/flash/stat' : '/api/flash/findseg',
@@ -99,7 +103,7 @@ export default {
       } catch (e) { st.textContent = e.message; }
       finally { if (alive) setBusy(false); }
     });
-    show(['点「统计」看 Flash 占用、「列出飞行段」看有几次飞行、「导出解码」取数据']);
+    show(['「板载日志」按架次下载 ULog 或 CSV。按页导出仅用于预览。']);
     return () => { alive = false; };
   },
 };

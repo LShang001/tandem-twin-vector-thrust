@@ -1,5 +1,5 @@
 /** @file widgets/record.js @module LinkHub/记录
- * @brief 录制和回放面板。 @details 管理文件列表、上传及 CSV 和 tlog 回放。
+ * @brief 录制和回放面板。 @details 按架次读取板载日志，上传并回放 CSV、ULog 和 tlog。
  * @frame 随记录 @units 回放速度为倍率 */
 import { esc, put, authHeaders, openPairDialog } from '../core.js';
 
@@ -12,7 +12,8 @@ export default {
         <button class="primary" data-act="rec">开始录制</button>
         <button class="ghost" data-act="stop">停止</button>
         <label class="mini" style="cursor:pointer">上传日志
-          <input type="file" data-k="up" accept=".csv,.tlog,.bin,.log" hidden></label>
+          <input type="file" data-k="up" accept=".ulg,.csv,.tlog,.bin,.log" hidden></label>
+        <button class="ghost" data-act="board">板载日志</button>
         <span class="hint" data-k="st"></span>
       </div>
       <div class="toolbar">
@@ -63,10 +64,10 @@ export default {
       finally { loading = false; }
     };
     const replay = async (name) => {
-      await ctx.api('/api/record/replay', {
+      const result = await ctx.api('/api/record/replay', {
         method: 'POST', body: { file: name, speed: Number(q('spd').value) },
       });
-      ctx.toast(`开始回放 ${name}`);
+      ctx.toast(result.complete === 0 ? '回放部分记录，存在缺帧或未收尾' : `开始回放 ${name}`);
     };
 
     el.addEventListener('change', (ev) => {
@@ -84,7 +85,11 @@ export default {
       if (!b) return;
       const act = b.dataset.act;
       try {
-        if (act === 'rec') {
+        if (act === 'board') {
+          const { openBoardLogs } = await import('./board-logs.js');
+          if (alive) openBoardLogs(ctx, refresh, replay);
+          return;
+        } else if (act === 'rec') {
           await ctx.api('/api/record/start', { method: 'POST', body: { file: q('fn').value } });
           ctx.toast('开始录制');
         } else if (act === 'stop') {
@@ -118,7 +123,7 @@ export default {
           throw new Error(d.error || '需要配对码');
         }
         if (!r.ok || !d.ok) throw new Error(d.error || d.detail || `上传失败（HTTP ${r.status}）`);
-        ctx.toast(`已上传 ${d.name}（${(d.bytes / 1024).toFixed(0)} KB）`);
+        ctx.toast(d.complete === false ? '已恢复部分板载日志，存在缺帧或未收尾' : `已上传 ${d.name}（${(d.bytes / 1024).toFixed(0)} KB）`);
         selected = d.name || selected;
         refresh();
       } catch (e) {

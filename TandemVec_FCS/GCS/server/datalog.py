@@ -156,14 +156,16 @@ class TlogReplaySource:
             self._conn = None
 
 
-def list_recordings(dir_path):
-    """列出记录目录下 .csv 文件（按修改时间倒序）"""
+def list_recordings(dir_path, extensions=('.csv',)):
+    """列出记录目录下的日志（按修改时间倒序）"""
     if not os.path.isdir(dir_path):
         return []
     out = []
     for fn in sorted(os.listdir(dir_path)):
-        if fn.endswith('.csv'):
+        if fn.lower().endswith(extensions):
             p = os.path.join(dir_path, fn)
+            if not os.path.isfile(p):
+                continue
             out.append({'name': fn, 'size': os.path.getsize(p),
                         'mtime': os.path.getmtime(p)})
     out.sort(key=lambda x: x['mtime'], reverse=True)

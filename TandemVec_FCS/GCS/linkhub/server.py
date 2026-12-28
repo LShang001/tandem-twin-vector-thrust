@@ -786,7 +786,7 @@ def api_record_list():
     if gate:
         return gate
     from datalog import list_recordings
-    return {'ok': True, 'files': list_recordings(str(OUTPUT_DIR)),
+    return {'ok': True, 'files': list_recordings(str(OUTPUT_DIR), ('.csv', '.ulg', '.tlog')),
             'state': core.record_state(), 'replay': core.replay_state()}
 
 
@@ -796,6 +796,8 @@ def api_record_start(req: RecordReq):
     if gate:
         return gate
     fn = req.file or f'rec_{time.strftime("%Y%m%d_%H%M%S")}.csv'
+    if not fn.lower().endswith('.csv'):
+        fn += '.csv'
     core.record_start(str(OUTPUT_DIR / Path(fn).name))
     return {'ok': True, **core.record_state()}
 
@@ -833,7 +835,7 @@ def api_record_replay_stop():
 
 @app.post('/api/record/upload')
 async def api_record_upload(file: UploadFile = File(...)):
-    """@brief 上传日志（tlog/bin/csv）到录制目录，供回放使用"""
+    """@brief 上传日志，UGL3 原始页自动转为可回放的标准 ULog。"""
     gate = _need('record')
     if gate:
         return gate
@@ -855,6 +857,19 @@ async def api_record_upload(file: UploadFile = File(...)):
                 size += len(chunk)
     except Exception as exc:
         return _err(f'上传失败: {exc}', 500)
+    if dest.suffix.lower() == '.bin':
+        with dest.open('rb') as src:
+            is_nand = src.read(4) == b'UGL3'
+        if is_nand:
+            import nand_log
+            converted = OUTPUT_DIR / f'{dest.stem}_{time.time_ns()}.ulg'
+            try:
+                report = await run_in_threadpool(nand_log.decode, dest, converted)
+                return {'ok': True, 'name': converted.name, 'bytes': converted.stat().st_size, **report}
+            except (OSError, ValueError) as exc:
+                return _err(f'板载记录解码失败: {exc}')
+            finally:
+                dest.unlink(missing_ok=True)
     return {'ok': True, 'name': dest.name, 'bytes': size}
 
 
@@ -909,6 +924,51 @@ def api_dbg_log(n: int = 200):
 def api_dbg_clear():
     if core:
         core.dbg_clear()
+    return {'ok': True}
+
+
+class FlightSelection(BaseModel):
+    flight: int
+    generation: int
+    start_ms: int
+    format: Literal['ulg', 'csv'] = 'ulg'
+
+
+def _board_log(selection=None):
+    gate = _need('record') or _need('diag') or _linked()
+    if gate:
+        return gate
+    from .board_logs import fetch
+    try:
+        return {'ok': True, **fetch(core, OUTPUT_DIR, selection)}
+    except (RuntimeError, OSError, ValueError) as exc:
+        return _err(f'板载日志读取失败: {exc}', 409)
+
+
+@app.post('/api/flash/flights')
+def api_board_flights():
+    return _board_log()
+
+
+@app.post('/api/flash/download')
+def api_board_download(req: FlightSelection):
+    return _board_log(req)
+
+
+@app.get('/api/flash/progress')
+def api_board_progress():
+    gate = _need('record') or _need('diag')
+    return gate or {'ok': True, **core.board_progress}
+
+
+@app.post('/api/flash/cancel')
+def api_board_cancel():
+    gate = _need('record') or _need('diag')
+    if gate:
+        return gate
+    port = core._board_port
+    if port:
+        port.cancel.set()
     return {'ok': True}
 
 
@@ -1149,6 +1209,10 @@ async def _security(request: Request, call_next):
         g = _write_guard(request)
         if g is not None:
             return g
+        if (core and core._board_port and path != '/api/flash/cancel' and
+                path.startswith(('/api/dbg/', '/api/flash/', '/api/record/start', '/api/record/replay',
+                                 '/api/params/', '/api/calib/', '/api/modules', '/api/profile'))):
+            return _err('板载日志读取中，请先取消或等待读取完成', 409)
     resp = await call_next(request)
     ctype = resp.headers.get('content-type', '')
     if ctype.startswith('text/html'):
@@ -1457,7 +1521,7 @@ for _mid, _name, _desc in (
     ('relay', '链路中转', '串口独占 + 三路 UDP 分发 + 回程命令'),
     ('monitor', '飞行监控', '遥测解码 / 面板 / 历史缓冲'),
     ('params', '参数读写', '固件参数在线读写与持久化'),
-    ('record', '记录回放', 'CSV 记录与回放灌数据'),
+    ('record', '记录回放', '板载日志下载、ULog 与 CSV 回放'),
     ('analysis', '频谱分析', '频谱 / 阶跃 / 选区统计'),
     ('alarm', '报警引擎', '规则阈值与事件历史'),
     ('diag', '诊断维护', 'DBG 控制台 / 黑匣子 / 原始字节'),

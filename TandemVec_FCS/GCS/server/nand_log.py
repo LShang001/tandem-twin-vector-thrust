@@ -1,6 +1,6 @@
 """@file nand_log.py
 @module GCS/板载日志
-@brief 上锁时通过调试串口按架次读取 UGL3，离线解码全量 CSV。
+@brief 上锁时通过调试串口按架次读取 UGL3，离线解码全量 CSV 或标准 ULog。
 @details 按写入代次跨块排序，逐页、逐帧校验，未收尾或丢样时返回失败。
 @frame N/A
 @units 时间 ms，页 2048 字节
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import binascii
 import csv
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import re
@@ -30,22 +31,18 @@ def header(page: bytes):
     if len(page) != PAGE or page[:4] != b'UGL3' or not checked(page[:24]):
         raise ValueError('invalid UGL3 page header or CRC')
     gen, flight, start, address, used, end, n = struct.unpack_from('<IIIHHBB', page, 4)
-    if not gen or not flight or n != 21 or not 24 < used <= PAGE or end > 1:
+    if not gen or not flight or n not in (21, 22) or not 24 < used <= PAGE or end > 1:
         raise ValueError('invalid UGL3 field count or length')
     return gen, flight, start, address, used, end, n
 
 
-def decode(raw: Path, output: Path) -> dict:
-    """按代次读取同一架次，保留设备序号与时间，不插值、不降采样。"""
-    report = dict(rows=0, pages=0, complete=False, gaps=0, closed=False)
+def _samples(raw: Path, report: dict):
+    """逐页验证后交付样本。计时取自 I 帧的整数时钟，展开毫秒回绕。"""
     names = None
     expected = 0
     previous = None
-    staging = output.with_suffix(output.suffix + '.part')
-    if output.exists():
-        raise FileExistsError(output)
-    with raw.open('rb') as src, staging.open('x', encoding='utf-8', newline='') as dest:
-        writer = csv.writer(dest)
+    elapsed = 0
+    with raw.open('rb') as src:
         while page := src.read(PAGE):
             gen, flight, start, addr, used, end, n = header(page)
             if report['closed']:
@@ -54,6 +51,7 @@ def decode(raw: Path, output: Path) -> dict:
                 if addr % BLOCK:
                     raise ValueError('first page must be block-aligned')
                 report.update(flight=flight, start_ms=start)
+                last_ms = start
             else:
                 prev_gen, prev_addr = previous
                 if flight != report['flight'] or start != report['start_ms']:
@@ -64,19 +62,24 @@ def decode(raw: Path, output: Path) -> dict:
                 elif gen != prev_gen + 1:
                     raise ValueError('missing block generation')
             previous = gen, addr
+            if names and len(names) != n:
+                raise ValueError('channel count changed within flight')
             report['pages'] += 1
             pos = 24
             if addr % BLOCK == 0:
                 sf = page[pos:pos+236]
-                if (sf[:3] != b'\xaa\x55S' or not checked(sf) or
+                if (used < pos + 236 or sf[:3] != b'\xaa\x55S' or not checked(sf) or
                         struct.unpack_from('<HI', sf, 3) != (flight & 0xffff, start)):
                     raise ValueError(f'invalid channel frame at {addr}')
                 columns = sf[9:-2].split(b'\x00')[0].decode('ascii').split(',')
-                if len(columns) != n or (names and columns != names):
+                if (len(columns) != n or len(set(columns)) != n or
+                        any(not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', c) for c in columns) or
+                        set(columns) & {'timestamp', 'seq', 'frame_t_ms', 'seg'} or
+                        (names and columns != names)):
                     raise ValueError('inconsistent channel names')
                 if names is None:
                     names = columns
-                    writer.writerow(['seq', 'frame_t_ms', *names, 'seg'])
+                    yield names
                 pos += 236
             while pos < used:
                 kind = page[pos:pos+3]
@@ -95,15 +98,62 @@ def decode(raw: Path, output: Path) -> dict:
                     if seq != expected:
                         report['gaps'] += 1
                     expected = (seq + 1) & 0xffff
-                    writer.writerow([seq, ts, *struct.unpack_from(f'<{n}f', frame, 9), flight])
+                    step = (ts - last_ms) & 0xffffffff
+                    if step >= 0x80000000:
+                        raise ValueError('device time went backwards')
+                    last_ms = ts
+                    elapsed += step
                     report['rows'] += 1
+                    yield seq, ts, start + elapsed, struct.unpack_from(f'<{n}f', frame, 9)
                 pos += size
             if bool(end) != report['closed']:
                 raise ValueError('page and end marker disagree')
     if not report['pages']:
         raise ValueError('empty recording')
     report['complete'] = report['closed'] and not report['gaps'] and report['samples'] == report['rows']
-    staging.rename(output)
+
+
+@contextmanager
+def _staged(output: Path):
+    """不发布校验失败的半文件，也不删除或覆盖别人的临时文件。"""
+    staging = output.with_suffix(output.suffix + '.part')
+    if output.exists():
+        raise FileExistsError(output)
+    stream = staging.open('xb')
+    try:
+        with stream:
+            yield stream
+        if output.exists():
+            raise FileExistsError(output)
+        staging.rename(output)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def decode(raw: Path, output: Path) -> dict:
+    """串行写出全部样本，使用文件后缀选择标准 ULog 或 CSV。"""
+    report = dict(rows=0, pages=0, complete=False, gaps=0, closed=False)
+    samples = _samples(raw, report)
+    with _staged(output) as stream:
+        columns = next(samples)
+        report['raw_pwm'] = all(f'pwm{i}_us' in columns for i in (1, 2, 3, 4, 7))
+        if output.suffix.lower() == '.ulg':
+            if __package__:
+                from .flight_ulog import write_ulog
+            else:
+                from flight_ulog import write_ulog
+            write_ulog(stream, columns, samples, report)
+        elif output.suffix.lower() == '.csv':
+            import io
+            dest = io.TextIOWrapper(stream, encoding='utf-8', newline='')
+            writer = csv.writer(dest)
+            clock = [] if 't_ms' in columns else ['t_ms']
+            writer.writerow(['seq', 'frame_t_ms', *clock, *columns, 'seg'])
+            for seq, ts, extended, values in samples:
+                writer.writerow([seq, ts, *([extended] if clock else []), *values, report['flight']])
+            dest.flush()
+        else:
+            raise ValueError('choose .ulg or .csv')
     return report
 
 
@@ -120,10 +170,12 @@ def read_index(port):
     """仅在确认已上锁且无待写数据后读取块索引。"""
     port.reset_input_buffer()
     request(port, 'DBG', b'Debug mode ON')
-    info = request(port, 'health', b'unlock=0')
-    if b'veh=' not in info:
+    info = request(port, 'health', b' uptime_s=')
+    if not re.search(rb'\[DBG\] veh=\w+ mode=\d+ unlock=0 uptime_s=', info):
         raise ValueError('disarmed status unavailable')
     state = request(port, 'flash stat', b'busy=NO')
+    if b'navPrint=1' in state:
+        raise ValueError('请先关闭 USB 导航周期打印（prof nav off）')
     if b'ready=1' not in state:
         raise ValueError('UGL3 recorder unavailable')
     blocks = []
@@ -135,9 +187,10 @@ def read_index(port):
     return sorted(blocks)
 
 
-def download(port, blocks, raw: Path):
+def download(port, blocks, raw: Path, progress=None):
     """小批导出，只保存索引指定的页，断电留下的未收尾架次保留可读前缀。"""
-    with raw.open('xb') as dest:
+    pages = 0
+    with _staged(raw) as dest:
         for flight, gen, block, stamp in blocks:
             for offset in range(0, BLOCK, 8):
                 start = block * BLOCK + offset
@@ -155,6 +208,9 @@ def download(port, blocks, raw: Path):
                     if fields[:4] != (gen, flight, stamp, start+i):
                         raise ValueError(f'wrong page identity at {start+i}')
                     dest.write(page)
+                    pages += 1
+                    if progress:
+                        progress(pages, len(blocks) * BLOCK)
                     if fields[5]:
                         return
                 else:
@@ -170,12 +226,14 @@ def main():
     source.add_argument('--raw', type=Path)
     parser.add_argument('--baud', type=int, default=4000000)
     parser.add_argument('--flight', type=int, help='omit to list flights')
-    parser.add_argument('--out', type=Path, help='new CSV path')
+    parser.add_argument('--out', type=Path, help='new .ulg or .csv path')
     args = parser.parse_args()
     if args.raw and args.flight is not None:
         parser.error('choose --raw or --port with --flight')
     if (args.raw or args.flight is not None) and not args.out:
         parser.error('--out required')
+    if args.out and args.out.suffix.lower() not in ('.csv', '.ulg'):
+        parser.error('choose .ulg or .csv')
     raw = args.raw
     if args.port:
         import serial

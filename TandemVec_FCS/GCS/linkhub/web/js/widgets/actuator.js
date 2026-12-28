@@ -23,6 +23,8 @@ const ANGLE_REF_MIN = 15;
 function classify(key, v) {
   if (typeof v === 'boolean') return key.startsWith('sat_') ? 'sat' : 'flag';
   if (typeof v !== 'number') return null;
+  if (/^pwm\d+_us$/.test(key)) return 'pulse';
+  if (/^output\d+_raw$/.test(key)) return 'raw';
   if (/_deg$/.test(key)) return 'angle';
   if (/_pct$/.test(key) || /pwm/i.test(key)) return 'pct';
   if (/^(dw|delta)/i.test(key)) return 'norm';
@@ -30,6 +32,7 @@ function classify(key, v) {
 }
 
 const GROUP_LABEL = {
+  pulse: '板载 PWM 命令 · µs', raw: 'ULog 原始输出 · 设备单位',
   angle: '角度通道', pct: '百分比通道', norm: '归一化通道',
   other: '其他通道', sat: '饱和标记', flag: '状态位',
 };
@@ -59,7 +62,7 @@ export default {
       rows = {};
       const groups = {};
       channels.forEach((c) => { (groups[c.kind] = groups[c.kind] || []).push(c); });
-      const order = ['angle', 'pct', 'norm', 'other', 'sat', 'flag'];
+      const order = ['pulse', 'raw', 'angle', 'pct', 'norm', 'other', 'sat', 'flag'];
       order.forEach((kind) => {
         const list = (groups[kind] || []).filter((c) => !hidden.has(c.key));
         if (!list.length) return;
@@ -91,6 +94,15 @@ export default {
     function discover() {
       const t = ctx.state.tele || {};
       const out = [];
+      if (ctx.state.status?.replay?.on) {
+        for (const [key,v] of Object.entries(t.replay || {})) {
+          const kind = classify(key,v);
+          if (kind === 'pulse' || kind === 'raw') {
+            out.push({key,kind,label:'OUT ' + key.match(/\d+/)[0]});
+          }
+        }
+        return out;
+      }
       SRC_FUNCS.forEach((f) => {
         const frame = t[f];
         if (!frame || typeof frame !== 'object') return;
@@ -105,18 +117,19 @@ export default {
 
     function render() {
       const channels = discover();
-      const sig = channels.map((c) => c.key + c.kind).join('|');
+      const replay = ctx.state.status?.replay?.on;
+      const sig = (replay ? 'log:' : 'live:') + channels.map((c) => c.key + c.kind).join('|');
       if (sig !== lastSig) {
         lastSig = sig;
         rebuild(channels);
         q('cnt').textContent = channels.length
-          ? `${channels.length} 个执行器通道` : '未收到执行器帧（0xF1/0x20/0x21）';
+          ? `${channels.length} 个执行器通道` : replay ? '日志无原始输出' : '未收到执行器帧（0xF1/0x20/0x21）';
       }
       const t = ctx.state.tele || {};
       // 过期帧的字段按缺测处理，不把旧输出当实时值
-      const flat = {};
-      const staleSrc = SRC_FUNCS.filter((f) => t[f] && isStale(Number(f)));
-      SRC_FUNCS.forEach((f) => { if (t[f] && !staleSrc.includes(f)) Object.assign(flat, t[f]); });
+      const flat = replay ? t.replay || {} : {};
+      const staleSrc = replay ? [] : SRC_FUNCS.filter((f) => t[f] && isStale(Number(f)));
+      if (!replay) SRC_FUNCS.forEach((f) => { if (t[f] && !staleSrc.includes(f)) Object.assign(flat, t[f]); });
       markStale(el, staleSrc.length > 0 && staleSrc.length === SRC_FUNCS.filter((f) => t[f]).length);
       Object.entries(rows).forEach(([key, r]) => {
         const v = flat[key];
@@ -126,7 +139,13 @@ export default {
           return;
         }
         if (!Number.isFinite(v)) { r.val.textContent = '—'; r.bar.style.width = '0%'; return; }
-        if (r.kind === 'pct') {
+        if (r.kind === 'pulse') {
+          r.bar.style.width = Math.max(0, Math.min(100, (v - 500) / 20)) + '%';
+          r.val.textContent = num(v, 1);
+        } else if (r.kind === 'raw') {
+          r.bar.parentElement.style.visibility = 'hidden';
+          r.val.textContent = num(v, 2);
+        } else if (r.kind === 'pct') {
           const max = key.includes('pwm') ? 10000 : 100;
           r.bar.style.width = `${Math.max(0, Math.min(1, v / max)) * 100}%`;
           r.val.textContent = key.includes('pwm') ? `${(v / 100).toFixed(1)}%` : `${num(v, 1)}%`;

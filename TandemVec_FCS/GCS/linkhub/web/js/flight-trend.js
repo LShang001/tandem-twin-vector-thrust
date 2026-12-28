@@ -13,9 +13,10 @@ const presets = [
   ['角速度', ...['x','y','z'].map(k=>[1,`gyro_${k}_dps`,k.toUpperCase(),'°/s'])],
   ['加速度', ...['x','y','z'].map(k=>[1,`acc_${k}_ms2`,k.toUpperCase(),'m/s²'])],
   ['电源', [13,'bat_voltage_v','电压','V'],[13,'bat_current_a','电流','A']],
+  ['板载 PWM', ...[1,2,3,4,7].map(i=>[null,`pwm${i}_us`,`OUT ${i}`,'µs'])],
 ];
 const spans=[5,10,20,30,60,120];
-const colors={dark:['#56dacf','#90b6ff','#ffbd69'],light:['#006e65','#254fc2','#ab5100']};
+const colors={dark:['#56dacf','#90b6ff','#ffbd69','#e9a0e4','#b3e578'],light:['#006e65','#254fc2','#ab5100','#982b86','#496d14']};
 const finite=Number.isFinite;
 const valid=(key,value)=>finite(value)&&(key!=='bat_voltage_v'||value>=.5);
 const round=(value,precision=2)=>Number(value.toFixed(precision)).toString();

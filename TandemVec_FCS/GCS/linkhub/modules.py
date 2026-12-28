@@ -60,8 +60,7 @@ MODULES: dict[str, dict] = {
     },
     'record': {
         'name': '记录与回放',
-        'desc': '把遥测快照写成 CSV；回放 CSV 或外部 tlog/bin（支持倍速与原始时间戳）；'
-                '上传日志文件。',
+        'desc': '录制遥测 CSV，按架次下载板载 ULog，上传及回放 ULog、CSV 和 tlog。',
         'required': False,
         'default': True,
         'cost': '低（磁盘写入）',

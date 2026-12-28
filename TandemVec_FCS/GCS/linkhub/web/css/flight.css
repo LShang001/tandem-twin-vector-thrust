@@ -55,3 +55,15 @@
   .flight-labels button i{display:none}.flight-labels b{grid-column:1;grid-row:2;font-size:13px}.flight-labels small{grid-column:2;grid-row:2;font-size:11px}
 }
 @container flight (width >= 900px){.flight-labels b{font-size:18px}.flight-labels button{padding:7px 12px;gap:7px;font-size:13px}}
+/* 五路板载脉宽需要同时可见。空间不足时让图例换到下面，不截掉 7 号口。 */
+.flight-labels:has([data-field^=pwm]){flex-wrap:wrap;gap:4px}
+.flight-labels button[data-field^=pwm]{padding:4px 6px;gap:4px;font-size:12px}
+.flight-labels button[data-field^=pwm] b{font-size:15px}
+@container flight (width < 1140px){
+  .flight-labels:has([data-field^=pwm]){grid-row:2;margin-left:0;justify-content:flex-start}
+  .flight-labels button[data-field^=pwm]{flex:1;justify-content:center}
+}
+@container flight (width < 540px){
+  .flight-labels button[data-field^=pwm] b{font-size:13px}
+  .flight-labels button[data-field^=pwm]{padding-inline:3px}
+}

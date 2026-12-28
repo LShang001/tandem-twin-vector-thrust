@@ -112,6 +112,13 @@ def count_fw_params() -> int:
 
 
 # 每项：名称 / 实测函数 / 文档中的写法（捕获组 1 是数字）
+def nand_constant(filename: str, pattern: str) -> int:
+    """核对日志列数和地面分片长度，避免将旧格式当成当前固件。"""
+    source = ROOT / 'TandemVec_FCS' / 'lib' / 'W25N01GV' / 'src' / filename
+    match = re.search(pattern, source.read_text(encoding='utf-8'))
+    return int(match.group(1)) if match else -1
+
+
 def count_verify_items() -> int:
     """数 verify-all.py 里快档守卫的项数（不含 --include-sil/--include-host 两项）。"""
     import runpy
@@ -120,6 +127,16 @@ def count_verify_items() -> int:
 
 
 FACTS = [
+    {
+        'name': '板载日志浮点通道数',
+        'actual': lambda: nand_constant('W25N01GV_log.h', r'#define W25N01GV_LOG_CHANNELS (\d+)'),
+        'patterns': [r'板载日志采用 (\d+) 个浮点通道'],
+    },
+    {
+        'name': '板载日志导出分片字节数',
+        'actual': lambda: nand_constant('W25N01GV_export.h', r'constexpr uint16_t chunk = (\d+)'),
+        'patterns': [r'新固件导出每步最多读取 (\d+) 字节'],
+    },
     {
         "name": "快档守卫项数",
         "actual": count_verify_items,
