@@ -29,6 +29,7 @@ DEPS: dict[str, list[str]] = {
     'alarm': ['monitor'],
     'diag': ['relay'],
     'calib': ['diag'],
+    'agent': ['monitor'],
     # MAVLink 出口编码的是「解码后的遥测」，没有 monitor 就没有数据可翻译；
     # 依赖写成 monitor 而不是 relay，避免开了 MAVLink 却一直发空镜像。
     'mavlink': ['monitor'],
@@ -96,6 +97,13 @@ MODULES: dict[str, dict] = {
         'default': True,
         'cost': '低',
     },
+    'agent': {
+        'name': 'Pi 飞控助手',
+        'desc': '本机使用可配置模型，按授权调用日志、遥测、参数和诊断工具。仅在发送提问时启动。',
+        'required': False,
+        'default': True,
+        'cost': '按需运行，模型服务可能计费',
+    },
     'mavlink': {
         'name': 'MAVLink 输出',
         'desc': '向 QGC 等地面站发送 MAVLink。AnoCom 输入提供只读遥测镜像，'
@@ -123,7 +131,7 @@ PROFILES: dict[str, dict] = {
         'name': '全功能',
         'desc': '打开全部模块：监控、参数、记录回放、频域分析、诊断、校准。',
         'modules': ['relay', 'monitor', 'params', 'record', 'analysis',
-                    'alarm', 'diag', 'calib'],
+                    'alarm', 'diag', 'calib', 'agent'],
     },
 }
 

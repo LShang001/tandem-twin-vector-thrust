@@ -500,6 +500,8 @@ def api_modules_set(req: ModulesReq):
     if wanted is None:
         return _err('需要 modules 或 profile')
     result = core.set_modules(wanted)
+    if 'agent' not in core.modules:
+        agent_hub.close()
     update_config({'modules': result['modules'], 'profile': req.profile or ''})
     PL.HOST.sync_modules(set(result['modules']))
     sync_mavlink()
@@ -1321,7 +1323,12 @@ def api_link_doc():
 def api_caps():
     """@brief 机器可读的能力清单：模块、REST 端点、CLI 子命令"""
     endpoints = []
-    for route in app.routes:
+    # FastAPI 新版本保留嵌套路由对象，旧版本则直接展开到 app.routes。
+    routes=list(app.routes)
+    for route in routes:
+        nested=getattr(route,'original_router',None)
+        if nested is not None:
+            routes.extend(nested.routes)
         path = getattr(route, 'path', '')
         if not path.startswith('/api/'):
             continue
@@ -1438,6 +1445,7 @@ def _graceful_stop() -> None:
 def _stop_runtime() -> None:
     """@brief 停 MAVLink 出口与链路（含 CSV 刷盘关闭）；可重复调用"""
     global mavout
+    agent_hub.close()
     try:
         if mavout is not None:
             mavout.stop()
@@ -1624,6 +1632,8 @@ for _p in PL.HOST.describe():
                   name=f'plugin_{_p["id"]}')
 
 
+from .assistant.routes import install as install_pi
+agent_hub = install_pi(sys.modules[__name__])
 app.mount('/', StaticFiles(directory=str(WEB_DIR), html=True), name='web')
 
 
