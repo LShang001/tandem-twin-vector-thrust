@@ -1,508 +1,263 @@
-/*
- * W25N01GV_log.cpp - log-layer v2 implementation
- *
- * License: MIT
+/**
+ * @file W25N01GV_log.cpp
+ * @module 飞控/板载飞行记录
+ * @brief 按代次回收 NAND 擦除块，异步提交独立可解码的数据页。
+ * @details 启动只读块首。飞行时每次服务至多处理一笔 SPI 完成事件、一页组装
+ *          或 16 个候选块。写成功再出队，故障保留重试或显式计丢失。
+ * @frame N/A
+ * @units 页 2048 B，时间 ms
  */
-
 #include "W25N01GV_log.h"
-
-// ★ 2026-09-01 修复：format() 全片擦除最坏达分钟级（坏块多时每块 waitReady 超时），
-// 块循环内喂狗防 IWDG 3.0s 复位（main.cpp 暴露；BFS_DISABLE_IWDG 时为 no-op）
-#ifdef BFS_DISABLE_IWDG
-static inline void logKickIwdg(void) {}
-#else
-void kickIwdg(void);
-#define logKickIwdg() kickIwdg()
+#include <cstring>
+#ifndef BFS_DISABLE_IWDG
+void kickIwdg();
 #endif
 
-// CRC-16/CCITT (poly 0x1021, init 0xFFFF) — simple bitwise impl
-static uint16_t crc16_ccitt(const uint8_t *data, uint16_t len)
-{
-  uint16_t crc = 0xFFFF;
-  for (uint16_t i = 0; i < len; i++) {
-    crc ^= (uint16_t)data[i] << 8;
-    for (uint8_t b = 0; b < 8; b++) {
-      crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
-    }
+namespace {
+constexpr uint32_t BlockPages = W25N01GV_PAGES_PER_BLOCK;
+constexpr uint32_t Tag = 0x334c4755; // 小端 UGL3
+// @brief 兼容 GCS 的 CRC16-CCITT-FALSE，初值 FFFF，多项式 1021。
+uint16_t crc16(const uint8_t *src, uint16_t len) {
+  uint16_t crc = 0xffff;
+  for (uint16_t i = 0; i < len; ++i) {
+    uint8_t x = (crc >> 8) ^ src[i];
+    x ^= x >> 4;
+    crc = (crc << 8) ^ (uint16_t(x) << 12) ^ (uint16_t(x) << 5) ^ x;
   }
   return crc;
 }
-
-W25N01GVLog::W25N01GVLog(W25N01GV &flash)
-  : _flash(flash),
-    _head(0), _tail(0), _buffered(0),
-    _prevTms(0), _frameCount(0), _lastPushMs(0),
-    _cursorPage(0), _segment(0),
-    _written(0), _dropped(0), _pagesWritten(0), _globalSeq(0), _serviceBusy(false),
-    _badBlocks(0), _segNameProvider(nullptr)
-{
-  memset(_prevPayload, 0, sizeof(_prevPayload));
-  memset(_badMap, 0, sizeof(_badMap));
+// 按小端原样拷贝，避免在非对齐地址解引用整数、浮点指针。
+void put32(uint8_t *dst, uint32_t value) { memcpy(dst, &value, 4); }
+void put16(uint8_t *dst, uint16_t value) { memcpy(dst, &value, 2); }
+uint32_t get32(const uint8_t *src) { uint32_t n; memcpy(&n, src, 4); return n; }
+uint16_t get16(const uint8_t *src) { uint16_t n; memcpy(&n, src, 2); return n; }
+void prefix(uint8_t *p, uint8_t type, uint16_t id, uint32_t time) {
+  p[0] = 0xaa; p[1] = 0x55; p[2] = type;
+  put16(p + 3, id); put32(p + 5, time);
+}
+void seal(uint8_t *p, uint16_t n) { put16(p + n - 2, crc16(p, n - 2)); }
 }
 
-// ---------------------------------------------------------------
-// geometry
-// ---------------------------------------------------------------
-uint32_t W25N01GVLog::segmentStartPage(uint16_t seg) const
-{
-  return (uint32_t)seg * W25N01GV_LOG_SEG_BLOCKS * W25N01GV_PAGES_PER_BLOCK;
-}
-
-uint16_t W25N01GVLog::segmentCount() const
-{
-  return W25N01GV_BLOCK_COUNT / W25N01GV_LOG_SEG_BLOCKS;   // 1024/32 = 32 segments
-}
-
-// ---------------------------------------------------------------
-// bad-block bitmap
-// ---------------------------------------------------------------
-bool W25N01GVLog::isBlockBad(uint32_t page) const
-{
-  uint32_t block = page / W25N01GV_PAGES_PER_BLOCK;
-  return (_badMap[block >> 3] & (1U << (block & 7))) != 0;
-}
-
-void W25N01GVLog::markBlockBad(uint32_t page)
-{
-  uint32_t block = page / W25N01GV_PAGES_PER_BLOCK;
-  if (!(_badMap[block >> 3] & (1U << (block & 7)))) {
-    _badMap[block >> 3] |= (1U << (block & 7));
-    _badBlocks++;
-  }
-}
-
-void W25N01GVLog::scanBadBlocks()
-{
-  _badBlocks = 0;
-  memset(_badMap, 0, sizeof(_badMap));
-  // 扫描每块第 0 页 spare 区：NAND 出厂坏块标记 = 该页 spare 首字节 0x00
-  for (uint32_t block = 0; block < W25N01GV_BLOCK_COUNT; block++) {
-    uint8_t spare[8];
-    if (!_flash.readSpare(block * W25N01GV_PAGES_PER_BLOCK, spare, sizeof(spare))) {
-      continue;
+// @brief 启动扫描不擦写。跳过厂坏块、非本格式和断电损坏的块，保护 v2 历史记录。
+bool W25N01GVLog::begin() {
+  if (busy() || !_flash.isPresent()) return false;
+  _ready = false;
+  _last = NoBlock; _generation = _flight = _bad = _page = 0;
+  _retries = 0;
+  memset(_retired, 0, sizeof _retired);
+  const uint32_t since = millis();
+  uint16_t usable = 0;
+  for (uint16_t b = 0; b < NoBlock; ++b) {
+    if (millis() - since > 2000U) return false;
+    const uint32_t page = b * BlockPages;
+    auto &block = _blocks[b];
+    block = {0, Reserved, 0};
+    uint8_t spare[2], h[Header];
+    if (!_flash.readSpare(page, spare, sizeof spare) || spare[0] != 0xff ||
+        !_flash.pageRead(page, h, sizeof h)) { ++_bad; continue; }
+    bool blank = true;
+    for (uint8_t value : h) blank &= value == 0xff;
+    if (blank) {
+      block = {};
+    } else {
+      if (get32(h) != Tag || crc16(h, 22) != get16(h + 22) || get16(h + 16) != page ||
+          !get32(h + 4) || !get32(h + 8) || get32(h + 8) == Reserved) continue;
+      block = {get32(h + 4), get32(h + 8), get32(h + 12)};
+      if (_last == NoBlock || block.generation > _generation) {
+        _last = b; _generation = block.generation; _flight = block.flight;
+      }
     }
-    // Winbond: 坏块标记在 spare 区首 2 字节，全 0x00 为坏
-    if (spare[0] == 0x00 && spare[1] == 0x00) {
-      markBlockBad(block * W25N01GV_PAGES_PER_BLOCK);
-    }
+    ++usable;
   }
+  if (_last != NoBlock) _page = ((_last + 1) % NoBlock) * BlockPages;
+  _ready = usable >= 2;
+  return _ready;
 }
 
-// ---------------------------------------------------------------
-// frame encoding
-// ---------------------------------------------------------------
-void W25N01GVLog::buildIFrame(uint8_t *dst, const uint8_t *payload, uint32_t seq)
-{
-  dst[0] = W25N01GV_LOG_MAGIC0;
-  dst[1] = W25N01GV_LOG_MAGIC1;
-  dst[2] = W25N01GV_LOG_TYPE_I;
-  dst[3] = (uint8_t)(seq & 0xFF);
-  dst[4] = (uint8_t)((seq >> 8) & 0xFF);
-  uint32_t t = millis();
-  dst[5] = (uint8_t)(t & 0xFF);
-  dst[6] = (uint8_t)((t >> 8) & 0xFF);
-  dst[7] = (uint8_t)((t >> 16) & 0xFF);
-  dst[8] = (uint8_t)((t >> 24) & 0xFF);
-  memcpy(dst + 9, payload, W25N01GV_LOG_PAYLOAD);
-  uint16_t crc = crc16_ccitt(dst, W25N01GV_LOG_IFRAME_SIZE - 2);
-  dst[W25N01GV_LOG_IFRAME_SIZE - 2] = (uint8_t)(crc & 0xFF);
-  dst[W25N01GV_LOG_IFRAME_SIZE - 1] = (uint8_t)((crc >> 8) & 0xFF);
-}
-
-void W25N01GVLog::buildPFrame(uint8_t *dst, const uint8_t *payload, uint32_t seq)
-{
-  dst[0] = W25N01GV_LOG_MAGIC0;
-  dst[1] = W25N01GV_LOG_MAGIC1;
-  dst[2] = W25N01GV_LOG_TYPE_P;
-  dst[3] = (uint8_t)(seq & 0xFF);
-  dst[4] = (uint8_t)((seq >> 8) & 0xFF);
-
-  // delta time (ms, int16)
-  uint32_t t = millis();
-  int32_t dt = (int32_t)t - (int32_t)_prevTms;
-  if (dt > 32767) dt = 32767;
-  if (dt < -32768) dt = -32768;
-  dst[5] = (uint8_t)(dt & 0xFF);
-  dst[6] = (uint8_t)((dt >> 8) & 0xFF);
-
-  // delta payload: N-1 x int16（13 通道 = 24B，quantized *100）
-  // ★ 2026-08-08 修正：循环写 22 个增量会把最后 2B 写到 CRC 槽位（dst[49..50]），
-  //   被下方 crc 覆盖 → 实际存储恒为 21 个增量。此处显式收敛：
-  //   末通道不参与差分，解码端保持最近 I 帧参考值。
-  //   （2026-08-09 通道裁剪 13 后 N_DELTAS=12，由帧尺寸常量推导，无硬编码）
-  // ★ 用 memcpy 逐元素读 float——payload/_prevPayload 是 uint8_t 数组，
-  //   直接 (const float*) 强转会非对齐访问 → ARM HardFault（2026-08-08 实测复位）
-  uint8_t *dp = dst + 7;
-  const uint16_t N_DELTAS = (W25N01GV_LOG_PFRAME_SIZE - 9) / 2;   // 12 @13 通道
-  float cur_f, prev_f;
-  for (uint16_t i = 0; i < N_DELTAS; i++) {
-    memcpy(&cur_f, payload + i * 4, 4);
-    memcpy(&prev_f, _prevPayload + i * 4, 4);
-    int32_t d = (int32_t)((cur_f - prev_f) * W25N01GV_LOG_DELTA_SCALE);
-    if (d > 32767) d = 32767;
-    if (d < -32768) d = -32768;
-    int16_t v = (int16_t)d;
-    dp[i * 2] = (uint8_t)(v & 0xFF);
-    dp[i * 2 + 1] = (uint8_t)((v >> 8) & 0xFF);
-  }
-
-  uint16_t crc = crc16_ccitt(dst, W25N01GV_LOG_PFRAME_SIZE - 2);
-  dst[W25N01GV_LOG_PFRAME_SIZE - 2] = (uint8_t)(crc & 0xFF);
-  dst[W25N01GV_LOG_PFRAME_SIZE - 1] = (uint8_t)((crc >> 8) & 0xFF);
-}
-
-// ---------------------------------------------------------------
-// segment header persistence
-// ---------------------------------------------------------------
-bool W25N01GVLog::writeSegmentHeader(uint16_t seg, uint32_t startTms)
-{
-  uint8_t hdr[W25N01GV_LOG_SEG_HDR_SIZE];
-  memset(hdr, 0xFF, sizeof(hdr));
-  hdr[0] = W25N01GV_LOG_MAGIC0;
-  hdr[1] = W25N01GV_LOG_MAGIC1;
-  hdr[2] = (uint8_t)(seg & 0xFF);
-  hdr[3] = (uint8_t)((seg >> 8) & 0xFF);
-  hdr[4] = (uint8_t)(startTms & 0xFF);
-  hdr[5] = (uint8_t)((startTms >> 8) & 0xFF);
-  hdr[6] = (uint8_t)((startTms >> 16) & 0xFF);
-  hdr[7] = (uint8_t)((startTms >> 24) & 0xFF);
-  uint16_t crc = crc16_ccitt(hdr, W25N01GV_LOG_SEG_HDR_SIZE - 2);
-  hdr[14] = (uint8_t)(crc & 0xFF);
-  hdr[15] = (uint8_t)((crc >> 8) & 0xFF);
-
-  uint32_t page = segmentStartPage(seg);
-  if (isBlockBad(page)) return false;
-  if (!_flash.eraseBlock(page)) return false;         // segment header block
-
-  // ★ 2026-08-09 修复：S 帧拼进段起始页（header 16B + S 帧 236B 一次编程）。
-  //   旧实现 S 帧随解锁游标写入（远离段头），导出从段头页开始读不到通道名，
-  //   解析只能兜底默认列 → 通道数变化后旧/新数据无法自描述。
-  uint8_t block[W25N01GV_LOG_SEG_HDR_SIZE + W25N01GV_LOG_SFRAME_MAX];
-  memcpy(block, hdr, W25N01GV_LOG_SEG_HDR_SIZE);
-  uint16_t total = W25N01GV_LOG_SEG_HDR_SIZE;
-  if (_segNameProvider) {
-    buildSFrame(block + total, seg, _segNameProvider());
-    total += W25N01GV_LOG_SFRAME_MAX;
-  }
-  if (!_flash.pageProgram(page, block, total)) {
-    markBlockBad(page);
-    return false;
-  }
+// @brief 与物理块号分开编号，同一次飞行可以跨块、跨环尾。
+bool W25N01GVLog::startFlight() {
+  if (!_ready || !_enabled || _active || !_names || _flight >= Reserved - 1) return false;
+  ++_flight; _start = millis(); _samples = 0; _active = true;
   return true;
 }
 
-// ---------------------------------------------------------------
-// resume: find latest segment + cursor
-// ---------------------------------------------------------------
-bool W25N01GVLog::findLatestSegment(uint16_t &seg, uint32_t &cursor)
-{
-  // 从段 0 顺序扫段头，找最后一个 magic 有效且段号连续的段
-  // （环形覆盖场景下，最新段 = 段号最大且 header 有效）
-  uint16_t count = segmentCount();
-  uint8_t buf[W25N01GV_LOG_SEG_HDR_SIZE];
-  int16_t lastValid = -1;
-  uint32_t lastStart = 0;
-
-  for (uint16_t s = 0; s < count; s++) {
-    uint32_t page = segmentStartPage(s);
-    if (isBlockBad(page)) continue;
-    if (!_flash.pageRead(page, buf, sizeof(buf))) continue;
-    if (buf[0] != W25N01GV_LOG_MAGIC0 || buf[1] != W25N01GV_LOG_MAGIC1) continue;
-    uint16_t crc = crc16_ccitt(buf, W25N01GV_LOG_SEG_HDR_SIZE - 2);
-    if ((uint8_t)(crc & 0xFF) != buf[14] || (uint8_t)((crc >> 8) & 0xFF) != buf[15]) continue;
-    uint16_t sSeg = (uint16_t)buf[2] | ((uint16_t)buf[3] << 8);
-    // 段号应等于 s（线性布局）或回绕后的值
-    if (sSeg == s || (sSeg % count) == s) {
-      lastValid = (int16_t)s;
-      lastStart = (uint32_t)buf[4] | ((uint32_t)buf[5] << 8) |
-                  ((uint32_t)buf[6] << 16) | ((uint32_t)buf[7] << 24);
-    }
-  }
-
-  if (lastValid < 0) {
-    // 无有效段头：全新设备
-    seg = 0;
-    cursor = segmentStartPage(0);
-    return false;
-  }
-
-  seg = (uint16_t)lastValid;
-  // 游标 = 段内扫描：从段头后逐页读，找第一个 magic 无效的页（未写区域）
-  cursor = segmentStartPage(seg);
-  uint8_t probe[8];
-  for (uint32_t page = cursor + 1; page < cursor + W25N01GV_LOG_SEG_BLOCKS * W25N01GV_PAGES_PER_BLOCK; page++) {
-    if (isBlockBad(page)) continue;
-    if (!_flash.pageRead(page, probe, sizeof(probe))) continue;
-    if (probe[0] != W25N01GV_LOG_MAGIC0 || probe[1] != W25N01GV_LOG_MAGIC1) {
-      break;   // 未写页 = 游标
-    }
-    cursor = page;
-  }
-  cursor++;   // 下一可写页
+// @brief 固定开销入队，预留一个槽给 E 帧。序号在丢帧时仍增加，便于判读间断。
+bool W25N01GVLog::logPush(const float *values) {
+  if (!_active) return false;
+  const uint32_t seq = _samples++;
+  if (_count >= W25N01GV_LOG_MAX_FRAMES - 1) { ++_dropped; return false; }
+  Row &r = at(_count++);
+  r.flight = _flight; r.startMs = _start; r.size = W25N01GV_LOG_IFRAME_SIZE;
+  prefix(r.bytes, 'I', uint16_t(seq), millis());
+  memcpy(r.bytes + 9, values, W25N01GV_LOG_PAYLOAD);
+  seal(r.bytes, r.size);
   return true;
 }
 
-// ---------------------------------------------------------------
-// public API
-// ---------------------------------------------------------------
-bool W25N01GVLog::begin(bool erase)
-{
-  if (!_flash.isPresent()) return false;
+// @brief 结束标记跟随同一队列，促使不足一页的尾部立即刷出。
+void W25N01GVLog::endFlight() {
+  if (!_active) return;
+  _active = false;
+  if (_count == W25N01GV_LOG_MAX_FRAMES) { ++_errors; return; }
+  Row &r = at(_count++);
+  r.flight = _flight; r.startMs = _start; r.size = W25N01GV_LOG_EFRAME_SIZE;
+  prefix(r.bytes, 'E', uint16_t(_flight), millis() - _start);
+  put32(r.bytes + 9, _samples);
+  seal(r.bytes, r.size);
+  ++_queuedEnd;
+}
 
-  scanBadBlocks();
+// @brief 仅构造快照，不移动队尾。每块第一页可独立导出，损坏一帧不污染相邻帧。
+void W25N01GVLog::prepare() {
+  const auto &head = at(0);
+  _tx[0] = W25N_CMD_PROG_DATA_LOAD; _tx[1] = _tx[2] = 0;
+  auto *page = _tx + 3;
+  memset(page, 0xff, W25N01GV_PAGE_SIZE);
+  put32(page, Tag); put32(page + 4, _generation + (_first ? 1 : 0));
+  put32(page + 8, head.flight); put32(page + 12, head.startMs);
+  put16(page + 16, uint16_t(_page));
+  uint16_t used = Header;
+  if (_first) {
+    uint8_t *s = page + used;
+    memset(s, 0, W25N01GV_LOG_SFRAME_MAX);
+    prefix(s, 'S', uint16_t(head.flight), head.startMs);
+    const char *names = _names();
+    if (!names || strlen(names) > W25N01GV_LOG_CHNAME_MAX) { fail(); return; }
+    memcpy(s + 9, names, strlen(names));
+    seal(s, W25N01GV_LOG_SFRAME_MAX); used += W25N01GV_LOG_SFRAME_MAX;
+  }
+  _ending = false; _staged = 0;
+  while (_staged < _count && _staged < Rows) {
+    const Row &r = at(_staged);
+    if (r.flight != head.flight) break;
+    memcpy(page + used, r.bytes, r.size); used += r.size; ++_staged;
+    if (r.bytes[2] == 'E') { _ending = true; break; }
+  }
+  put16(page + 18, used); page[20] = _ending; page[21] = W25N01GV_LOG_CHANNELS;
+  seal(page, Header);
+  _state = State::WriteEnable;
+}
 
-  if (erase) {
-    if (!format()) return false;
-    _segment = 0;
-    _cursorPage = segmentStartPage(0);
-    writeSegmentHeader(_segment, millis());
-    _cursorPage++;   // header page consumed
-  } else {
-    if (!findLatestSegment(_segment, _cursorPage)) {
-      // 全新设备：建段头
-      writeSegmentHeader(0, millis());
-      _cursorPage = segmentStartPage(0) + 1;
+// @brief 只在 BUSY 清零且 P-FAIL 为零时提交。新块代次以实际落盘为准。
+void W25N01GVLog::commit() {
+  _retries = 0;
+  if (_first) {
+    _last = _candidate;
+    _blocks[_last] = {++_generation, at(0).flight, at(0).startMs};
+  }
+  ++_pages; ++_page;
+  _written += _staged - (_ending ? 1 : 0);
+  if (_ending) --_queuedEnd;
+  _count -= _staged; _tail = (_tail + _staged) % W25N01GV_LOG_MAX_FRAMES;
+  _state = State::Idle;
+}
+
+// @brief 总线故障或可用空间耗尽时锁止记录。禁止在调度路径里复位外设或无限重试。
+void W25N01GVLog::fail() {
+  if (_inFlight) _flash.abortTransfer();
+  _inFlight = _ready = _active = false;
+  ++_errors; _dropped += _count - _queuedEnd;
+  _count = _queuedEnd = 0; _state = State::Idle;
+}
+
+// @brief 擦写失败放弃当前块，保留未确认的数据，下一次只在另一块重试。
+void W25N01GVLog::retryBlock() {
+  ++_bad; ++_errors;
+  const uint16_t b = _page / BlockPages;
+  // 保留块首索引，已成功写入的前缀仍能下载。连续异常时避免扫坏整圈。
+  _retired[b / 8] |= 1U << (b % 8);
+  if (++_retries >= 3) { fail(); return; }
+  _candidate = NoBlock; _scan = 0; _state = State::Choose;
+}
+
+// @brief 每轮最多推进一个状态。短 SPI 事务与整页 DMA 都分发起、查询两步。
+void W25N01GVLog::logService() {
+  if (!pending() || !_ready) return;
+  if (_state == State::Idle) {
+    _first = _last == NoBlock || _page % BlockPages == 0 ||
+             _blocks[_last].flight != at(0).flight;
+    _scan = 0; _candidate = NoBlock;
+    _state = _first ? State::Choose : State::Prepare;
+    return;
+  }
+  if (_state == State::Choose) {
+    // 优先空块，再取最老代次。禁止覆盖当前架次和最后一个有效块。
+    for (int n = 0; n < 16 && _scan < NoBlock; ++n, ++_scan) {
+      const uint16_t b = ((_last == NoBlock ? 0 : _last + 1) + _scan) % NoBlock;
+      const auto &block = _blocks[b];
+      if (_retired[b / 8] & (1U << (b % 8))) continue;
+      if (b == _last || block.flight == Reserved || block.flight == at(0).flight) continue;
+      if (_candidate == NoBlock || block.generation < _blocks[_candidate].generation) _candidate = b;
+      if (!block.generation) { _scan = NoBlock; break; }
     }
+    if (_scan < NoBlock) return;
+    if (_candidate == NoBlock || _generation == Reserved) { fail(); return; }
+    _page = _candidate * BlockPages;
+    _first = _eraseNeeded = true; _state = State::Prepare;
+    return;
   }
-
-  _head = _tail = _buffered = 0;
-  _written = 0;
-  _dropped = 0;
-  _pagesWritten = 0;
-  _frameCount = 0;
-  _prevTms = millis();
-  _lastPushMs = _prevTms;
-  memset(_prevPayload, 0, sizeof(_prevPayload));
-  _serviceBusy = false;
-  return true;
-}
-
-bool W25N01GVLog::pushRawFrame(const uint8_t *frame, uint16_t len)
-{
-  if (_buffered >= W25N01GV_LOG_MAX_FRAMES) {
-    _dropped++;
-    return false;
+  if (_state == State::Prepare) {
+    prepare(); _deadlineStart = millis(); return;
   }
-  memcpy(_ring[_head], frame, len);
-  _ringLen[_head] = len;
-  _head = (uint16_t)((_head + 1) % W25N01GV_LOG_MAX_FRAMES);
-  _buffered++;
-  _lastPushMs = millis();
-  return true;
-}
-
-bool W25N01GVLog::logPush(const uint8_t *payload)
-{
-  // ★ 全局帧序号（跨段/环形覆盖不重置）——导出 CSV 的 seq 列全局唯一
-  uint32_t seq = _globalSeq++;
-
-  uint8_t slot[W25N01GV_LOG_SFRAME_MAX];
-
-  if ((_frameCount % W25N01GV_LOG_I_INTERVAL) == 0) {
-    buildIFrame(slot, payload, seq);
-    if (!pushRawFrame(slot, W25N01GV_LOG_IFRAME_SIZE)) return false;
-  } else {
-    buildPFrame(slot, payload, seq);
-    if (!pushRawFrame(slot, W25N01GV_LOG_PFRAME_SIZE)) return false;
-  }
-  _frameCount++;
-
-  // update delta reference
-  memcpy(_prevPayload, payload, W25N01GV_LOG_PAYLOAD);
-  _prevTms = millis();
-  _lastPushMs = _prevTms;
-
-  return true;
-}
-
-// ---------------------------------------------------------------
-// flight segment control frames (S / E)
-// ---------------------------------------------------------------
-void W25N01GVLog::buildSFrame(uint8_t *dst, uint16_t segNum, const char *chNames)
-{
-  // ★ 固定长度 S 帧（W25N01GV_LOG_SFRAME_MAX）：通道名 pad 0x00，
-  //   工具端按固定长度切分（不依赖变长 \0 搜索，避免误命中 I/P 帧数据）
-  memset(dst, 0x00, W25N01GV_LOG_SFRAME_MAX);
-  dst[0] = W25N01GV_LOG_MAGIC0;
-  dst[1] = W25N01GV_LOG_MAGIC1;
-  dst[2] = W25N01GV_LOG_TYPE_S;
-  dst[3] = (uint8_t)(segNum & 0xFF);
-  dst[4] = (uint8_t)((segNum >> 8) & 0xFF);
-  uint32_t t = millis();
-  dst[5] = (uint8_t)(t & 0xFF);
-  dst[6] = (uint8_t)((t >> 8) & 0xFF);
-  dst[7] = (uint8_t)((t >> 16) & 0xFF);
-  dst[8] = (uint8_t)((t >> 24) & 0xFF);
-  // 通道名表（ASCII，截断到 CHNAME_MAX，剩余 pad 0x00）
-  uint16_t len = 0;
-  if (chNames) {
-    len = (uint16_t)strlen(chNames);
-    if (len > W25N01GV_LOG_CHNAME_MAX) len = W25N01GV_LOG_CHNAME_MAX;
-    memcpy(dst + 9, chNames, len);
-  }
-  // 帧尾 CRC（固定位置：SFRAME_MAX-2）
-  uint16_t crc = crc16_ccitt(dst, W25N01GV_LOG_SFRAME_MAX - 2);
-  dst[W25N01GV_LOG_SFRAME_MAX - 2] = (uint8_t)(crc & 0xFF);
-  dst[W25N01GV_LOG_SFRAME_MAX - 1] = (uint8_t)((crc >> 8) & 0xFF);
-}
-
-void W25N01GVLog::buildEFrame(uint8_t *dst, uint16_t segNum, uint32_t durMs, uint32_t frames)
-{
-  memset(dst, 0xFF, W25N01GV_LOG_EFRAME_SIZE);
-  dst[0] = W25N01GV_LOG_MAGIC0;
-  dst[1] = W25N01GV_LOG_MAGIC1;
-  dst[2] = W25N01GV_LOG_TYPE_E;
-  dst[3] = (uint8_t)(segNum & 0xFF);
-  dst[4] = (uint8_t)((segNum >> 8) & 0xFF);
-  dst[5] = (uint8_t)(durMs & 0xFF);
-  dst[6] = (uint8_t)((durMs >> 8) & 0xFF);
-  dst[7] = (uint8_t)((durMs >> 16) & 0xFF);
-  dst[8] = (uint8_t)((durMs >> 24) & 0xFF);
-  dst[9] = (uint8_t)(frames & 0xFF);
-  dst[10] = (uint8_t)((frames >> 8) & 0xFF);
-  dst[11] = (uint8_t)((frames >> 16) & 0xFF);
-  dst[12] = (uint8_t)((frames >> 24) & 0xFF);
-  uint16_t crc = crc16_ccitt(dst, W25N01GV_LOG_EFRAME_SIZE - 2);
-  dst[13] = (uint8_t)(crc & 0xFF);
-  dst[14] = (uint8_t)((crc >> 8) & 0xFF);
-}
-
-bool W25N01GVLog::logFlightSegmentStart(uint16_t segNum, const char *chNames)
-{
-  uint8_t slot[W25N01GV_LOG_SFRAME_MAX];
-  buildSFrame(slot, segNum, chNames);
-  return pushRawFrame(slot, W25N01GV_LOG_SFRAME_MAX);   // 固定长度
-}
-
-bool W25N01GVLog::logFlightSegmentEnd(uint16_t segNum, uint32_t durMs, uint32_t frames)
-{
-  uint8_t slot[W25N01GV_LOG_EFRAME_SIZE];
-  buildEFrame(slot, segNum, durMs, frames);
-  return pushRawFrame(slot, W25N01GV_LOG_EFRAME_SIZE);
-}
-
-void W25N01GVLog::advanceCursor()
-{
-  _cursorPage++;
-  _pagesWritten++;
-  // 段内写满 → 回绕到下一段（或段 0 覆盖）
-  uint32_t segPages = (uint32_t)W25N01GV_LOG_SEG_BLOCKS * W25N01GV_PAGES_PER_BLOCK;
-  uint32_t segBase = segmentStartPage(_segment);
-  if (_cursorPage >= segBase + segPages) {
-    _segment = (uint16_t)((_segment + 1) % segmentCount());
-    _cursorPage = segmentStartPage(_segment);
-    // 覆盖前擦除新段 + 写段头（含游标持久化，每段一次而非每帧）
-    if (!writeSegmentHeader(_segment, millis())) {
-      // 段头写失败（坏块）→ 跳段
-      _segment = (uint16_t)((_segment + 1) % segmentCount());
-      _cursorPage = segmentStartPage(_segment);
-      writeSegmentHeader(_segment, millis());
+  if (millis() - _deadlineStart > 100U) { fail(); return; }
+  if (!_inFlight) {
+    uint8_t cmd[4] = {0, 0, uint8_t(_page >> 8), uint8_t(_page)};
+    const uint8_t *bytes = cmd;
+    uint16_t length = 4;
+    switch (_state) {
+      case State::WriteEnable: cmd[0] = W25N_CMD_WRITE_ENABLE; length = 1; break;
+      case State::Erase: cmd[0] = W25N_CMD_BLOCK_ERASE; break;
+      case State::Load: bytes = _tx; length = W25N01GV_PAGE_SIZE + 3; break;
+      case State::Program: cmd[0] = W25N_CMD_PROG_EXECUTE; break;
+      default: cmd[0] = W25N_CMD_READ_STATUS; cmd[1] = W25N_REG_STATUS; length = 3; break;
     }
-    _cursorPage++;
+    _inFlight = _flash.startTransfer(bytes, length);
+    if (!_inFlight) fail();
+    return;
   }
-}
-
-void W25N01GVLog::flushPage()
-{
-#if W25N01GV_LOG_PACK_PAGE
-  // ★ 打包到页满或 ring 空（攒页判断在 logService 做）
-  uint16_t used = 0;
-  while (_buffered > 0 && used + _ringLen[_tail] <= W25N01GV_LOG_PAGE_DATA) {
-    memcpy(_pageBuf + used, _ring[_tail], _ringLen[_tail]);
-    used += _ringLen[_tail];
-    _tail = (uint16_t)((_tail + 1) % W25N01GV_LOG_MAX_FRAMES);
-    _buffered--;
-    _written++;
-  }
-  if (used == 0) return;   // 无数据（防御）
-#else
-  // ★ 每页 1 帧（稳定模式，见 W25N01GV_LOG_PACK_PAGE 注释）
-  uint16_t used = 0;
-  if (_buffered > 0) {
-    memcpy(_pageBuf, _ring[_tail], _ringLen[_tail]);
-    used = _ringLen[_tail];
-    _tail = (uint16_t)((_tail + 1) % W25N01GV_LOG_MAX_FRAMES);
-    _buffered--;
-    _written++;
-  }
-#endif
-  // 页尾 pad 0xFF
-  if (used < W25N01GV_LOG_PAGE_DATA) {
-    memset(_pageBuf + used, 0xFF, W25N01GV_LOG_PAGE_DATA - used);
-  }
-
-  // 跳过坏块页（★ 限 64 次防死循环——若整片都坏则放弃本次写入）
-  uint16_t skip = 0;
-  while (isBlockBad(_cursorPage)) {
-    advanceCursor();
-    if (++skip > W25N01GV_PAGES_PER_BLOCK) {
-      return;   // 连续 64 页坏块，放弃（设备已不可写）
-    }
-  }
-
-  _serviceBusy = true;
-  // ★ D-Cache 维护：H743 上 SPI 外设经 AHB 直读 SRAM（不经 CPU cache），
-  //   CPU 刚写入的页数据若还在 cache 里，SPI 会读到旧值。
-  //   每页写入前 Clean 页 buffer（2048B 大页必须，v1 小页碰巧没事）。
-  SCB_CleanDCache_by_Addr((uint32_t*)_pageBuf, W25N01GV_LOG_PAGE_DATA);
-  // 每页 1 帧时只写实际帧长（2048B 传输不稳定，95/51B 稳定）
-  uint16_t writeLen = W25N01GV_LOG_PACK_PAGE ? W25N01GV_LOG_PAGE_DATA : used;
-  bool ok = _flash.pageProgram(_cursorPage, _pageBuf, writeLen);
-  _serviceBusy = false;
-
-  if (ok) {
-    advanceCursor();
-  } else {
-    // 页编程失败 → 该块坏，标记并跳过（帧留在 ring，下 tick 重试新页）
-    markBlockBad(_cursorPage);
-    advanceCursor();
-  }
-}
-
-void W25N01GVLog::logService()
-{
-  if (_serviceBusy) return;
-
-  uint16_t budget = W25N01GV_LOG_MAX_WRITES;
-  uint32_t t0 = millis();
-  while (budget-- > 0 && _buffered > 0) {
-    // ★ 攒页判断：ring 占用 ≥ 半页（~20 帧）或 ring 满或空闲>200ms 才写，
-    //   否则等攒够再打包（页利用率高）。空闲冲刷保证记录停止后残余帧落盘。
-#if W25N01GV_LOG_PACK_PAGE
-    uint16_t halfPage = W25N01GV_LOG_PAGE_DATA / 2 / W25N01GV_LOG_PFRAME_SIZE;  // ~20
-    bool idle = (int32_t)(millis() - _lastPushMs) > 200;
-    if (_buffered < halfPage && _buffered < W25N01GV_LOG_MAX_FRAMES && !idle) {
-      break;   // 未攒够、ring 未满、非空闲 → 等
-    }
-#endif
-    flushPage();
-    // ★ 保护：单次 service 总耗时上限（页编程+擦除可能 100ms 级，
-    //   防止异常时拖死主循环触发 IWDG）
-    if ((int32_t)(millis() - t0) > 250) {
+  uint8_t status = 0;
+  const auto result = _flash.pollTransfer(status);
+  if (result == W25N01GV::Transfer::Pending) return;
+  if (result == W25N01GV::Transfer::Error) { fail(); return; }
+  _inFlight = false;
+  switch (_state) {
+    case State::WriteEnable: _state = State::CheckLatch; break;
+    case State::CheckLatch:
+      // 芯片掉线或写保护时不可把全零状态误判为编程成功。
+      if ((status & (W25N_SR3_BUSY | W25N_SR3_WEL)) != W25N_SR3_WEL) { fail(); return; }
+      _state = _eraseNeeded ? State::Erase : State::Load;
       break;
-    }
+    case State::Erase: _state = State::ErasePoll; break;
+    case State::ErasePoll:
+      if (status & W25N_SR3_BUSY) return;
+      if (status & W25N_SR3_EFAIL) { retryBlock(); return; }
+      _blocks[_candidate] = {}; _eraseNeeded = false; _state = State::WriteEnable; break;
+    case State::Load: _state = State::Program; break;
+    case State::Program: _state = State::ProgramPoll; break;
+    case State::ProgramPoll:
+      if (status & W25N_SR3_BUSY) return;
+      if (status & W25N_SR3_PFAIL) retryBlock();
+      else commit();
+      break;
+    default: fail(); break;
   }
 }
 
-bool W25N01GVLog::format()
-{
-  for (uint32_t block = 0; block < W25N01GV_BLOCK_COUNT; block++) {
-    logKickIwdg();  // ★ 2026-09-01 修复：每块喂狗（坏块超时路径可达 100ms+）
-    if (isBlockBad(block * W25N01GV_PAGES_PER_BLOCK)) continue;
-    _flash.eraseBlock(block * W25N01GV_PAGES_PER_BLOCK);
+// @brief 兼容原有的显式地面格式化命令。自动记录从不调用整片擦除。
+bool W25N01GVLog::format() {
+  if (busy() || !_flash.isPresent()) return false;
+  bool ok = true;
+  for (uint32_t page = 0; page < W25N01GV_TOTAL_PAGES; page += BlockPages) {
+#ifndef BFS_DISABLE_IWDG
+    kickIwdg();
+#endif
+    uint8_t spare[2];
+    if (!_flash.readSpare(page, spare, 2)) { ok = false; continue; }
+    if (spare[0] == 0xff && !_flash.eraseBlock(page)) ok = false;
   }
-  _cursorPage = 0;
-  _segment = 0;
-  _written = 0;
-  _dropped = 0;
-  _pagesWritten = 0;
-  _buffered = 0;
-  _head = _tail = 0;
-  _frameCount = 0;
-  return true;
+  return begin() && ok;
 }
 
-bool W25N01GVLog::debugReadPage(uint32_t page, uint8_t *buf, uint16_t len)
-{
-  return _flash.pageRead(page, buf, len);
+bool W25N01GVLog::debugReadPage(uint32_t page, uint8_t *buf, uint16_t len) {
+  return !busy() && _flash.pageRead(page, buf, len);
 }

@@ -255,3 +255,91 @@ bool W25N01GV::pageRead(uint32_t pageAddr, uint8_t *data, uint16_t len)
   _lastEcc = (readStatus() & W25N_SR3_ECC_MASK) >> W25N_SR3_ECC_SHIFT;
   return (_lastEcc != W25N_SR3_ECC_UNCORRECTABLE);
 }
+
+// @brief 飞行期独占 SPI3。短事务使用硬件 FIFO，页载荷走 DMA1 Stream0。
+// 该流按低优先级使用，不装中断、不屏蔽 IMU 中断；WS2812 使用 Stream6。
+// 复用 beginTransaction 配好的 SPI 分频、软件 NSS 与 8 bit 帧宽。
+bool W25N01GV::startTransfer(const uint8_t *bytes, uint16_t length) {
+#if defined(STM32H743xx) && defined(ARDUINO)
+  if (!_present || _transferLen || !length || (SPI3->CR1 & SPI_CR1_SPE)) return false;
+  const bool dma = length > 4;
+  if (dma) {
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(bytes);
+    if (length != W25N01GV_PAGE_SIZE + 3 || (addr & 31U) || addr < 0x24000000U ||
+        addr + length > 0x24080000U) return false;
+    __HAL_RCC_DMA1_CLK_ENABLE();
+    if (DMA1_Stream0->CR & DMA_SxCR_EN) return false;
+    SCB_CleanDCache_by_Addr(reinterpret_cast<uint32_t *>(addr), W25N01GV_PAGE_SIZE + 32);
+    DMA1->LIFCR = DMA_LIFCR_CFEIF0 | DMA_LIFCR_CDMEIF0 | DMA_LIFCR_CTEIF0 |
+                  DMA_LIFCR_CHTIF0 | DMA_LIFCR_CTCIF0;
+    DMAMUX1_Channel0->CCR = DMA_REQUEST_SPI3_TX;
+    DMA1_Stream0->PAR = reinterpret_cast<uintptr_t>(&SPI3->TXDR);
+    DMA1_Stream0->M0AR = addr;
+    DMA1_Stream0->NDTR = length;
+    DMA1_Stream0->FCR = 0;
+    DMA1_Stream0->CR = DMA_SxCR_MINC | DMA_SxCR_DIR_0;
+  }
+  _transferLen = length;
+  _savedCfg2 = SPI3->CFG2;
+  SPI3->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC | SPI_IFCR_OVRC | SPI_IFCR_UDRC |
+               SPI_IFCR_MODFC | SPI_IFCR_TIFREC | SPI_IFCR_SUSPC;
+  MODIFY_REG(SPI3->CFG2, SPI_CFG2_COMM, dma ? SPI_CFG2_COMM_0 : 0U);
+  MODIFY_REG(SPI3->CR2, SPI_CR2_TSIZE, length);
+  if (dma) {
+    SET_BIT(DMA1_Stream0->CR, DMA_SxCR_EN);
+    SET_BIT(SPI3->CFG1, SPI_CFG1_TXDMAEN);
+  }
+  select();
+  SET_BIT(SPI3->CR1, SPI_CR1_SPE);
+  if (!dma) {
+    for (uint16_t i = 0; i < length; ++i)
+      *reinterpret_cast<volatile uint8_t *>(&SPI3->TXDR) = bytes[i];
+  }
+  SET_BIT(SPI3->CR1, SPI_CR1_CSTART);
+  return true;
+#else
+  (void)bytes; (void)length;
+  return false;
+#endif
+}
+
+// @brief 只读一次硬件状态。DMA 计数清零并不意味着 SPI 最后一位已经发完。
+W25N01GV::Transfer W25N01GV::pollTransfer(uint8_t &lastByte) {
+#if defined(STM32H743xx) && defined(ARDUINO)
+  const uint32_t sr = SPI3->SR;
+  if (!_transferLen || (sr & (SPI_SR_OVR | SPI_SR_UDR | SPI_SR_MODF | SPI_SR_TIFRE)))
+    return Transfer::Error;
+  if (_transferLen > 4) {
+    const uint32_t dma = DMA1->LISR;
+    if (dma & (DMA_LISR_TEIF0 | DMA_LISR_DMEIF0)) return Transfer::Error;
+    if (!(dma & DMA_LISR_TCIF0) || (DMA1_Stream0->CR & DMA_SxCR_EN)) return Transfer::Pending;
+  }
+  if (!(sr & SPI_SR_EOT)) return Transfer::Pending;
+  if (_transferLen <= 4) {
+    for (uint16_t i = 0; i < _transferLen; ++i)
+      lastByte = *reinterpret_cast<volatile uint8_t *>(&SPI3->RXDR);
+  }
+  abortTransfer();
+  return Transfer::Done;
+#else
+  (void)lastByte;
+  return Transfer::Error;
+#endif
+}
+
+// @brief 正常完成与故障退出共用。只撤销日志器启动的传输，恢复同步读所需的配置。
+void W25N01GV::abortTransfer() {
+#if defined(STM32H743xx) && defined(ARDUINO)
+  if (!_transferLen) return;
+  deselect();
+  CLEAR_BIT(SPI3->CR1, SPI_CR1_SPE);
+  if (_transferLen > 4) {
+    CLEAR_BIT(SPI3->CFG1, SPI_CFG1_TXDMAEN);
+    CLEAR_BIT(DMA1_Stream0->CR, DMA_SxCR_EN);
+  }
+  SPI3->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC | SPI_IFCR_OVRC | SPI_IFCR_UDRC |
+               SPI_IFCR_MODFC | SPI_IFCR_TIFREC | SPI_IFCR_SUSPC;
+  SPI3->CFG2 = _savedCfg2;
+  _transferLen = 0;
+#endif
+}

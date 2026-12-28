@@ -84,8 +84,11 @@ static constexpr int kPosVelFloatCount = 8;
 // 帧长 = 1(帧头 0xAA) + N×4(float32 小端) + 1(帧尾 0x55)
 static constexpr int kPosVelFrameLen = 1 + kPosVelFloatCount * 4 + 1;
 
-// 调试用黑匣子强制记录超时（datalog 命令置位，handleFlashService 超时复位）
+// 调试用黑匣子强制记录超时（datalog 命令置位，DataLog 超时复位）
 static uint32_t s_dbgLogUntil = 0;
+static bool s_dbgLogCsv = false;
+static uint32_t s_flashMaxUs = 0;
+static uint32_t s_flashTotalUs = 0;
 // 诊断计数：logService 调用次数（flash stat 显示，验证后台任务是否在跑）
 static uint32_t s_flashServiceCount = 0;
 // 诊断计数：logPush 调用次数（验证黑匣子产帧是否进入 ring）
@@ -195,9 +198,9 @@ static const BlackboxChannel kBbChannels[] = {
 };
 #define BB_CHANNEL_COUNT (sizeof(kBbChannels) / sizeof(kBbChannels[0]))
 
-// ★ 2026-08-09：段通道名提供者——S 帧随段头写入段起始页
-// （flashLog.setSegmentNameProvider 注册；旧 logFlightSegmentStart 随解锁
-//   游标写入、远离段头，导出读不到通道名的缺陷由此修复）
+// CSV 保持旧 13 列。NAND 另存导航、模式、ADC 电压与健康标志。
+static const char kFlashExtraNames[] = ",alt_fu_m,vel_n_ms,vel_e_ms,vel_up_ms,flight_mode,bat_voltage_v,imu_flags,armed";
+static_assert(BB_CHANNEL_COUNT + 8 == W25N01GV_LOG_CHANNELS, "NAND channel mismatch");
 const char *bbSegmentNames()
 {
   static char s_names[W25N01GV_LOG_CHNAME_MAX + 1];
@@ -209,7 +212,8 @@ const char *bbSegmentNames()
       while (*n && pos < W25N01GV_LOG_CHNAME_MAX) s_names[pos++] = *n++;
       if (i < BB_CHANNEL_COUNT - 1 && pos < W25N01GV_LOG_CHNAME_MAX) s_names[pos++] = ',';
     }
-    s_names[pos] = '\0';
+    if (pos + sizeof(kFlashExtraNames) > sizeof(s_names)) return nullptr;
+    memcpy(s_names + pos, kFlashExtraNames, sizeof(kFlashExtraNames));
     s_built = true;
   }
   return s_names;
@@ -1572,35 +1576,32 @@ void handleTelemetry()
 }
 
 /**
- * @brief 黑匣子记录任务（200Hz）：通道表 → Serial3 CSV + Flash 环形缓冲双写
- *
- * 数据源 = `kBbChannels[]`（唯一事实源，13 通道：姿态/角速率/执行器指令/油门/目标姿态）。
- * 边沿语义：`loggingActive` 上升沿开段（`#LOG_START` + `#FIELDS` 列名），下降沿写
- * `#LOG_END` 与 Flash E 帧。`loggingActive = isDatalogging || dbgLogging`，其中
- * `dbgLogging` 由 DBG `datalog <s>` 强制置位并带超时——不能直接改 `isDatalogging`，
- * 它每帧被 flight_control 按真实解锁状态覆盖。
- * @note Flash 侧只 `logPush()` 入环形缓冲（非阻塞），真正写 NAND 在
- *       `handleFlashService()`；`kbBc*` 通道数改动需同步 GCS `blackbox.py` 的 S 帧推导。
+ * @brief 解锁自动记录，锁定收尾。独立台架倒计时不改动飞控解锁状态。
+ * @details 200 Hz 采样只做 RAM 入队。Serial3 保持原有格式，缓冲不足时跳过整行。
+ * @frame 固件机体系 {A} 姿态、NED 惯性系 {I} 导航，导出垂速向上为正，见 MOD-002 §0。
+ * @units ms、deg、deg/s、m、m/s、V
  */
 void handleDataLogging()
 {
-  // 记录使能 = 真实解锁 OR 调试强制（datalog 命令，不受 flight_control 每帧覆盖）
-  // 注意：不能直接改 isDatalogging（flight_control.cpp:89 每帧用 inputs.is_unlocked 覆盖），
-  // 用独立调试标志 + 超时
-  bool dbgLogging = (s_dbgLogUntil != 0 && (int32_t)(millis() - s_dbgLogUntil) < 0);
-  bool loggingActive = isDatalogging || dbgLogging;
-
-  static bool wasLogging = false; // 记录上一次调用时的状态
-  static uint32_t segmentId = 0;  // 飞行段编号（从 1 开始）
-  static uint32_t segmentStartTms = 0;
-
-  const unsigned long currentTime = millis();
+  const uint32_t currentTime = millis();
+  if (isDatalogging || int32_t(currentTime - s_dbgLogUntil) >= 0) s_dbgLogUntil = 0;
+  const bool dbgLogging = s_dbgLogUntil != 0;
+  const bool loggingActive = isDatalogging || dbgLogging;
+  const bool sendCsv = isDatalogging || (dbgLogging && s_dbgLogCsv);
+  static bool wasLogging = false, wasCsv = false, wasDebug = false;
+  static uint32_t segmentId = 0;
+  // 台架倒计时期间发生真实解锁，先收尾，避免把试验数据混入新架次。
+  if (wasDebug && isDatalogging) {
+    flashLog.endFlight();
+    wasLogging = wasCsv = false;
+  }
+  if (loggingActive && !wasLogging) flashLog.startFlight();
+  wasDebug = dbgLogging;
 
   // —— 检测开始：false → true（飞行段开始）——
-  if (loggingActive && !wasLogging)
+  if (sendCsv && !wasCsv && Serial3.availableForWrite() >= 256)
   {
     segmentId++;
-    segmentStartTms = currentTime;
 
     // Serial3 段头 + 列名（从通道表生成）
     Serial3.print(F("#LOG_START,segment="));
@@ -1613,21 +1614,30 @@ void handleDataLogging()
       Serial3.print(kBbChannels[i].name);
     }
     Serial3.println();
-
-    // ★ 2026-08-09：Flash S 帧改由段头写入自动携带（setSegmentNameProvider，
-    //   随段头拼进段起始页）——此处不再单独写（旧实现写游标位、远离段头）
+    wasCsv = true;
   }
 
   // —— 正常数据输出 ——
   if (loggingActive)
   {
-    // 通道表遍历：组装 payload（Flash 双写）+ Serial3 CSV（非调试强制模式）
-    static float d[BB_CHANNEL_COUNT];   // static: 避免大栈
+    // Serial3 与板载记录共用同一拍的 13 个原始字段。
+    static float d[W25N01GV_LOG_CHANNELS];
     for (uint8_t i = 0; i < BB_CHANNEL_COUNT; i++) {
       d[i] = kBbChannels[i].get() * kBbChannels[i].scale;
     }
 
-    if (!dbgLogging)   // 调试强制模式跳过 Serial3（避免洪水）
+    if (flashLog.ready() && flashLog.enabled()) {
+      d[13] = estimated_height;
+      d[14] = INS_GNSS_Packet.velocity_north;
+      d[15] = INS_GNSS_Packet.velocity_east;
+      d[16] = -INS_GNSS_Packet.velocity_down;
+      d[17] = static_cast<uint8_t>(g_current_flight_mode);
+      d[18] = bat_voltage_mv * 0.001f;
+      d[19] = g_imu_health_flags;
+      d[20] = g_is_unlocked ? 1.0f : 0.0f;
+      if (flashLog.logPush(d)) ++s_flashPushCount;
+    }
+    if (sendCsv && wasCsv && Serial3.availableForWrite() >= 256)
     {
       for (uint8_t i = 0; i < BB_CHANNEL_COUNT; i++) {
         if (i) Serial3.print(F(","));
@@ -1635,30 +1645,17 @@ void handleDataLogging()
       }
       Serial3.println();
     }
-
-    // ★ 2026-11-10 黑匣子禁用：不再往 Flash 缓冲入队。
-    //   地面站 Serial3 CSV 仍照常输出，黑匣子由地面站兜底。
-    //   原逻辑：if (flash.isPresent()) { s_flashPushCount++; flashLog.logPush(d); }
-    (void)s_flashPushCount;
   }
-
-  // —— 检测结束：true → false（飞行段结束）——
-  if (!loggingActive && wasLogging)
+  if (!loggingActive && wasLogging) flashLog.endFlight();
+  if (!sendCsv && wasCsv && Serial3.availableForWrite() >= 96)
   {
     Serial3.print(F("#LOG_END,segment="));
     Serial3.print(segmentId);
     Serial3.print(F(",t_ms="));
     Serial3.println(currentTime);
     for (int i = 0; i < 10; i++) Serial3.println();
-
-    // Flash E 帧（飞行段尾）
-    if (flash.isPresent()) {
-      flashLog.logFlightSegmentEnd((uint16_t)segmentId,
-                                   (uint32_t)(currentTime - segmentStartTms),
-                                   0);   // 帧数由导出工具统计
-    }
+    wasCsv = false;
   }
-
   wasLogging = loggingActive; // 更新边沿检测状态
 }
 
@@ -2437,47 +2434,19 @@ void handleStatusLedTask()
   }
 }
 
-/**
- * @brief Flash 黑匣子后台写任务（低优先级）
- *
- * 每 tick 调用 flashLog.logService()（内部预算 W25N01GV_LOG_MAX_WRITES 帧），
- * 从 RAM 环形缓冲批量写页到 NAND。页编程 ~0.7ms/页，2 页 = 1.4ms 阻塞，
- * 对 100Hz 任务（10ms 周期）占 14% —— 可接受（CAN_RX_MAX_PER_TICK 同款预算模式）。
- */
-/**
- * @brief Flash 黑匣子后台写任务（100Hz）：把环形缓冲落盘到 W25N01GV
- *
- * 与 CAN 的互斥：写页期间置 `s_flashWriting`，并在**实际写了页**之后把
- * `s_flashWritingUntil` 推到 `now+50ms`，`handleCANBus()` 在这段时间内直接返回。
- * @note 每 tick 刷新窗口 = 窗口永不过期 → CAN 遥测被永久关闭（2026-09-01 BLOCKER），
- *       因此只能用 pagesWritten() 变化来判定“真的写过”。
- */
+/** @brief 每次至多处理一个 SPI 状态，整页传输由 DMA 完成。 */
 void handleFlashService()
 {
-  // 调试黑匣子强制记录超时自动复位（datalog 命令；不动 isDatalogging，
-  // 它由 flight_control 每帧按真实解锁状态维护）
-  if (s_dbgLogUntil != 0 && (int32_t)(millis() - s_dbgLogUntil) >= 0)
-  {
-    s_dbgLogUntil = 0;
-  }
-
-  // ★ 2026-11-10 用户指令：禁用黑匣子页写。任务保留在调度表里（删任务会扰动调度序列），
-  //   这里直接返回，不调用 flashLog.logService()，从而不产生任何 SPI NAND 擦除/编程。
-  (void)s_flashServiceCount;
-  return;
-  // ★ Flash 写页互斥：写页 + 之后 50ms 跳过 CAN（MCP2515 需足够时间恢复，
-  //   否则超时 reset → SPI2 OVR 卡死）。每 200ms 写 1 页，跳 50ms CAN 可接受。
-  //   ★ 2026-09-01 修复（BLOCKER）：原实现每 tick（100Hz）无条件刷新互斥窗口
-  //   → 50ms 窗口永不过期 → handleCANBus 的跳过条件恒真 → CAN 遥测永久关闭。
-  //   仅在实际写了页（pagesWritten 变化）时才刷新窗口。
-  const uint32_t pagesBefore = flashLog.pagesWritten();
-  s_flashWriting = true;
+  // 不在空转主循环反复查询同一次 DMA / NAND。软限速只影响记录进度。
+  static uint32_t previous = 0;
+  const uint32_t before = micros();
+  if (before - previous < 40U) return;
+  previous = before;
   flashLog.logService();
-  if (flashLog.pagesWritten() != pagesBefore)
-  {
-    s_flashWritingUntil = millis() + 50;
-  }
-  s_flashWriting = false;
+  ++s_flashServiceCount;
+  const uint32_t elapsed = micros() - before;
+  s_flashTotalUs += elapsed;
+  if (elapsed > s_flashMaxUs) s_flashMaxUs = elapsed;
 }
 
 /**
@@ -3298,7 +3267,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG]   ubxcfg nmtalker <gp|gl|gn|ga|gb|none> - 主 talker"));
         serial.println(F("[DBG]   ubxcfg nmfilter <on|off> - NMEA 输出滤波"));
         serial.println(F("[DBG]   ubxcfg proto <ubx|nmea|both> - 串口输出协议掩码"));
-        serial.println(F("[DBG]   datalog <secs>    - force blackbox logging N seconds"));
+        serial.println(F("[DBG]   datalog <secs> [csv] - bench record, optional Serial3"));
         serial.println(F("[DBG]   flash <export|...> - blackbox flash ops"));
         serial.println(F("[DBG]   magcal            - 磁力计椭球标定状态（型号/采样/参数/引导进度）"));
         serial.println(F("[DBG]   magcal guided     - 大疆式两圈引导校准（水平一圈→机头朝下一圈，自动拟合）"));
@@ -3514,10 +3483,15 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       else if (strncmp(line, "datalog", 7) == 0) {
         // 强制黑匣子记录 N 秒（异步：置位调试标志后返回，超时自动复位）。
         // 不直接改 isDatalogging（flight_control 每帧覆盖）；handleDataLogging
-        // 用独立调试标志判断。验证 Flash 双写链路用。
+        // 可附加 csv 以对照相同串口负荷。
         int secs;
         if (sscanf(line + 7, "%d", &secs) == 1) {
           secs = constrain(secs, 1, 60);
+          if (g_is_unlocked || flashLog.busy()) {
+            serial.println(F("[DBG] datalog refused: armed or busy"));
+            return;
+          }
+          s_dbgLogCsv = strstr(line, " csv") != nullptr;
           s_dbgLogUntil = millis() + (unsigned long)secs * 1000;
           serial.print(F("[DBG] datalog forced ON for "));
           serial.print(secs);
@@ -5252,6 +5226,16 @@ void debugTim4Dump(Uart &serial)
 // ========================================================================
 void debugFlashCommand(Uart &serial, char *args)
 {
+  if (flashLog.busy() && strcmp(args, "stat") != 0) {
+    serial.println(F("[DBG] flash busy"));
+    return;
+  }
+  if (!strcmp(args, "on") || !strcmp(args, "off")) {
+    flashLog.enable(!strcmp(args, "on"));
+    s_flashTotalUs = s_flashMaxUs = 0;
+    serial.println(flashLog.enabled() ? F("[DBG] log on") : F("[DBG] log off (RAM)"));
+    return;
+  }
   if (strncmp(args, "id", 2) == 0) {
     serial.print(F("[DBG] Flash JEDEC ID: 0x"));
     serial.print(flash.manufacturerId(), HEX);
@@ -5277,6 +5261,12 @@ void debugFlashCommand(Uart &serial, char *args)
   else if (strncmp(args, "stat", 4) == 0) {
     serial.print(F("[DBG] present="));
     serial.println(flash.isPresent() ? F("YES") : F("NO"));
+    serial.print(F("[DBG] ready=")); serial.print(flashLog.ready());
+    serial.print(F(" enabled=")); serial.print(flashLog.enabled());
+    serial.print(F(" errors=")); serial.print(flashLog.errors());
+    serial.print(F(" generation=")); serial.print(flashLog.generation());
+    serial.print(F(" maxStepUs=")); serial.print(s_flashMaxUs);
+    serial.print(F(" stepSumUs=")); serial.println(s_flashTotalUs);
     serial.print(F("[DBG] cursorPage="));
     serial.println(flashLog.cursorPage());
     serial.print(F("[DBG] segment="));
@@ -5322,76 +5312,53 @@ void debugFlashCommand(Uart &serial, char *args)
       serial.println(F("[DBG] usage: flash dump <page>"));
     }
   }
-  else if (strncmp(args, "test", 4) == 0) {
-      // ★ 2026-09-01 修复：写读回测含页编程，解锁态拒绝（同 erase）
-      if (g_is_unlocked) {
-        serial.println(F("[DBG] test refused while UNLOCKED (page program stalls scheduler)"));
-      } else {
-    serial.println(F("[DBG] write-readback test..."));
-    serial.flush();
-    // 写 5 帧（用递增 payload）到当前游标
-    uint8_t payload[W25N01GV_LOG_PAYLOAD];
-    for (int i = 0; i < 5; i++) {
-      for (uint16_t j = 0; j < sizeof(payload); j++) payload[j] = (uint8_t)(i * 31 + j);
-      serial.print(F("[DBG] push#"));
-      serial.println(i);
-      serial.flush();
+  else if (strcmp(args, "test") == 0) {
+    if (!flashLog.startFlight()) { serial.println(F("[DBG] flash unavailable")); return; }
+    float payload[W25N01GV_LOG_CHANNELS] = {};
+    for (int i = 0; i < 5; ++i) {
+      payload[0] = millis(); payload[12] = float(i);
       flashLog.logPush(payload);
-      serial.print(F("[DBG] pushed ok, buffered="));
-      serial.println(flashLog.buffered());
-      serial.flush();
     }
-    serial.print(F("[DBG] pushed 5 frames, buffered="));
-    serial.println(flashLog.buffered());
-    serial.flush();
-    // 手动 service 一次写光（测试用，正常由 handleFlashService 后台写）
-    for (int s = 0; s < 5; s++) {
-      serial.print(F("[DBG] service#"));
-      serial.print(s);
-      serial.flush();
-      flashLog.logService();
-      serial.print(F(" pages="));
-      serial.print(flashLog.pagesWritten());
-      serial.print(F(" buffered="));
-      serial.print(flashLog.buffered());
-      serial.print(F(" progErr="));
-      serial.println(flash.lastProgError());
-      serial.flush();
+    flashLog.endFlight();
+    serial.println(F("[DBG] queued 5 test frames; verify with flash stat/export"));
+  }
+  else if (!strncmp(args, "index ", 6)) {
+    unsigned start = 0;
+    if (sscanf(args + 6, "%u", &start) != 1 || start >= W25N01GV_BLOCK_COUNT) return;
+    for (unsigned b = start; b < start + 32 && b < W25N01GV_BLOCK_COUNT; ++b) {
+      const auto &block = flashLog.block(b);
+      if (!block.generation || block.flight == W25N01GVLog::Reserved) continue;
+      serial.print(F("[DBG] block=")); serial.print(b);
+      serial.print(F(" gen=")); serial.print(block.generation);
+      serial.print(F(" flight=")); serial.print(block.flight);
+      serial.print(F(" tms=")); serial.println(block.startMs);
     }
-    serial.print(F("[DBG] after service: written="));
-    serial.println(flashLog.written());
-    serial.print(F("[DBG] buffered="));
-    serial.println(flashLog.buffered());
-    // 读回最后写入页验证 magic（v2: 页内多帧，检查页首帧）
-    if (flashLog.written() > 0) {
-      uint32_t page = flashLog.cursorPage() - 1;
-      static uint8_t buf[W25N01GV_PAGE_SIZE];   // static: 避免栈溢出
-      bool ok = flashLog.debugReadPage(page, buf, sizeof(buf));
-      serial.print(F("[DBG] readback page="));
-      serial.print(page);
-      serial.print(F(" ok="));
-      serial.println(ok ? F("YES") : F("NO"));
-      if (ok) {
-        serial.print(F("[DBG] magic=0x"));
-        serial.print(buf[0], HEX);
-        serial.print(buf[1], HEX);
-        serial.print(F(" type="));
-        serial.println(buf[2], HEX);   // 0x49=I 0x50=P
-      }
-    }
-      }  // else (!unlocked)
+    serial.println(F("[DBG] index end"));
   }
   else if (strncmp(args, "findseg", 7) == 0) {
+    if (flashLog.lastBlock() != W25N01GVLog::NoBlock) {
+      const auto &last = flashLog.block(flashLog.lastBlock());
+      uint16_t first = flashLog.lastBlock();
+      for (uint16_t b = 0; b < W25N01GV_BLOCK_COUNT; ++b) {
+        const auto &block = flashLog.block(b);
+        if (block.flight == last.flight && block.generation < flashLog.block(first).generation) first = b;
+      }
+      serial.print(F("[DBG] seg=")); serial.print(last.flight);
+      serial.print(F(" page=")); serial.print(first * W25N01GV_PAGES_PER_BLOCK);
+      serial.print(F(" tms=")); serial.println(last.startMs);
+      return;
+    }
+    constexpr uint32_t legacySegmentBlocks = 32;
     // 扫描所有段头，返回最新有效段的起始页（导出工具自动定位用）
     // 输出格式: [DBG] seg=<n> page=<startPage> tms=<startTms>
-    uint8_t hdr[W25N01GV_LOG_SEG_HDR_SIZE];
+    uint8_t hdr[16];
     int16_t lastSeg = -1;
     uint32_t lastPage = 0, lastTms = 0;
-    uint16_t segCount = W25N01GV_BLOCK_COUNT / W25N01GV_LOG_SEG_BLOCKS;
+    uint16_t segCount = W25N01GV_BLOCK_COUNT / legacySegmentBlocks;
     for (uint16_t s = 0; s < segCount; s++) {
-      uint32_t page = (uint32_t)s * W25N01GV_LOG_SEG_BLOCKS * W25N01GV_PAGES_PER_BLOCK;
+      uint32_t page = (uint32_t)s * legacySegmentBlocks * W25N01GV_PAGES_PER_BLOCK;
       if (flashLog.debugReadPage(page, hdr, sizeof(hdr)) &&
-          hdr[0] == W25N01GV_LOG_MAGIC0 && hdr[1] == W25N01GV_LOG_MAGIC1) {
+          hdr[0] == 0xaa && hdr[1] == 0x55) {
         // 段头校验（简单：只查 magic + seg 匹配）
         uint16_t sSeg = (uint16_t)hdr[2] | ((uint16_t)hdr[3] << 8);
         if ((sSeg % segCount) == s) {

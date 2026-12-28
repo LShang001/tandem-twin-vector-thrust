@@ -152,7 +152,7 @@ def _extract_pass(data: bytes):
 
 def decode_frames(frames):
     """I/P 差分还原 + S/E 段切分。返回 (rows, segments, columns)
-    rows: [(seq, t_ms, vals[22], seg)]；segments: [{num,start_tms,dur_ms,frames,columns}]"""
+    rows: [(seq, t_ms, vals, seg)]；segments: [{num,start_tms,dur_ms,frames,columns}]"""
     rows = []
     N_F = _N_F
     ref = [0.0] * N_F
@@ -173,8 +173,10 @@ def decode_frames(frames):
                 N_F = len(names)   # ★ 2026-08-09 动态通道数（与 extract_frames 同步）
                 ref = [0.0] * N_F
             cur_seg = seg_num
-            segments.append({'num': seg_num, 'start_tms': t_ms,
-                             'dur_ms': 0, 'frames': 0, 'columns': list(names)})
+            # UGL3 每个物理块重复通道表，同一架次的续块沿用首次起始时间。
+            if not segments or (segments[-1]['num'], segments[-1]['start_tms']) != (seg_num, t_ms):
+                segments.append({'num': seg_num, 'start_tms': t_ms,
+                                 'dur_ms': 0, 'frames': 0, 'columns': list(names)})
         elif typ == TYPE_E:
             seg_num = struct.unpack('<H', f[3:5])[0]
             dur_ms = struct.unpack('<I', f[5:9])[0]
@@ -188,7 +190,7 @@ def decode_frames(frames):
             vals = list(struct.unpack(f'<{N_F}f', f[9:9 + N_F * 4]))
             ref = vals
             ref_t = t_ms
-            rows.append((0, t_ms, vals, cur_seg))
+            rows.append((struct.unpack_from('<H', f, 3)[0], t_ms, vals, cur_seg))
         elif typ == TYPE_P:
             dt = struct.unpack('<h', f[5:7])[0]
             t_ms = ref_t + dt
@@ -199,7 +201,7 @@ def decode_frames(frames):
             vals.append(ref[N_F - 1])
             ref = vals
             ref_t = t_ms
-            rows.append((0, t_ms, vals, cur_seg))
+            rows.append((struct.unpack_from('<H', f, 3)[0], t_ms, vals, cur_seg))
 
     for sg in segments:
         sg['frames'] = max(sg['frames'], sum(1 for r in rows if r[3] == sg['num']))

@@ -1,79 +1,36 @@
-# W25N01GV
+# W25N01GV 板载飞行日志
 
-Winbond **W25N01GV** 1Gbit SPI NAND Flash driver + sequential log layer for
-**stm32duino** (STM32 Arduino core), usable on any platform with SPI.
+UniGNC 在解锁时自动开始记录，上锁后把结束标记和最后一页排入写队列。每次飞行生成独立编号。正常记录不依赖地面站或数传连接。Serial3 保留原有 13 列 CSV 输出。
 
-## Why a custom driver
+## 硬件与时序
 
-1. Winbond publishes **no MCU driver** for SPI NAND (their "Software and
-   Drivers" downloads require an account and are not MCU driver code).
-2. The only Arduino candidate (squaresausage/WinbondW25N) has fatal defects:
-   never enables ECC, no bad-block handling, hard-coded global SPI, blocking
-   WIP waits with 15ms timeout, and a tx-buffer-corruption bug.
+- H743 使用 SPI3，PB2 为 MOSI，PC11 为 MISO，PC10 为 SCK，PA15 手动片选。页传输独占 DMA1 Stream0，DMAMUX1 Channel0 使用 SPI3_TX。状态灯使用 Stream6。页缓冲放在可访问的 D1 SRAM，传输前清理 D-Cache。
+- DataLog 名义 200 Hz，只在 RAM 中封帧。主循环等到就绪任务都已处理且 TIM8 处于前半周期时才推进写入。最短服务间隔为 40 µs。每步最多发起或查询一笔 SPI 事务、检查 16 个候选块或组装一页。擦除和编程都分步检查忙标志。飞行路径不等待 DMA 完成，不调用同步读写函数。
+- 队列可容纳 96 条记录，末尾为结束帧预留空间。每页最多 18 条记录。页编程成功后才计入 written。擦写失败在另一块重试，连续三次失败、单页超时或没有可用空间时停录并计错。调试命令 flash stat 报告 ready、enabled、errors、buffered、written、dropped、pagesWritten、maxStepUs 和 stepSumUs。后两项包含测量期间的中断耗时，不含主循环准入检查。flash on 和 flash off 只改变 RAM 中的使能位，并清零这两个时间统计量。
+- 上锁后待 busy=NO 且 buffered=0 再断电。突发断电可能丢失 RAM 队列和写入中的页。启动时只读块首，按最大有效代次恢复架次编号，下次使用新块。无法识别的非空块、旧日志块和厂坏块均跳过。旧格式数据仍可按物理页导出。
 
-## Features
+## 记录与空间回收
 
-- **Command layer** (`W25N01GV`): JEDEC ID check, block erase, page program,
-  page read with **ECC status** (SR3), busy-polling with timeout.
-- **Write-protection handling**: clears SR1 BP bits (default = all blocks
-  write-protected; page program fails with P-FAIL otherwise).
-- **ECC enabled by default** (power-on ECC_E=1); uncorrectable ECC errors are
-  reported per read.
-- **Log layer** (`W25N01GVLog`): RAM ring buffer + background page writes with
-  per-tick budget (`W25N01GV_LOG_MAX_WRITES`), sequential cursor, **cursor
-  persistence** across power cycles (super page), **bad-block skip** (whole
-  block skipped on P-FAIL / uncorrectable ECC).
-- Frame format: `magic(0xAA55) + seq(4) + t_ms(4) + payload(84) + CRC8`.
+每块 64 页，每页 2048 字节。新架次另开块，续块沿用架次号。优先使用空块，然后按最早写入代次逐块覆盖，保护当前架次和最后一个有效块。最老架次可能只剩后半段，导出时查验首序号、结束标志和样本总数。全部空间由单一超长架次占用时停止记录。128 MiB 在所有块可用、连续写满、每秒 200 帧时的理论上限约 98 分钟。短架次、坏块和保留的旧数据会减少留存时间。
 
-## Quick start
+UGL3 页头共 24 字节，小端顺序为魔数 UGL3、块代次 u32、架次 u32、起始毫秒 u32、物理页 u16、有效字节数 u16、结束标志 u8、通道数 u8、CRC16 u16。每块第一页含 S 通道表。I 帧含低 16 位样本序号、设备毫秒时间戳和 21 个 float。每 65,536 帧序号正常回绕。E 帧记录时长和请求样本数。页头与各帧独立使用 CRC16-CCITT-FALSE。旧的差分 P 帧仅供历史数据解码。
 
-```cpp
-#include <W25N01GV.h>
-#include <W25N01GV_log.h>
+除原有 13 列外还记录融合高度、北向/东向/向上速度、模式、ADC 电压、IMU 健康标志和解锁状态。摆角为指令值。时间分析优先使用整数 frame_t_ms，时间原点为本次上电。试验命令 datalog 10 csv 在锁定台架记录 10 秒并同步发送 Serial3，不能用于证明真实解锁链路或实飞性能。
 
-// SPI3 on WeAct H743: PB2=MOSI, PC11=MISO, PC10=SCK, PA15=CS
-// NOTE: SSEL omitted (NC) — hardware NSS conflicts with manual CS control
-SPIClass FLASH_SPI(PB2, PC11, PC10);
-W25N01GV flash(FLASH_SPI, PA15);
-W25N01GVLog flashLog(flash);
+## 按架次导出
 
-void setup() {
-  flash.begin();        // verify JEDEC ID + clear write protection
-  flashLog.begin();     // resume cursor from super page
-}
+在仓库根执行。先断开动力、保持上锁并关闭占用串口的程序。使用实际 CH343 调试口，当前固件的 Serial8 为 4,000,000 baud。导出期间会进入 DBG 并同步读取页面，影响任务时序，只用于地面。示例中的 COM3 和架次号需按实际列表选择。
 
-// fast task (e.g. 200Hz): copy frame into ring buffer (never blocks)
-void fastTask() {
-  uint8_t payload[W25N01GV_LOG_PAYLOAD];
-  // ... fill payload ...
-  flashLog.logPush(payload);
-}
-
-// low-priority task (e.g. 100Hz): flush ring to NAND (bounded budget)
-void lowPrioTask() {
-  flashLog.logService();
-}
+```powershell
+py -3.12 TandemVec_FCS/GCS/server/nand_log.py --port COM3
+py -3.12 TandemVec_FCS/GCS/server/nand_log.py --port COM3 --flight 5 --out tmp/flight5.csv
+py -3.12 TandemVec_FCS/GCS/server/nand_log.py --raw tmp/flight5.bin --out tmp/flight5-recheck.csv
 ```
 
-## Wiring (SPI3)
+保留同名原始 .bin 和全量 CSV。完整记录退出码为 0。未收尾或有丢帧时仍保存可解析数据并返回非零。遇到校验错误会停止并保留原始数据，未完成的 CSV 以 .part 结尾。已有文件不会覆盖。LinkHub 的按页预览可能降采样，跨圈或定量分析请用上述按架次导出。
 
-| Signal | MCU pin |
-|---|---|
-| MOSI | PB2 |
-| MISO | PC11 |
-| SCK  | PC10 |
-| CS   | PA15 (manual, software NSS) |
-| VDD  | 3.3V |
-| GND  | GND |
+固件还有 flash index 0 等只读查询，每次列出从指定块开始的 32 个物理块中的有效记录。flash findseg 返回最新架次的第一个可读块。请勿使用全片擦除命令来导出数据。
 
-## Known limitations
+## 许可
 
-- Blocking busy-polling (page program ~0.7ms, block erase ~2ms) — fine for a
-  bounded-per-tick background task, not for hard-real-time contexts.
-- Bad blocks are **skipped** (simple, robust); the hardware BBM LUT remapping
-  (0xA1) is not used yet.
-- `Crc8::calc` length is `uint8_t` — frames must stay < 255 bytes (default 95).
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+MIT，见 [LICENSE](LICENSE)。

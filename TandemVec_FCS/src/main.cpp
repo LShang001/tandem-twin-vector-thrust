@@ -253,7 +253,7 @@ void setup()
   ws2812Led.beginDma(TIM4, TIM_CHANNEL_4);      // WS2812: 启用 TIM4 DMA 方案 (H7, 失败回落 bitbang)
   ws2812Led.begin();                            // 初始化 WS2812 RGB状态灯 (PD15)
   flash.begin();                                // 初始化 W25N01GV NAND Flash (SPI3, 读ID+清写保护)
-  flashLog.begin();                             // 初始化 Flash 日志层 (恢复游标)
+  flashLog.begin();                             // 只读扫描块首，恢复架次号与写入代次
   flashLog.setSegmentNameProvider(bbSegmentNames); // ★ 2026-08-09：S 帧随段头写入（通道名自描述）
   pinMode(FUEL_PIN, INPUT_PULLUP);              // 燃料液位传感器引脚 (上拉输入)
   analogWriteFrequency(CUSTOM_PWM_FREQUENCY);   // 设置全局 PWM 频率 (333Hz)
@@ -411,7 +411,7 @@ void setup()
   //   200 Hz = 5ms    handleDeta100 / handleNavigationSystem / handleAnoCom /
   //                   handleDebugTask / handleVerticalEstimation / runGNCExecutive /
   //                   handleCANBus / handleDataLogging
-  //   100 Hz = 10ms   handleStatusLedTask、handleFlashService、sendPositionVelocityData
+  //   100 Hz = 10ms   handleStatusLedTask、sendPositionVelocityData
   //   25 Hz  = 40ms   sendElrsBattery/Attitude/BaroAltitude
   //   10 Hz  = 100ms  sendElrsFlightMode(变化即发+1Hz保活)/Gps(无定位1Hz)/Temp(1Hz净荷3B)、updateBatteryMonitor
   // 注：AnoCom 内部再按 tick 取模分成 100/50/25/10Hz 多档（COMM-001 双环）。
@@ -491,15 +491,7 @@ void setup()
   BFS_ADD_TASK(sendPositionVelocityData, 10.0f, "PosVelTx");    // 上位机数据发送 (100Hz, 10ms) - 18 字段 74B 制导机链路
   // addTask(handleMavlink, 5.0f);          // MAVLink 遥测 (200Hz, 5ms) - Mission Planner/QGC (与 AnoCom 二选一)
   BFS_ADD_TASK(handleStatusLedTask, 10.0f, "StatusLed");        // LED 状态指示 (100Hz, 10ms) - 呼吸灯/闪烁
-  // ★ 2026-11-10 用户指令：彻底禁用 Flash 黑匣子。
-  //   实测黑匣子扇区擦除会把主循环整体卡住 14~28 ms（所有任务间隔 max 同步飙到 18~28 ms，
-  //   GNC 迟到从 0.8/s 暴涨到 8/s 以上），属于控制环不可接受的阻塞。
-  //   黑匣子由地面站 Serial3 CSV（DataLog）兜底，Flash 页写全部停止。
-  // ★ 2026-11-10 用户指令：禁用黑匣子任务——从调度表移除，不再占用任何 tick。
-  //   函数内也已在开头 return（双保险），不产生 SPI NAND 读写。
-  // BFS_ADD_TASK(handleFlashService, 10.0f, "FlashLog");   // 已禁用
-  // 注：每页 1 帧（95B 传输 ~40µs + 编程 0.7ms），100Hz × 2 帧 = 200 帧/s 与产帧持平。
-  //    CAN 互斥（s_flashWriting 50ms 窗口）防 SPI 冲突；IWDG 无压力（v2 实测）。
+  // 板载记录仅在 DataLog 中入队，写入状态机在主循环空隙推进。
   // --- 可选任务 (按需启用) ---
   // addTask(handleElrs, 4.0f);              // ELRS 原始遥控接收 (250Hz) - 测试原始遥控链路时启用
   // addTask(handleCrsf, 4.0f);              // CRSF 通道转发 (250Hz) - 测试通道转发时启用
@@ -520,7 +512,6 @@ void setup()
   setTaskDeferrable("BattMon");
   setTaskDeferrable("PosVelTx");
   setTaskDeferrable("StatusLed");
-  setTaskDeferrable("FlashLog");
   setTaskDeferrable("DataLog");
   // ★ 2026-11-10 实测回退：把 DPS310/VerticalKF/Debug 标记为可推迟后反而更差——
   //   被推迟的任务会积压（DPS310 FIFO 积压后单次读 227us、间隔爆到 24ms），
@@ -606,4 +597,15 @@ void loop()
   // 到期的任务会被依次执行，执行顺序与注册顺序一致。
   // 所有任务函数在主循环上下文中执行 (非中断)，可安全使用串口/I2C/SPI。
   taskExecutor();
+  // 仅在本轮控制任务执行后、远离下次 TIM8 释放的区间推进一个短步骤。
+  if (flashLog.pending()) {
+#if defined(STM32H743xx) && defined(ARDUINO)
+    // 上一轮执行期间可能又有任务到期。先让调度器消费，避免抢占控制链预算。
+    for (uint8_t i = 0; i < taskCount; ++i) {
+      if (tasks[i].flag) return;
+    }
+    if (TIM8->CNT > TIM8->ARR / 2U) return;
+#endif
+    handleFlashService();
+  }
 }

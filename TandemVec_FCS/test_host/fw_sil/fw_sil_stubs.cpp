@@ -128,7 +128,7 @@ W25N01GV::W25N01GV(SPIClass& bus, uint8_t cs)
 #ifndef FW_SIL_REAL_LIBS
 MTF02P::MTF02P() {}
 LQS48_Flow::LQS48_Flow() {}
-W25N01GVLog::W25N01GVLog(W25N01GV& f) : _flash(f) {}
+// W25N01GVLog 构造函数已在头文件内定义，桩只替代底层芯片。
 AnoComProtocol::AnoComProtocol(Stream*) {}
 #endif
 // 全链路目标链接真实 lib/CrsfSerial 时由其提供构造。

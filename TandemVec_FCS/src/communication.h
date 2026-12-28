@@ -147,7 +147,7 @@ void handleTelemetry();
  *
  * 通过 Serial3 (1.5Mbaud) 记录飞行数据到黑匣子：
  * - 段开始/结束标记 (#LOG_START / #LOG_END)
- * - CSV 格式: 时间, 姿态, IMU, 速度, 位置, TVC角度, 发动机数据
+ * - CSV 格式: 原有 13 列姿态/角速度/指令，板载 I 帧另有导航和健康字段
  * - 检测解锁上升沿/下降沿自动启停记录
  */
 void handleDataLogging();
@@ -193,9 +193,7 @@ void handleStatusLedTask();
 void handleDebugTask();
 
 /**
- * @brief Flash 黑匣子后台写任务（低优先级，100Hz）
- *
- * 调 flashLog.logService()，每 tick 最多写 W25N01GV_LOG_MAX_WRITES 帧到 NAND。
+ * @brief 主循环空隙推进一次 NAND 状态机，全程不等待芯片完成。
  */
 void handleFlashService();
 

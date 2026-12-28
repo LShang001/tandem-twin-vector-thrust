@@ -71,9 +71,9 @@
 #define W25N_SR3_ECC_NOERR          0x0U
 #define W25N_SR3_ECC_CORRECTED      0x1U   // 1-4 bits corrected
 #define W25N_SR3_ECC_UNCORRECTABLE  0x2U   // >4 bits, page lost
-#define W25N_SR3_PFAIL              (1U << 6)
-#define W25N_SR3_EFAIL              (1U << 7)
-#define W25N_SR3_LUTF               (1U << 2)
+#define W25N_SR3_PFAIL              (1U << 3)
+#define W25N_SR3_EFAIL              (1U << 2)
+#define W25N_SR3_LUTF               (1U << 6)
 
 // JEDEC ID expected bytes
 #define W25N01GV_MANUFACTURER       0xEF   // Winbond
@@ -88,11 +88,8 @@
 /**
  * @brief W25N01GV command-layer driver
  *
- * All operations are BLOCKING with busy-polling (page program ~0.7ms,
- * block erase ~2ms). SPI transactions are protected with
- * noInterrupts()/interrupts() so a frame write can't be torn by the
- * 2kHz scheduler ISR (flash uses its own SPIClass instance, isolated
- * from SPI1/IMU).
+ * Initialization and ground diagnostics use synchronous SPI. The flight
+ * recorder exclusively uses startTransfer/pollTransfer on dedicated SPI3.
  */
 class W25N01GV {
 public:
@@ -138,6 +135,13 @@ public:
    */
   bool pageProgram(uint32_t pageAddr, const uint8_t *data, uint16_t len);
 
+  // 飞行写路径只发起一次 SPI 事务或查询一次完成标志，不轮询等待。
+  // 短指令 1~4 B。整页必须含 3 B 命令前缀，位于对齐的 DMA 可达内存。
+  enum class Transfer { Pending, Done, Error };
+  bool startTransfer(const uint8_t *bytes, uint16_t length);
+  Transfer pollTransfer(uint8_t &lastByte);
+  void abortTransfer();
+
   /**
    * @brief Read one page (up to 2048 bytes) from flash into buffer
    * @return true on success (no uncorrectable ECC error)
@@ -168,6 +172,8 @@ private:
   uint8_t _cs;
   uint8_t _manId, _devId, _devId2;
   bool _present;
+  uint16_t _transferLen = 0;
+  uint32_t _savedCfg2 = 0;
   uint8_t _lastEcc;
   uint8_t _lastProgErr;   // 最近一次 pageProgram 错误类型
 
