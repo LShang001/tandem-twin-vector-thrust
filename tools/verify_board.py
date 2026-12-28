@@ -4,15 +4,15 @@
 @file    verify_board.py
 @module  工具/实机烧录后自检（一键）
 @brief   对已连接的飞控板跑一组只读检查，按判据给出 PASS/FAIL
-@details 输入：串口名（如 COM6）、可选期望机型；
+@details 输入：串口名（如 COM6）、可选期望机型、--baud 串口波特率；
          处理：调用 GCS CLI 依次读 device / health / imu_rate / magcal，解析关键字段；
          输出：逐项 PASS/FAIL + 汇总退出码（0 全过，1 有失败）。
 @theory  N/A（检查流程编排，不含算法）
 @ref     docs/07-验证与确认/VER-010-实机烧录验证记录-2026-11-07.md
 @frame   N/A
 @units   见各项判据注释
-@note    ★ 只读：不写参数、不解锁、不给油。可以随时在任意一块已烧录的板上跑。
-         ★ 必须在 GCS 目录下运行（复用 server/cli.py），且目标机需 pyserial。
+@note    ★ 仅在断动力的锁定台架使用。不写控制参数，vars watch 会改动 RAM 遥测订阅。
+         ★ 从脚本位置定位 GCS 与固件头文件，需 pyserial 及 GCS 运行依赖。
          ★ IMU 速率用 `vars watch imu_rate`（非 DBG 路径）——用 tasks/health
            的数字会因 DBG 打印本身加剧丢拍而失真（AGENTS.md §调度统计口径）。
 @see     docs/07-验证与确认/VER-010-实机烧录验证记录-2026-11-07.md
@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
@@ -31,8 +32,17 @@ GCS = HERE.parent / "TandemVec_FCS" / "GCS"
 
 PY = sys.executable or "py"
 
-# 判据：期望的固件参数数量（改参数表时同步这里与 docs/registers）
-EXPECT_PARAM_COUNT = 169
+
+# 与本次固件的注册表对照，避免把实机读回值用作自身的判据。
+def expected_param_count() -> int:
+    header = GCS.parent / "src" / "ano_params.h"
+    match = re.search(r"^#define\s+ANO_PARAMS_COUNT\s+(\d+)\b", header.read_text(encoding="utf-8"), re.M)
+    if not match:
+        raise ValueError(f"未找到参数表数量：{header}")
+    return int(match.group(1))
+
+
+_baud_args: list[str] = []
 # 判据：IMU 真实采样率允许区间 [Hz]
 # ★ 2026-11-09：采样率期望分两档，取决于 IMU 后端的数据通路——
 #   42688 走硬件 FIFO + 2kHz 定时器 ISR；45686 目前是轮询后端（每 5ms 读寄存器），
@@ -57,7 +67,7 @@ def cli(port: str, *args: str, timeout: int = 60, retries: int = 2) -> str:
       不重试的话，「一次读不到」会被误判成「板子挂了」。
       判据：输出里既没有 `veh=` 也没有任何 `[DBG]` 行 → 视为这次没读到，重试。
     """
-    cmd = [PY, "-X", "utf8", "server/cli.py", "--port", port, *args]
+    cmd = [PY, "-X", "utf8", "server/cli.py", "--port", port, *_baud_args, *args]
     for attempt in range(retries + 1):
         p = subprocess.run(cmd, cwd=str(GCS), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
@@ -75,8 +85,14 @@ def check(name: str, ok: bool, detail: str, results: list) -> None:
 
 
 def main() -> int:
-    port = sys.argv[1] if len(sys.argv) > 1 else "COM6"
-    expect_veh = sys.argv[2] if len(sys.argv) > 2 else ""
+    parser = argparse.ArgumentParser(description="核对飞控板的机型、参数表、IMU 及负载")
+    parser.add_argument('port', nargs='?', default='COM6')
+    parser.add_argument('vehicle', nargs='?', default='')
+    parser.add_argument('--baud', type=int, help='覆盖 GCS 默认速率，例如 USB 调试口 4000000')
+    options = parser.parse_args()
+    port, expect_veh = options.port, options.vehicle
+    _baud_args[:] = [] if options.baud is None else ['--baud', str(options.baud)]
+    expected_count = expected_param_count()
 
     results: list[tuple[str, bool, str]] = []
     print(f"=== 实机自检 port={port} ===")
@@ -94,8 +110,8 @@ def main() -> int:
             break
         if attempt < 2:
             time.sleep(1.0)
-    check("参数表数量", got == EXPECT_PARAM_COUNT,
-          f"{got} 项（期望 {EXPECT_PARAM_COUNT}）", results)
+    check("参数表数量", got == expected_count,
+          f"{got} 项（期望 {expected_count}）", results)
 
     # 2) health：机型 / IMU / EKF / CPU
     out = cli(port, "dbg", "health")
