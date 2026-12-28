@@ -3,7 +3,7 @@
  * @module  固件/控制与传感器辅助（纯工具函数）
  * @brief   提供角度归一、插值/映射、舵机 PWM、模式判定与二维坐标旋转等内联工具
  * @details 输入→处理→输出：各函数互相独立、header-only、全部 inline，可被多个
- *          .cpp 安全包含；不持有全局状态，但会读取 `state_data.h` 中的
+ *          .cpp 安全包含；PWM 写出后保留最近一次限幅后的脉宽，另读取 `state_data.h` 中的
  *          `raw_rc_values`/`trajectoryPlanningStarted` 等全局量。
  *          不变量：所有带范围的函数都先限幅再计算；角度统一 rad。
  * @theory  二维航向旋转（北东 ↔ 机体前后右）：
@@ -100,6 +100,30 @@ inline float mapFloat(float x, float in_min, float in_max, float out_min, float 
   }
 }
 
+// 按板上连接器编号保留最后写出的 PWM 命令，初始化 NaN 表示尚未下发。
+// 这里记录驱动量化前的脉宽，不推断舵角或转速。GNC 与 DataLog 均在主循环。
+struct PwmLogOutputs {
+  float ch1, ch2, ch3, ch4, ch7;
+};
+inline PwmLogOutputs &pwmLogOutputs()
+{
+  static PwmLogOutputs last = {NAN, NAN, NAN, NAN, NAN};
+  return last;
+}
+
+inline void recordPwmOutput(int pin, float us)
+{
+  auto &out = pwmLogOutputs();
+  switch (pin) {
+    case SERVO1_PIN: out.ch1 = us; break;
+    case SERVO2_PIN: out.ch2 = us; break;
+    case SERVO3_PIN: out.ch3 = us; break;
+    case SERVO4_PIN: out.ch4 = us; break;
+    case SERVO7_PIN: out.ch7 = us; break;
+    default: break;
+  }
+}
+
 /**
  * @brief 控制舵机位置 (支持扩展PWM范围)
  *
@@ -133,6 +157,7 @@ inline void SetServoPos(float percent, int pwmPin)
   // 计算占空比并输出
   float dutyCycle = (pulse_width_us / pwm_period_us) * max_pwm_value;
   analogWrite(pwmPin, static_cast<uint32_t>(dutyCycle));
+  recordPwmOutput(pwmPin, pulse_width_us);
 }
 
 /**
@@ -153,6 +178,7 @@ inline void setPulseWidth(float pulse_width_us, int pwmPin)
   float max_pwm_value = static_cast<float>((1 << CUSTOM_PWM_RESOLUTION) - 1); // 最大计数值
   uint32_t dutyCycle = static_cast<uint32_t>((pulse_width_us / pwm_period_us) * max_pwm_value);
   analogWrite(pwmPin, dutyCycle);
+  recordPwmOutput(pwmPin, pulse_width_us);
 }
 
 /**

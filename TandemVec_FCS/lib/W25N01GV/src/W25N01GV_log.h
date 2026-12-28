@@ -11,7 +11,7 @@
 #include "W25N01GV.h"
 
 #define W25N01GV_LOG_CHNAME_MAX 224
-#define W25N01GV_LOG_CHANNELS 21
+#define W25N01GV_LOG_CHANNELS 22
 #define W25N01GV_LOG_PAYLOAD (4 * W25N01GV_LOG_CHANNELS)
 #define W25N01GV_LOG_SFRAME_MAX 236
 #define W25N01GV_LOG_IFRAME_SIZE (11 + W25N01GV_LOG_PAYLOAD)
@@ -52,8 +52,10 @@ public:
 
 private:
   static constexpr uint16_t Rows = 18, Header = 24;
-  static_assert(Header + W25N01GV_LOG_SFRAME_MAX + Rows * W25N01GV_LOG_IFRAME_SIZE +
-                W25N01GV_LOG_EFRAME_SIZE <= W25N01GV_PAGE_SIZE, "NAND page overflow");
+  // prepare() 的 Rows 包括结束帧。满页时 E 帧单独占下一页。
+  static_assert(W25N01GV_LOG_EFRAME_SIZE <= W25N01GV_LOG_IFRAME_SIZE, "end frame exceeds slot");
+  static_assert(Header + W25N01GV_LOG_SFRAME_MAX + Rows * W25N01GV_LOG_IFRAME_SIZE
+                <= W25N01GV_PAGE_SIZE, "NAND page overflow");
   enum class State : uint8_t { Idle, Choose, Prepare, WriteEnable, CheckLatch, Erase, ErasePoll,
                                Load, Program, ProgramPoll };
   struct Row {

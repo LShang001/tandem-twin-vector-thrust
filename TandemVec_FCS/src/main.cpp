@@ -598,7 +598,7 @@ void loop()
   // 所有任务函数在主循环上下文中执行 (非中断)，可安全使用串口/I2C/SPI。
   taskExecutor();
   // 仅在本轮控制任务执行后、远离下次 TIM8 释放的区间推进一个短步骤。
-  if (flashLog.pending()) {
+  if (flashLog.pending() || flashExportPending()) {
 #if defined(STM32H743xx) && defined(ARDUINO)
     // 上一轮执行期间可能又有任务到期。先让调度器消费，避免抢占控制链预算。
     for (uint8_t i = 0; i < taskCount; ++i) {

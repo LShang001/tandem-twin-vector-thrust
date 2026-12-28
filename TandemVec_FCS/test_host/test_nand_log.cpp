@@ -11,7 +11,9 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <vector>
 #include "W25N01GV_log.h"
+#include "W25N01GV_export.h"
 
 uint32_t g_sil_time_us;
 using Page = std::array<uint8_t, W25N01GV_PAGE_SIZE>;
@@ -20,6 +22,46 @@ static Page cache;
 static bool latched, stuck, failErase, failWrite, armedTransfer;
 static unsigned status, waitTicks, transfers, eraseCount;
 static SPIClass spi;
+static uint32_t cachedPage;
+static uint8_t readState;
+uint8_t W25N01GV::readStatus() { ++transfers; return readState; }
+bool W25N01GV::requestPage(uint32_t page) {
+  ++transfers; cachedPage = page; return nand.count(page) != 0;
+}
+bool W25N01GV::readCacheSlice(uint16_t col, uint8_t *data, uint16_t len) {
+  ++transfers; assert(len <= 32 && col + len <= 2048);
+  memcpy(data, nand.at(cachedPage).data() + col, len); return true;
+}
+struct TestPort {
+  std::vector<uint8_t> bytes;
+  int freeBytes = 0;
+  int availableForWrite() const { return freeBytes; }
+  unsigned write(const uint8_t *data, unsigned n) {
+    assert(n <= unsigned(freeBytes)); bytes.insert(bytes.end(), data, data + n); return n;
+  }
+  void println() { bytes.push_back(13); bytes.push_back(10); }
+};
+static void checkExport(W25N01GV &chip) {
+  W25N01GVExport job;
+  TestPort port;
+  assert(!job.begin(65535, 2) && !job.begin(0, 0) && job.begin(128, 2));
+  auto tick = [&]() {
+    transfers = 0; g_sil_time_us += 50; job.step(chip, port); assert(transfers <= 1);
+  };
+  for (int i=0; i<10; ++i) tick(); // 串口满，不可进入等待循环
+  assert(job.pending() && port.bytes.empty());
+  port.freeBytes = 64;
+  for (int i=0; job.pending() && i<150; ++i) tick();
+  assert(!job.pending() && port.bytes.size() == 4098);
+  for (int i=0; i<2; ++i) assert(!memcmp(port.bytes.data() + i*2048, nand.at(128+i).data(), 2048));
+  port.bytes.clear();
+  assert(job.begin(128, 1)); tick(); tick(); readState = 0x20; tick();
+  assert(!job.pending() && port.bytes.empty()); // ECC 不可纠正
+  readState = 1; assert(job.begin(128, 1)); tick(); g_sil_time_us += 101000; tick();
+  assert(!job.pending() && port.bytes.empty()); // 芯片卡忙
+  readState = 0; assert(job.begin(128, 1)); tick(); job.cancel(); tick();
+  assert(!job.pending() && port.bytes.empty());
+}
 W25N01GV::W25N01GV(SPIClass &s, uint8_t cs) : _bus(s), _cs(cs), _present(true) {}
 bool W25N01GV::readSpare(uint32_t page, uint8_t *buf, uint16_t len) {
   memset(buf, page == 64 ? 0 : 0xff, len); return true;
@@ -65,7 +107,7 @@ W25N01GV::Transfer W25N01GV::pollTransfer(uint8_t &value) {
   if (waitTicks) --waitTicks;
   return Transfer::Done;
 }
-static const char *names() { return "t_ms,roll_deg,pitch_deg,heading_deg,gyro_x_dps,gyro_y_dps,gyro_z_dps,tvc1_deg,tvc2_deg,dw,rc_throttle,target_roll_deg,target_pitch_deg,alt_fu_m,vel_n_ms,vel_e_ms,vel_up_ms,flight_mode,bat_voltage_v,imu_flags,armed"; }
+static const char *names() { return "roll_deg,pitch_deg,heading_deg,gyro_x_dps,gyro_y_dps,gyro_z_dps,pwm1_us,pwm2_us,pwm3_us,pwm4_us,pwm7_us,rc3,target_roll_deg,target_pitch_deg,alt_fu_m,vel_n_ms,vel_e_ms,vel_up_ms,flight_mode,bat_voltage_v,imu_flags,armed"; }
 static void step(W25N01GVLog &log) {
   transfers = 0; g_sil_time_us += 50;
   log.logService(); assert(transfers <= 1);
@@ -78,7 +120,7 @@ static void drain(W25N01GVLog &log) {
 static void samples(W25N01GVLog &log, int n) {
   float values[W25N01GV_LOG_CHANNELS] = {};
   for (int i = 0; i < n; ++i) {
-    g_sil_time_us += 5000; values[0] = millis(); values[12] = float(i);
+    g_sil_time_us += 5000; values[0] = float(i); values[6] = 1500; values[10] = 1000;
     assert(log.logPush(values)); drain(log);
   }
 }
@@ -86,9 +128,13 @@ int main(int argc, char **argv) {
   W25N01GV chip(spi, 0);
   nand[0][0] = 0xaa; nand[0][1] = 0x55; // v2 旧块不得被回收
   W25N01GVLog log(chip); log.setSegmentNameProvider(names);
+  assert(strlen(names()) <= W25N01GV_LOG_CHNAME_MAX);
   assert(log.begin() && log.badBlocks() == 1 && !eraseCount);
   assert(log.startFlight()); samples(log, 64); log.endFlight(); drain(log);
   assert(log.written() == 64 && !log.dropped() && !log.busy() && log.lastBlock() == 2);
+  // 首张完整页包含 S 帧和 18 个 I 帧，最后一条样本不能越界或被截断。
+  assert(nand.at(128)[21] == 22 && nand.at(128)[18] + 256 * nand.at(128)[19] == 2042);
+  checkExport(chip);
   if (argc == 2) {
     FILE *fp = fopen(argv[1], "wb"); assert(fp);
     for (unsigned i = 128; i < 132; ++i) assert(fwrite(nand.at(i).data(), 1, 2048, fp) == 2048);

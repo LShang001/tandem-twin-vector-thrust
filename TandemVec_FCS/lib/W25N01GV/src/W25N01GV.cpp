@@ -218,6 +218,28 @@ bool W25N01GV::readSpare(uint32_t pageAddr, uint8_t *data, uint16_t len)
   return true;
 }
 
+// 地面页读取独占 SPI3。IMU 在另一总线上，短读过程中保留中断。
+bool W25N01GV::requestPage(uint32_t pageAddr)
+{
+  if (!_present || _transferLen || pageAddr >= W25N01GV_TOTAL_PAGES) return false;
+  uint8_t cmd[] = {W25N_CMD_PAGE_DATA_READ, 0, uint8_t(pageAddr >> 8), uint8_t(pageAddr)};
+  select();
+  _bus.transfer(cmd, sizeof(cmd));
+  deselect();
+  return true;
+}
+
+bool W25N01GV::readCacheSlice(uint16_t column, uint8_t *data, uint16_t len)
+{
+  if (!_present || _transferLen || !len || uint32_t(column) + len > W25N01GV_PAGE_SIZE) return false;
+  uint8_t cmd[] = {W25N_CMD_READ, uint8_t(column >> 8), uint8_t(column), 0};
+  select();
+  _bus.transfer(cmd, sizeof(cmd));
+  _bus.transfer(nullptr, data, len);
+  deselect();
+  return true;
+}
+
 bool W25N01GV::pageRead(uint32_t pageAddr, uint8_t *data, uint16_t len)
 {
   if (pageAddr >= W25N01GV_TOTAL_PAGES) return false;

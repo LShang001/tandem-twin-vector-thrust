@@ -148,6 +148,10 @@ public:
    */
   bool pageRead(uint32_t pageAddr, uint8_t *data, uint16_t len);
 
+  // 地面导出分步读取，发起后由调用方分次查 SR3，再从缓存读一个短片段。
+  bool requestPage(uint32_t pageAddr);
+  bool readCacheSlice(uint16_t column, uint8_t *data, uint16_t len);
+
   /// ECC status of the last pageRead (SR3 bits 4:5)
   uint8_t lastEccStatus() const { return _lastEcc; }
 

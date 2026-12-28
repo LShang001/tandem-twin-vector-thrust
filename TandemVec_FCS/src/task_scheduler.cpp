@@ -38,7 +38,7 @@
 
 // DBG 模式访问器（communication.cpp 定义）：画像输出仅 DBG 模式下打印，
 // 避免 [TASK]/[LOOP] 文本污染正常 AnoCom 遥测流。
-bool isDebugModeActive();
+bool debugProfileOutputAllowed();
 
 // 可选：同周期任务相位错开（默认关，见 platformio.ini [env:TandemVec_FCS_PHASE]）。
 // 动机：5ms 任务注册相位几乎相同，会在同一 tick 集中到期；主循环一次 pass
@@ -567,7 +567,7 @@ void taskExecutor()
 
 #ifdef BFS_TASK_PROFILE
   // 周期性打印（仅 DBG 模式，避免污染遥测流）
-  if (isDebugModeActive() && now_ms - s_profile_last_ms >= 2000)
+  if (debugProfileOutputAllowed() && now_ms - s_profile_last_ms >= 2000)
   {
     const uint32_t window_ms = now_ms - s_profile_last_ms;
     s_profile_last_ms = now_ms;

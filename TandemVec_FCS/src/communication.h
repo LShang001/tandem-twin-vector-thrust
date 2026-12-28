@@ -23,12 +23,11 @@
 #include "state_data.h"
 
 /**
- * @brief 查询当前是否处于 DBG 调试模式
+ * @brief 查询当前是否允许周期打印任务统计
  *
- * 供任务调度器（BFS_TASK_PROFILE）门控画像输出——仅 DBG 模式下
- * 才向 Serial6 打印任务统计表，避免文本污染正常 AnoCom 遥测流。
+ * 仅在 DBG 且未读取 Flash 时打印，避免污染遥测和二进制日志。
  */
-bool isDebugModeActive();
+bool debugProfileOutputAllowed();
 
 /**
  * @brief 黑匣子段通道名提供者（main.cpp 注册给 flashLog）
@@ -196,6 +195,7 @@ void handleDebugTask();
  * @brief 主循环空隙推进一次 NAND 状态机，全程不等待芯片完成。
  */
 void handleFlashService();
+bool flashExportPending();
 
 /**
  * @brief 调试模式控制台（Serial6 共用）
