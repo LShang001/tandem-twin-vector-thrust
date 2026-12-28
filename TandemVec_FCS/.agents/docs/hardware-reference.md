@@ -15,6 +15,8 @@
 | Serial7 | UART7 | 光流传感器接口（自动识别：LQS48@921600 / MTF02P@115200） |
 | Serial8 | UART8 | USB Type-C 调试输出（4000000 baud，BFS_DBG_UART_BAUD 可覆盖）；**CH343 是板载贴片芯片**，UART8(PE0/PE1) 到板边 C 口走 **PCB 走线**，不是外部杜邦线或 USB-TTL 模块 → 该口通信异常时**不要先怀疑接线接触不良**，先查软件/配置（2026-11-07 用户确认） |
 
+接 ZED-F9P 时，飞控 UART4 对接接收机 UART1（921600 baud），数传 TX 接接收机 UART2 RX（115200 baud，RTCM3 输入）。接收机 UART2 与飞控 Serial2 是两个独立接口。
+
 ## 已验证关键事实（不得随意修改）
 
 | 事实 | 说明 |

@@ -514,22 +514,20 @@ getFIFOvalue → calcPressure → calculateAltitude → 滤波 → `baro_altitud
 bash TandemVec_FCS/test_host/fw_sil/fullstack/build_and_run_ubxcfg.sh
 ```
 
-链接真实 `src/ubx_config.cpp`（1500 行，一行未改），串口对端换成**替身接收机**：
+直接链接 `src/ubx_config.cpp`，串口对端换成**替身接收机**：
 它按 UBX 协议解析固件发出的每一帧，回 ACK-ACK / poll 响应，维护 CFG 配置数据库
 （CFG-VALSET 写入、CFG-VALGET 键值回读），并按自身配置状态决定是否输出
 NAV-PVT/NAV-EOE——这正是开机快路径要看的现象。
 
-三个场景，对应真机上电的三类情况：
+启动配置测试覆盖以下场景。
 
 | 场景 | 接收机初态 | 期望 | 实测 |
 |---|---|---|---|
-| S1 冷机 | 9600、只出 NMEA、出厂配置库 | 走全量：探测 9600 → VALSET 切 921600 → RATE/MSG/NAV5/GNSS/SBAS/PDOP → 回读校验 | 20/20 断言通过；替身收到 22 帧、回 18 个 ACK；接收机侧 baud=921600、dynModel=8、pDOP=250、MSGOUT PVT/EOE=1 |
-| S2 已配置 | 921600、PVT/EOE 在出、键值全对 | **命中快路径且发送配置帧 = 0** | 6/6 通过；仅 2 个只读 VALGET，无任何写命令 |
+| S1 冷机 | 9600、只出 NMEA | 探测后配置 UART1 和差分口 | UART1 为 921600，UART2 为 115200，关闭保存时 Flash 不变 |
+| S2 已配置 | 921600、PVT/EOE 在出、键值全对 | **命中快路径且发送配置帧 = 0** | 仅只读轮询 |
 | S3 半配置 | 921600、PVT/EOE 在出，但 `UART1OUTPROT-NMEA=1`、dynModel=7 | 快路径必须拒绝，落回全量并改正 | 5/5 通过；`OUTPROT-NMEA` 被改回 0、dynModel 修正为 8 |
 
-合计 31 条断言全 PASS（`run_consistency.sh` 已并入该段）。S3 是这一层最有价值的
-场景：它证明快路径不是「信任接收机」，而是「验证接收机当前状态」——半配置、
-被别人改过、换过接收机都会自动落回全量。
+S4–S9 另测 UART2 端口和 RTCM3 输入被关闭、波特率不匹配、Flash 为空或超时、ACK 后值未改变、非 F9P 接收机，以及 UART1 切速后旧速率收不到 ACK。主链路符合要求时只修正差分口失配的层，再次启动不写入。冷机差分口回读失败时不固化。实际数传输入仍需接收机和数传联调。
 
 **替身要实现对，有四个点必须真实，否则测出来的结论是假的**：
 

@@ -9,12 +9,13 @@
  *          （CFG-VALSET/VALGET 的键值表），并按配置状态决定是否输出
  *          NAV-PVT/NAV-EOE——这正是快路径判据要看的现象。
  *
- *          三个场景，覆盖「换接收机 / 已固化 / 半配置被改过」三类上电情况：
+ *          覆盖换接收机、已固化、半配置和数传差分口异常：
  *            S1 冷机：9600 + 只出 NMEA + 空配置库 → 必须走全量并配到目标；
  *            S2 已配置：921600 + PVT/EOE 在出 + 键值全对 → 必须命中快路径
  *               且发送帧数为 0（快路径的意义就是不重发配置）；
  *            S3 半配置：921600 + PVT/EOE 在出，但 UART1OUTPROT-NMEA=1、
  *               dynModel=7 → 快路径必须拒绝，落回全量并改正。
+ *            S4 起：独立模拟 UART2 的 RAM、Flash、错误回读和非 F9P 机型。
  *
  * @note  ① 虚拟时钟：`delay()` 只有装了 `g_sil_delay_hook` 才推进，而
  *          `ubxAutoConfig` 的所有等待都基于 millis()，所以必须安装。
@@ -133,11 +134,14 @@ constexpr uint32_t kKeyMsgPvt = 0x20910007U;
 constexpr uint32_t kKeyMsgEoe = 0x20910160U;
 constexpr uint32_t kKeyOutfilPdop = 0x301100B1U;
 constexpr uint32_t kKeyUart1Baud = 0x40520001U;
+constexpr uint32_t kKeyUart2Baud = 0x40530001U;
+constexpr uint32_t kKeyUart2Enable = 0x10530005U;
+constexpr uint32_t kKeyUart2Rtcm = 0x10750004U;
 
 /** @brief 配置项的值长度（L=1 / U2=2 / U4=4），按一期用到的键判定 */
 uint8_t kvSize(uint32_t key)
 {
-  if (key == kKeyUart1Baud)
+  if (key == kKeyUart1Baud || key == kKeyUart2Baud)
   {
     return 4U;
   }
@@ -174,6 +178,13 @@ public:
   bool stream_started = false;
 
   std::map<uint32_t, std::vector<uint8_t>> kv;
+  decltype(kv) flash;
+  bool f9p = true;
+  bool lose_baud_ack = false;
+  bool ignore_uart2 = false;
+  bool drop_flash_reply = false;
+  unsigned uart2_queries = 0;
+  unsigned flash_writes = 0;
 
   SimReceiver()
   {
@@ -190,6 +201,9 @@ public:
     kv[kKeyMsgEoe] = {0};
     kv[kKeyOutfilPdop] = {0xFA, 0x00};  // 250
     kv[kKeyUart1Baud] = {0x80, 0x25, 0x00, 0x00};  // 9600
+    kv[kKeyUart2Baud] = {0x00, 0x96, 0x00, 0x00};  // 38400
+    kv[kKeyUart2Enable] = {1};
+    kv[kKeyUart2Rtcm] = {1};
 
     nav5[2] = 0;    // dynModel = portable
     nav5[3] = 3;    // fixMode = auto
@@ -376,6 +390,8 @@ public:
             break;
 
           case 0x09:  // CFG-CFG 固化
+            ++flash_writes;
+            flash = kv;
             sendAck(0x06, 0x09, true, tx);
             break;
 
@@ -390,6 +406,7 @@ public:
               sendAck(0x06, 0x8A, false, tx);
               break;
             }
+            if (p[1] & 4U) ++flash_writes;
             uint16_t off = 4;
             bool ok = true;
             while (off + 4 <= len)
@@ -402,7 +419,11 @@ public:
                 break;
               }
               std::vector<uint8_t> val(p + off + 4, p + off + 4 + vs);
-              kv[key] = val;
+              if (!(ignore_uart2 && key == kKeyUart2Baud))
+              {
+                if (p[1] & 1U) kv[key] = val;
+                if (p[1] & 4U) flash[key] = val;
+              }
               if (key == kKeyUart1Baud && vs == 4U)
               {
                 baud = getU4(p, off + 4);
@@ -413,7 +434,8 @@ public:
               ++valset_writes;
               off = static_cast<uint16_t>(off + 4 + vs);
             }
-            sendAck(0x06, 0x8A, ok, tx);
+            if (!(lose_baud_ack && len == 12 && getU4(p, 4) == kKeyUart1Baud))
+              sendAck(0x06, 0x8A, ok, tx);
             break;
           }
 
@@ -424,8 +446,10 @@ public:
               sendAck(0x06, 0x8B, false, tx);
               break;
             }
+            if (p[1] == 2 && drop_flash_reply) break;
+            const auto &layer = p[1] == 2 ? flash : kv;
             std::vector<uint8_t> resp;
-            resp.push_back(0x00);
+            resp.push_back(0x01);  // F9P VALGET 响应版本
             resp.push_back(p[1]);  // 回显 layer
             resp.push_back(p[2]);
             resp.push_back(p[3]);
@@ -434,8 +458,9 @@ public:
             {
               const uint32_t key = getU4(p, off);
               const uint8_t vs = kvSize(key);
-              const auto it = kv.find(key);
-              if (it == kv.end() || it->second.size() != vs)
+              if (key == kKeyUart2Baud) ++uart2_queries;
+              const auto it = layer.find(key);
+              if (it == layer.end() || it->second.size() != vs)
               {
                 ok = false;  // 真机对未知键回 NAK
                 break;
@@ -466,9 +491,10 @@ public:
       case 0x0A:  // MON
         if (id == 0x04U)
         {
-          uint8_t ver[40] = {};
+          uint8_t ver[100] = {};
           std::memcpy(ver, "ROM CORE 3.01 (107888)", 22);
           std::memcpy(ver + 30, "00080000", 8);
+          std::strcpy(reinterpret_cast<char *>(ver + 70), f9p ? "MOD=ZED-F9P" : "MOD=NEO-F10N");
           ubxAppend(tx, 0x0A, 0x04, ver, sizeof(ver));
         }
         else
@@ -574,7 +600,7 @@ public:
       {
         continue;
       }
-      sim.handleFrame(frame_[2], frame_[3], &frame_[6], len, tx);
+      if (host_baud_ == sim.baud) sim.handleFrame(frame_[2], frame_[3], &frame_[6], len, tx);
       fpos_ = 0;
     }
 
@@ -621,6 +647,7 @@ void makeConfigured(SimReceiver &sim, bool good_outprot_nmea, uint8_t dyn_model)
   // 会被替身按"未知键"回 NAK，快路径随之失败（曾因此误判成"已配置不成立"）。
   sim.kv[kKeyOutfilPdop] = {0xFA, 0x00};
   sim.kv[kKeyUart1Baud] = {0x00, 0x0E, 0x00, 0x00};  // 921600
+  sim.kv[kKeyUart2Baud] = {0x00, 0xC2, 0x01, 0x00};  // 115200
   sim.nav5[2] = dyn_model;
   sim.nav5[3] = 3;
   sim.nav5[12] = 5;
@@ -687,6 +714,7 @@ int main()
 
     // 接收机侧最终状态：这才证明"配置真的落到目标字段"，而不只是 ACK
     check("S1 接收机侧波特率 = 921600", uart.sim.baud == 921600U);
+    check("S1 UART2 数传 = 115200，未请求保存", getU4(uart.sim.kv.at(kKeyUart2Baud).data(), 0) == 115200U && uart.sim.flash.empty());
     check("S1 接收机侧 UART1OUTPROT-NMEA = 0",
           uart.sim.getKvL(kKeyOutProtNmea) == 0U);
     check("S1 接收机侧 UART1INPROT-NMEA = 0",
@@ -742,6 +770,64 @@ int main()
     check("S3 发送了配置帧", r.cfg_frames_sent > 0U);
   }
 
+  UbxConfigOptions persist = opt;
+  persist.persist = true;
+  {
+    static SimUart uart;
+    makeConfigured(uart.sim, true, 8U);
+    auto &sim = uart.sim;
+    sim.kv[kKeyUart2Baud] = {0, 0x96, 0, 0};
+    sim.setKv(kKeyUart2Enable, 0);
+    sim.setKv(kKeyUart2Rtcm, 0);
+    const auto r = runOnce(uart, persist, nullptr);
+    check("S4 仅修正 UART2 的 RAM 和空 Flash", !r.fast_path && r.verify_ok && r.save_ok && r.cfg_frames_sent == 2 && sim.flash.size() == 3);
+    check("S4 两层 115200，端口与 RTCM3 输入启用", getU4(sim.kv.at(kKeyUart2Baud).data(), 0) == 115200U &&
+          sim.getKvL(kKeyUart2Enable) == 1 && sim.getKvL(kKeyUart2Rtcm) == 1 && sim.baud == 921600U);
+    for (auto k : {kKeyUart2Baud, kKeyUart2Enable, kKeyUart2Rtcm})
+      check("S4 Flash 与 RAM 一致", sim.flash.at(k) == sim.kv.at(k));
+    const auto again = runOnce(uart, persist, nullptr);
+    check("S4 二次启动只读", again.fast_path && again.cfg_frames_sent == 0);
+    sim.setKv(kKeyUart2Rtcm, 0);
+    const auto input = runOnce(uart, persist, nullptr);
+    check("S4 仅 RTCM3 输入关闭时修复 RAM", input.verify_ok && input.cfg_frames_sent == 1 && sim.getKvL(kKeyUart2Rtcm) == 1);
+    sim.flash[kKeyUart2Enable] = {0};
+    const auto saved = runOnce(uart, persist, nullptr);
+    check("S4 仅 Flash 端口禁用时修复保存层", saved.verify_ok && saved.cfg_frames_sent == 1 && sim.flash.at(kKeyUart2Enable)[0] == 1);
+  }
+  {
+    static SimUart uart;
+    makeConfigured(uart.sim, true, 8U);
+    uart.sim.kv[kKeyUart2Baud] = {0, 0x96, 0, 0};
+    uart.sim.ignore_uart2 = true;
+    const auto r = runOnce(uart, persist, nullptr);
+    check("S5 ACK 但速率未变，验证失败且不固化", !r.fast_path && !r.verify_ok && !r.save_ok && uart.sim.flash.empty());
+    uart.sim.f9p = false;
+    uart.sim.uart2_queries = 0;
+    const auto other = runOnce(uart, persist, nullptr);
+    check("S6 非 F9P 不访问差分口", other.fast_path && other.verify_ok && uart.sim.uart2_queries == 0 && other.cfg_frames_sent == 0);
+  }
+  {
+    static SimUart uart;
+    makeConfigured(uart.sim, true, 8U);
+    uart.sim.drop_flash_reply = true;
+    const auto r = runOnce(uart, persist, nullptr);
+    check("S7 Flash 读超时不盲写", !r.fast_path && !r.verify_ok && !r.save_ok && r.cfg_frames_sent == 0);
+  }
+  {
+    static SimUart uart;
+    uart.sim.baud = 38400;
+    uart.sim.lose_baud_ack = true;
+    const auto r = runOnce(uart, persist, nullptr);
+    check("S8 UART1 从 38400 切速无 ACK，仍能在新速率验证差分口", r.verify_ok && r.save_ok &&
+          uart.sim.baud == 921600U && getU4(uart.sim.flash.at(kKeyUart2Baud).data(), 0) == 115200U);
+    check("S8 全量配置完成后只保存一次", uart.sim.flash_writes == 1);
+  }
+  {
+    static SimUart uart;
+    uart.sim.ignore_uart2 = true;
+    const auto r = runOnce(uart, persist, nullptr);
+    check("S9 冷机 UART2 回读失败时不固化", !r.verify_ok && !r.save_ok && uart.sim.flash_writes == 0);
+  }
   std::printf("\n=== ubx_config 快路径/全量路径：PASS %d, FAIL %d ===\n", g_pass,
               g_fail);
   return g_fail == 0 ? 0 : 1;

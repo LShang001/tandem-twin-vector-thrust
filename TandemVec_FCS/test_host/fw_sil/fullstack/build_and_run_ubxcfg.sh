@@ -6,10 +6,11 @@
 # 它按 UBX 协议解析固件发出的每一帧，回 ACK / poll 响应，维护 CFG 配置
 # 数据库（VALSET/VALGET），并按自身配置状态决定是否输出 NAV-PVT/EOE。
 #
-# 三个场景：
+# 启动场景：
 #   S1 冷机（9600 + 只有 NMEA + 空配置库）→ 必须走全量并配到目标；
 #   S2 已配置（921600 + PVT/EOE 在出 + 键值全对）→ 必须命中快路径且 0 配置帧；
 #   S3 半配置（PVT/EOE 在出但 NMEA 输出未关、dynModel 低一档）→ 快路径必须拒绝。
+#   S4–S9 差分口分层校验、非 F9P 兼容、串口切速丢 ACK、失败不固化。
 #
 # 用法（仓库根目录）：
 #   bash TandemVec_FCS/test_host/fw_sil/fullstack/build_and_run_ubxcfg.sh

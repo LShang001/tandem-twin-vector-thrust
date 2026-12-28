@@ -89,6 +89,13 @@ def serial_baud_from_main(port: str) -> int:
     return -1
 
 
+def count_rtcm_uart2_baud() -> int:
+    """接收机 UART2 的差分数传波特率，独立于飞控 Serial2。"""
+    header = ROOT / 'TandemVec_FCS' / 'src' / 'ubx_config.h'
+    match = re.search(r'kUbxRtcmUart2Baud\s*=\s*(\d+)U', header.read_text(encoding='utf-8'))
+    return int(match.group(1)) if match else -1
+
+
 def count_vars_chunk() -> int:
     """实测 vars list 每拍行数（communication.cpp 里 anoVarsListStep 的第二个实参）。"""
     f = ROOT / "TandemVec_FCS" / "src" / "communication.cpp"
@@ -205,6 +212,11 @@ FACTS = [
             r"参数总数以\s*`ANO_PARAMS_COUNT`\s*为准（\s*(\d+)\s*项",
             r"`ano_params\.cpp`\s*(\d+)\s*项注册表",
         ],
+    },
+    {
+        "name": "F9P UART2 差分数传波特率",
+        "actual": count_rtcm_uart2_baud,
+        "patterns": [r"F9P UART2 RX（(\d+) baud"],
     },
     {
         # 2026-12-05：DBG 串口从 921600 改 4000000，README/hardware-reference 各写一处。

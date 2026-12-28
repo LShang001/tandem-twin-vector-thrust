@@ -7,7 +7,7 @@
  *                CFG-MSG 使能 NAV-PVT/NAV-EOE →（可选）CFG-NAV5 动态模型、CFG-GNSS 星座、
  *                CFG-SBAS、CFG-CFG 固化 → 回读 CFG-PRT 校验；
  *          输出：UbxCfgResult 各项成败（每步独立，失败不阻塞后续）。
- *          不变量：只发经典 CFG-* 消息（M8/M9/M10 兼容）；不改变解析库行为。
+ *          ZED-F9P 另经 UART1 配置接收机自身的 UART2 数传差分输入。
  * @theory  N/A（外设配置，非理论模型）
  * @ref     docs/reference/sparkfun-ublox-gnss（SparkFun u-blox GNSS Library v2.2.29 参考）、
  *          PROTOCOL-001 §二.3.1（0x30 GPS 帧的 FIX/SACC/VACC 语义取自 UBX NAV-PVT）
@@ -46,11 +46,11 @@ struct UbxCfgResult
   bool     gnss_ok;           // CFG-GNSS（星座使能，读改写）成功
   bool     sbas_ok;           // CFG-SBAS（差分增强）成功
   bool     save_ok;           // CFG-CFG 固化闪存成功（未请求时 true）
-  bool     verify_ok;         // 回读 CFG-PRT 校验成功
+  bool     verify_ok;         // 主链路验证通过，ZED-F9P 还需通过 UART2 差分口回读
   uint32_t cfg_frames_sent;   // 发送的配置帧数
   uint32_t cfg_acks_received; // 收到的 ACK-ACK 数
   // ★2026-11-19：开机快路径命中标志。true=接收机已是目标配置，
-  // 只跑了「测 PVT/EOE 是否在出 + 回读 dynModel」，未重发任何配置帧。
+  // 只做监听和配置回读，未重发任何配置帧。
   // 此时上述 * _ok 字段全部置 true（那是"已验证"而非"刚配置成功"）。
   bool     fast_path;
 };
@@ -86,7 +86,10 @@ struct UbxConfigOptions
   // 结论：显式写回默认 25.0 —— 不是"不管"，而是防止接收机里残留别的值
   // （本机曾残留 2.5，比飞控的 GNSS_MAX_PDOP=3.0 还严，判断权被抢走）。
   uint16_t pdop_thresh;
+  uint32_t rtcm_uart2_baud;  // ZED-F9P 数传差分输入波特率，0 保持接收机原配置
 };
+
+static constexpr uint32_t kUbxRtcmUart2Baud = 115200U;
 
 // 默认配置选项（main.cpp / DBG 使用）
 static const UbxConfigOptions kUbxDefaultCfg = {
@@ -99,6 +102,7 @@ static const UbxConfigOptions kUbxDefaultCfg = {
   /* persist:     CFG-CFG 固化到接收机闪存 */ false,
   /* gnss_optimize: 关 SBAS + 扩北斗通道（国内 SBAS 无覆盖） */ true,
   /* pdop_thresh: 接收机输出滤波 pDOP 门限，250=25.0（默认值，不抢飞控的判断权） */ 250,
+  /* rtcm_uart2_baud: 数传 → 接收机 UART2 RX */ kUbxRtcmUart2Baud,
 };
 
 /**

@@ -6,8 +6,8 @@
  * @details 参考：SparkFun u-blox GNSS Arduino Library v2.2.29。
  *          功能：波特率探测（目标优先/已固化快路径）→ CFG-PRT（波特率/协议掩码）
  *          → CFG-RATE → CFG-MSG（NAV-PVT/NAV-EOE/任意消息）→ CFG-NAV5（动态模型，
- *          读改写）→ CFG-GNSS（星座使能，读改写）→ CFG-SBAS → CFG-CFG（固化）
- *          → 回读校验；另含 CFG-RST 软复位。全部走经典 CFG-* 消息（M8/M9/M10 兼容）。
+ *          读改写）→ CFG-GNSS（星座使能，读改写）→ CFG-SBAS → ZED-F9P 数传差分口
+ *          → CFG-CFG（固化）→ 回读校验。
  * @theory  N/A（外设配置协议，非理论模型）
  * @ref     docs/reference/sparkfun-ublox-gnss；UBX 帧格式见本文件 `_ubx_send()` 注释
  * @frame   N/A
@@ -172,8 +172,10 @@ static bool _ubx_wait_ack(Uart &serial, uint8_t cls, uint8_t id, uint32_t timeou
 // 返回实际收到的 payload 长度（0 = 超时/失败）；校验通过才返回
 static uint16_t _ubx_request_payload(Uart &serial, uint8_t cls, uint8_t id,
                                      const uint8_t *req, uint16_t req_len,
-                                     uint8_t *out, uint16_t out_max, uint32_t timeout_ms)
+                                     uint8_t *out, uint16_t out_max, uint32_t timeout_ms,
+                                     bool *nak = nullptr)
 {
+  if (nak != nullptr) *nak = false;
   _ubx_send(serial, cls, id, req, req_len);
   const uint32_t t0 = millis();
   uint8_t state = 0;
@@ -210,6 +212,12 @@ static uint16_t _ubx_request_payload(Uart &serial, uint8_t cls, uint8_t id,
           }
           else
           {
+            if (nak != nullptr && b == ck_b && r_cls == 0x05 && r_id == 0x00 &&
+                got == 2 && out[0] == cls && out[1] == id)
+            {
+              *nak = true;
+              return 0;
+            }
             if (b == ck_b && r_cls == cls && r_id == id)
             {
               return got;
@@ -531,6 +539,72 @@ static void _cfg_valset_baud_uart1(Uart &serial, uint32_t baud)
   _ubx_send(serial, 0x06, 0x8A, p, sizeof(p));
 }
 
+// F9P 的 UART2 接数传，所有配置请求仍经接收机 UART1 发出，飞控 UART4 不切速。
+namespace {
+constexpr uint32_t kUart2BaudKey = 0x40530001U;     // U4
+constexpr uint32_t kUart2EnabledKey = 0x10530005U;  // L
+constexpr uint32_t kUart2RtcmKey = 0x10750004U;     // L，UART2INPROT-RTCM3X
+enum class RtcmPortState { Match, Different, Error };
+
+/** @brief 读取同一层三个键。Flash 尚未保存过时可能返回 NAK，超时不能当作空层。 */
+RtcmPortState readRtcmPort(Uart &serial, uint8_t layer, uint32_t baud)
+{
+  using namespace ubxLayout;
+  uint8_t req[16] = {0, layer, 0, 0};
+  putU4(req, 4, kUart2BaudKey);
+  putU4(req, 8, kUart2EnabledKey);
+  putU4(req, 12, kUart2RtcmKey);
+  uint8_t res[22] = {};
+  bool nak = false;
+  const uint16_t n = _ubx_request_payload(serial, 0x06, 0x8B, req, sizeof(req),
+                                          res, sizeof(res), kAckTimeoutMs, &nak);
+  if (nak && layer == 2) return RtcmPortState::Different;
+  if (n != sizeof(res) || res[0] != 1 || res[1] != layer || res[2] || res[3] ||
+      getU4(res, 4) != kUart2BaudKey || getU4(res, 12) != kUart2EnabledKey ||
+      getU4(res, 17) != kUart2RtcmKey) return RtcmPortState::Error;
+  return getU4(res, 8) == baud && res[16] == 1 && res[21] == 1
+      ? RtcmPortState::Match : RtcmPortState::Different;
+}
+
+/** @brief 仅修正不匹配的层，不触碰 UART2 输出、其他输入协议或 UART1。 */
+bool ensureRtcmLayer(Uart &serial, uint8_t layer, uint32_t baud, UbxCfgResult &r)
+{
+  const RtcmPortState state = readRtcmPort(serial, layer, baud);
+  if (state != RtcmPortState::Different) return state == RtcmPortState::Match;
+  // VALGET 使用层编号，VALSET 使用位掩码，RAM=0x01、Flash=0x04。
+  uint8_t p[22] = {0, static_cast<uint8_t>(1U << layer), 0, 0};
+  ubxLayout::putU4(p, 4, kUart2BaudKey);
+  ubxLayout::putU4(p, 8, baud);
+  ubxLayout::putU4(p, 12, kUart2EnabledKey);
+  p[16] = 1;
+  ubxLayout::putU4(p, 17, kUart2RtcmKey);
+  p[21] = 1;
+  _ubx_send(serial, 0x06, 0x8A, p, sizeof(p));
+  ++r.cfg_frames_sent;
+  if (_ubx_wait_ack(serial, 0x06, 0x8A, kAckTimeoutMs)) ++r.cfg_acks_received;
+  return readRtcmPort(serial, layer, baud) == RtcmPortState::Match;
+}
+
+/** @brief 核对 MON-VER 扩展字段，单串口接收机不下发 F9P 专用配置。 */
+bool queryF9p(Uart &serial, bool &f9p)
+{
+  f9p = false;
+  uint8_t ver[340];  // MON-VER 固定 40 字节，其后每个扩展字段 30 字节
+  const uint16_t n = _ubx_poll_payload(serial, 0x0A, 0x04, ver, sizeof(ver), kAckTimeoutMs);
+  if (n < 40 || (n - 40) % 30 != 0) return false;
+  for (uint16_t off = 40; off + 30 <= n; off += 30)
+  {
+    constexpr char model[] = "MOD=ZED-F9P";
+    if (memcmp(ver + off, model, sizeof(model) - 1) == 0)
+    {
+      f9p = true;
+      break;
+    }
+  }
+  return true;
+}
+}  // namespace
+
 // CFG-NAV5（36B）读改写：mask 按需置位，只改指定字段（-1/0 表示不改）
 //   dyn_model  动态模型：2=Airborne<2g(7)，4=Airborne<4g(8)；0=不改
 //   fix_mode   定位模式：-1 不改，0=2D，1=3D，2=auto
@@ -693,6 +767,33 @@ static void _cfg_save(Uart &serial)
   //   senConf，CFG-GNSS 星座配置无法固化（掉电丢失且"已固化"快路径不再重配）
   p[4] = 0x3F;
   _ubx_send(serial, 0x06, 0x09, p, 13);
+}
+
+/** @brief 两条启动路径共用。先比对 RAM，全量配置只在验证后保存，最后独立核对 Flash。 */
+static void finishUbxConfig(Uart &serial, const UbxConfigOptions &o, UbxCfgResult &r,
+                            bool full_config)
+{
+  bool f9p = false;
+  r.save_ok = !o.persist;
+  if (o.rtcm_uart2_baud != 0 && !queryF9p(serial, f9p)) return;
+  if (f9p && !ensureRtcmLayer(serial, 0, o.rtcm_uart2_baud, r)) return;
+  if (o.persist)
+  {
+    r.save_ok = true;
+    if (full_config)
+    {
+      _cfg_save(serial);
+      ++r.cfg_frames_sent;
+      r.save_ok = _ubx_wait_ack(serial, 0x06, 0x09, kAckTimeoutMs);
+      if (r.save_ok) ++r.cfg_acks_received;
+    }
+    if (f9p && !ensureRtcmLayer(serial, 2, o.rtcm_uart2_baud, r))
+    {
+      r.save_ok = false;
+      return;
+    }
+  }
+  r.verify_ok = true;
 }
 
 // ---------------- 回读校验：CFG-PRT 轮询 ----------------
@@ -1040,9 +1141,9 @@ UbxCfgResult ubxAutoConfig(Uart &serial, const UbxConfigOptions *opt)
       r.nav5_ok = true;
       r.gnss_ok = (o.gnss_mask == 0);
       r.sbas_ok = !o.sbas_enable;
-      r.save_ok = true;
-      r.verify_ok = true;
-      r.fast_path = true;
+      // 主链路正常时只补差分口，避免重配 UART1 或重复保存整机。
+      finishUbxConfig(serial, o, r, false);
+      r.fast_path = r.verify_ok && r.cfg_frames_sent == 0;
       s_last_cfg = r;
       return r;
     }
@@ -1090,34 +1191,29 @@ UbxCfgResult ubxAutoConfig(Uart &serial, const UbxConfigOptions *opt)
   {
     _cfg_valset_baud_uart1(serial, o.target_baud);
     r.cfg_frames_sent++;
-    bool baud_valset_ok = _ubx_wait_ack(serial, 0x06, 0x8A, kAckTimeoutMs);
+    const bool baud_valset_ok = _ubx_wait_ack(serial, 0x06, 0x8A, kAckTimeoutMs);
     if (baud_valset_ok)
     {
       r.cfg_acks_received++;
-    }
-    else
-    {
-      _cfg_prt(serial, r.found_baud, o.nmea_out);
-      r.cfg_frames_sent++;
-      if (_ubx_wait_ack(serial, 0x06, 0x00, kAckTimeoutMs))
-      {
-        r.cfg_acks_received++;
-      }
-    }
-    // 只有确认接收机收到切速命令才切 MCU 波特率；输入链路故障（实测
-    // CFG-RST/CFG-MSG/CFG-VALSET 全无 ACK）时留在已检测波特率继续收数据，
-    // 不能盲目切到目标速率把整条 GNSS 链路弄断。
-    const bool baud_switch_confirmed =
-        baud_valset_ok || (r.cfg_acks_received > 0);
-    if (baud_switch_confirmed)
-    {
-      // F10 手册：改波特率后至少等约 100 ms，再按新速率通信。
       delay(120);
       (void)ubxGnssSerialBegin(serial, o.target_baud);
     }
     else
     {
-      (void)ubxGnssSerialBegin(serial, r.found_baud);
+      // F9P 可能先切速，旧速率收不到 ACK。只读核对新速率，避免随后失去 UART2 配置通道。
+      (void)ubxGnssSerialBegin(serial, o.target_baud);
+      if (!_ubx_verify_prt(serial, o.target_baud))
+      {
+        (void)ubxGnssSerialBegin(serial, r.found_baud);
+        _cfg_prt(serial, o.target_baud, o.nmea_out);
+        r.cfg_frames_sent++;
+        if (_ubx_wait_ack(serial, 0x06, 0x00, kAckTimeoutMs))
+        {
+          r.cfg_acks_received++;
+          delay(120);
+          (void)ubxGnssSerialBegin(serial, o.target_baud);
+        }
+      }
     }
     while (serial.available() > 0)
     {
@@ -1256,21 +1352,9 @@ UbxCfgResult ubxAutoConfig(Uart &serial, const UbxConfigOptions *opt)
     r.sbas_ok = true;
   }
 
-  // 8. 固化（可选）
-  if (o.persist)
-  {
-    _cfg_save(serial);
-    r.cfg_frames_sent++;
-    r.save_ok = _ubx_wait_ack(serial, 0x06, 0x09, kAckTimeoutMs);
-    if (r.save_ok) r.cfg_acks_received++;
-  }
-  else
-  {
-    r.save_ok = true;
-  }
-
-  // 9. 回读校验
-  r.verify_ok = _ubx_verify_prt(serial, o.target_baud);
+  // 8. F9P 数传差分口与固化。9. 独立回读主链路。
+  finishUbxConfig(serial, o, r, true);
+  r.verify_ok = _ubx_verify_prt(serial, o.target_baud) && r.verify_ok;
 
   s_last_cfg = r;
   return r;

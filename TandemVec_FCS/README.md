@@ -63,11 +63,14 @@
 |--------|------|------|------|------|
 | 板载 IMU (六轴) | ICM42688 | SPI (PA4 CS, **24MHz** Mode3) | 2kHz | 角速度 + 加速度 |
 | 板载 IMU/GNSS (扩展) | DETA100 | UART4 (921600 baud) | — | 备选惯导源（上电检测后可切换） |
+| RTK 接收机 | ZED-F9P | 飞控 UART4 ↔ F9P UART1 (921600 baud) | 10 Hz | 与 DETA100 共用飞控 UART4，按上电检测结果选择 |
 | 磁力计 | IST8310 | I2C1 (PB7/PB6, 400kHz) | — | 航向初始化参考 |
 | 气压计 | DPS310 | I2C2 (PB11/PB10, 1MHz Fm+) | 约129Hz任务读取 / 128Hz压力输出 | 气压高度 |
 | 光流/测距 | LQS48 | UART7 (921600 baud) | 500Hz | 水平速度 + 激光测距 |
 | TVC 角度反馈 | 模拟角度传感器 | ADC1 (PB0/PB1, 16bit) | — | TVC 摆角闭环 |
 | 燃料液位 | 浮球开关 | GPIO (PC9) | — | 液位检测 |
+
+**RTCM3 差分接线**　数传 TX → F9P UART2 RX（115200 baud），两端共地。飞控通过 F9P UART1 配置接收机，飞控板上的 Serial2 用途不变。启动时核对 UART2 的波特率、端口使能和 RTCM3 输入；需要保存时还核对 Flash。`verify=OK` 表示配置验证通过，实际差分到达需另查 `UBX-RXM-RTCM`。
 
 #### 执行机构
 
