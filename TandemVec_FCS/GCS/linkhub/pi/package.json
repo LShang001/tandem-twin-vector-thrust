@@ -1,0 +1,14 @@
+{
+  "name": "unignc-linkhub-pi",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": { "node": ">=22.19.0" },
+  "scripts": { "build": "node bundle.mjs", "test": "node --test test/*.test.mjs" },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0"
+  },
+  "devDependencies": { "esbuild": "0.28.2" }
+}
