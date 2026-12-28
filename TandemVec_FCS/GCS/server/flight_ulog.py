@@ -16,6 +16,8 @@ import struct
 
 PORTS = (1, 2, 3, 4, 7)
 FLIGHT = 'unignc_flight'
+REPLAY_TOPICS = (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',
+                 'vehicle_local_position', 'battery_status', 'actuator_outputs')
 
 
 def write_ulog(stream, columns, samples, report):
@@ -65,6 +67,40 @@ def write_ulog(stream, columns, samples, report):
     stream.seek(0, 2)
 
 
+def read_topics(path):
+    """读取回放主题。UniGNC 同一帧的两份输出必须一致，独立 PX4 主题不受此约束。"""
+    from pyulog import ULog
+    import numpy as np
+
+    log = ULog(str(path), message_name_filter_list=REPLAY_TOPICS)
+    if log.file_corruption:
+        raise ValueError('ULog 文件损坏')
+    datasets = {d.name: d.data for d in log.data_list if d.multi_id == 0}
+    meta = log.msg_info_dict
+    if FLIGHT not in datasets:
+        if 'unignc_rows' in meta:
+            raise ValueError('缺少 UniGNC 采样主题')
+        return log, datasets
+    data = datasets[FLIGHT]
+    stamp = data['timestamp']
+    if len(stamp) != meta.get('unignc_rows', len(stamp)):
+        raise ValueError('ULog 样本数与声明不符')
+    fields = [f'pwm{i}_us' for i in PORTS]
+    if 'unignc_pwm_ports' in meta or any(key in data for key in fields):
+        if meta.get('unignc_pwm_ports') != ','.join(map(str, PORTS)):
+            raise ValueError('ULog 输出端口映射缺失或不匹配')
+        outputs = datasets.get('actuator_outputs', {})
+        if not np.array_equal(stamp, outputs.get('timestamp')):
+            raise ValueError('ULog 输出样本数或时标与原始记录不一致')
+        if 'noutputs' not in outputs or not np.all(outputs['noutputs'] == len(PORTS)):
+            raise ValueError('ULog 输出数量与端口映射不一致')
+        for index, key in enumerate(fields):
+            other = outputs.get(f'output[{index}]')
+            if other is None or key not in data or not np.array_equal(data[key], other, equal_nan=True):
+                raise ValueError(f'ULog 输出 {key} 与 actuator_outputs 不一致')
+    return log, datasets
+
+
 class ULogReplaySource:
     """按原始时标回放 UniGNC 的完整样本，也接受 PX4 常用主题的主实例。"""
     def __init__(self, path):
@@ -75,25 +111,12 @@ class ULogReplaySource:
 
     def open(self):
         import heapq
-        from pyulog import ULog
         from pyulog.px4 import PX4ULog
 
-        topics = [FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',
-                  'vehicle_local_position', 'battery_status', 'actuator_outputs']
-        log = ULog(self.path, message_name_filter_list=topics)
-        if log.file_corruption:
-            raise ValueError('ULog 文件损坏')
-        datasets = {d.name: d.data for d in log.data_list if d.multi_id == 0}
+        log, datasets = read_topics(self.path)
         if FLIGHT in datasets:
             data = datasets[FLIGHT]
             self.complete = log.msg_info_dict.get('unignc_complete')
-            total = len(data['timestamp'])
-            if total != log.msg_info_dict.get('unignc_rows', total):
-                raise ValueError('ULog 样本数与声明不符')
-            if 'unignc_pwm_ports' in log.msg_info_dict and (
-                    'actuator_outputs' not in datasets or
-                    len(datasets['actuator_outputs']['timestamp']) != total):
-                raise ValueError('ULog 输出记录不完整')
             # 设备时钟以整数 timestamp 为准。旧日志里的控制量保持原名，不换算 PWM。
             data = {k: v for k, v in data.items() if k != 't_ms'}
             if 'armed' in data:

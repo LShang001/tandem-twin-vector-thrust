@@ -128,6 +128,41 @@ def test_px4_ulog_raw_outputs_and_millis_wrap(tmp_path):
         source.open()
 
 
+@pytest.mark.parametrize('bad', ['value', 'stamp', 'count', 'port', 'missing', 'none'])
+def test_ulog_output_consistency(tmp_path, bad):
+    """等长且仍能解析的副本也可能损坏，包含未下发的 NaN 和非连续硬件编号。"""
+    from flight_ulog import ULogReplaySource, write_ulog
+    path = tmp_path / 'channels.ulg'
+    cols = ['pwm1_us', 'pwm2_us', 'pwm3_us', 'pwm4_us', 'pwm7_us']
+    values = (1500., float('nan'), 1000., 1100., 1250.)
+    report = dict(start_ms=5, flight=1, rows=2, raw_pwm=True, complete=True)
+    with path.open('wb') as stream:
+        write_ulog(stream, cols, [(0, 5, 5, values), (1, 10, 10, values)], report)
+    raw = bytearray(path.read_bytes())
+    original = struct.pack('<HQI', 1, 10000, 5)
+    offset = raw.index(original)
+    if bad == 'value':
+        struct.pack_into('<f', raw, offset + 14 + 4*4, 1800.)
+    elif bad == 'stamp':
+        struct.pack_into('<Q', raw, offset + 2, 10001)
+    elif bad == 'count':
+        struct.pack_into('<I', raw, offset + 10, 4)
+    elif bad == 'port':
+        raw = raw.replace(b'1,2,3,4,7', b'1,2,3,4,5')
+    elif bad == 'missing':
+        raw = raw.replace(b'unignc_pwm_ports', b'absent_pwm_ports')
+    path.write_bytes(raw)
+    source = ULogReplaySource(path)
+    if bad == 'none':
+        source.open()
+        row = source.next_row()
+        assert row['pwm7_us'] == 1250 and 'pwm2_us' not in row
+        source.close()
+    else:
+        with pytest.raises(ValueError, match='输出'):
+            source.open()
+
+
 def test_import_native_px4_topics(tmp_path):
     from flight_ulog import ULogReplaySource
     def packet(key, body):
