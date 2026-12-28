@@ -26,6 +26,7 @@ export default {
         <button class="ghost" data-act="replay">回放所选</button>
         <button class="ghost" data-act="rstop">停止回放</button>
         <button class="ghost" data-act="quality" title="检查选中 ULog 的完整性、时标与缺帧">日志质量</button>
+        <button class="ghost" data-act="pi" hidden>交给 Pi 分析</button>
       </div>
       <div class="table-wrap" style="max-height:calc(100% - 96px)">
         <table><thead><tr><th scope="col"><span class="sr-only">选择</span></th><th>文件</th><th>大小</th><th>操作</th></tr></thead>
@@ -33,6 +34,7 @@ export default {
       </div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const st = q('st');
+    el.querySelector('[data-act=pi]').hidden=!ctx.state.modules.includes('agent');
     let files = [];
     let selected = '';       // 当前选中的文件名；默认最新一份
     let loading = false;
@@ -86,6 +88,12 @@ export default {
       if (!b) return;
       const act = b.dataset.act;
       try {
+        if (act === 'pi') {
+          if (!selected) { ctx.toast('请先选择一份记录','err');return; }
+          const { askPi } = await import('../assistant/launch.js');
+          askPi('分析记录 A 的采样质量、姿态与原始输出。区分可确认的问题与需要复测的现象。',[selected],['records','analysis']);
+          return;
+        }
         if (act === 'quality') {
           if (!/\.ulg$/i.test(selected)) { ctx.toast('请先选择 .ulg 文件', 'err'); return; }
           const { openLogQuality } = await import('./log-quality.js');

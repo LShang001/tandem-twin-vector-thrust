@@ -533,6 +533,7 @@ export const VIEWS = [
   { id: 'calib', name: '传感器校准', group: '配置', need: 'calib', icon: 'M12 3v18M3 12h18M6 6l12 12M18 6L6 18' },
   { id: 'analysis', name: '频域与调参', group: '分析', need: 'analysis', icon: 'M4 20V10m5 10V4m5 16v-7m5 7V8' },
   { id: 'record', name: '记录与回放', group: '分析', need: 'record', icon: 'M5 4h11l3 3v13H5zM9 9h6M9 13h6' },
+  { id: 'agent', name: 'Pi 飞控助手', group: '分析', need: 'agent', icon: 'M3 5h18M8 5v10l-2 5m10-15v12a3 3 0 003 3M3 10h18' },
   { id: 'diag', name: '固件诊断', group: '维护', need: 'diag', icon: 'M9 3h6v4H9zM6 7h12v14H6zM10 12h4' },
   { id: 'settings', name: '设置', group: '系统', need: null, icon: 'M12 9a3 3 0 100 6 3 3 0 000-6zM4 12h2m12 0h2M12 4v2m0 12v2' },
 ];
