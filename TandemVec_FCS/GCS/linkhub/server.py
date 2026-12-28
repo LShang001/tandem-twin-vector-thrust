@@ -790,6 +790,36 @@ def api_record_list():
             'state': core.record_state(), 'replay': core.replay_state()}
 
 
+_inspect_lock = threading.Lock()
+
+
+@app.post('/api/record/inspect')
+def api_record_inspect(req: RecordReq):
+    """@brief 按需扫描单个 ULog，不启停当前录制、回放、DBG 或串口。"""
+    gate = _need('record')
+    if gate:
+        return gate
+    name = Path(req.file)
+    if name.name != req.file or ':' in req.file or name.suffix.lower() != '.ulg':
+        return _err('请在记录列表中选择 .ulg 文件')
+    path = OUTPUT_DIR / name
+    if not path.is_file() or path.resolve().parent != OUTPUT_DIR.resolve():
+        return _err('未找到所选日志', 404)
+    if not _inspect_lock.acquire(blocking=False):
+        return _err('已有日志正在检查', 409)
+    try:
+        from flight_ulog import inspect_ulog
+        return {'ok': True, 'name': name.name, **inspect_ulog(path)}
+    except ValueError as exc:
+        return _err(str(exc))
+    except ImportError:
+        return _err('请安装 GCS/requirements.txt 中的 pyulog 依赖', 503)
+    except Exception:
+        return _err('无法解析 ULog，请检查文件是否损坏或不完整')
+    finally:
+        _inspect_lock.release()
+
+
 @app.post('/api/record/start')
 def api_record_start(req: RecordReq):
     gate = _need('record') or _linked()

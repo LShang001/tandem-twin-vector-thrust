@@ -50,11 +50,18 @@ def test_full_resolution_crosses_physical_wrap(tmp_path):
 
 @pytest.mark.parametrize('seq, last', [(0, False), (2, True)])
 def test_recovered_prefix_and_dropped_samples_are_incomplete(tmp_path, seq, last):
+    from flight_ulog import inspect_ulog
     raw = tmp_path / 'log.bin'
     raw.write_bytes(page(0, 1, seq, last))
     report = nand_log.decode(raw, tmp_path / 'log.csv')
     assert not report['complete'] and report['rows'] == 1
     assert report['closed'] == last and report['gaps'] == int(seq != 0)
+    nand_log.decode(raw, tmp_path / 'log.ulg')
+    quality = inspect_ulog(tmp_path / 'log.ulg')
+    assert quality['flight']['closed'] == last and quality['flight']['breaks'] == int(seq != 0)
+    assert quality['flight']['missing'] == (2 if last else None)
+    assert quality['flight']['first_break'] == (1 if last else None)
+    assert quality['topics'][0]['hz'] is None
 
 
 @pytest.mark.parametrize('offset', [0, 25, 280, 357])
@@ -164,7 +171,7 @@ def test_ulog_output_consistency(tmp_path, bad):
 
 
 def test_import_native_px4_topics(tmp_path):
-    from flight_ulog import ULogReplaySource
+    from flight_ulog import ULogReplaySource, inspect_ulog
     def packet(key, body):
         return struct.pack('<Hc', len(body), key) + body
 
@@ -175,12 +182,40 @@ def test_import_native_px4_topics(tmp_path):
     fixture += packet(b'A', struct.pack('<BH', 0, 1) + b'vehicle_angular_velocity')
     fixture += packet(b'A', struct.pack('<BH', 0, 2) + b'vehicle_local_position')
     fixture += packet(b'D', struct.pack('<HQ3f', 1, 2000, 1, 0, 0))
+    fixture += packet(b'O', struct.pack('<H', 30))
     fixture += packet(b'D', struct.pack('<HQf', 2, 3100, -2))
     path = tmp_path / 'external.ulg'
     path.write_bytes(fixture)
+    quality = inspect_ulog(path)
+    assert quality['dropout_count'] == 1 and quality['dropout_ms'] == 30
+    assert len(quality['topics']) == 2 and 'flight' not in quality
     source = ULogReplaySource(path)
     source.open()
     assert source.next_row()['gyro_x_dps'] == pytest.approx(57.29578)
     assert source.next_row() == {'t_ms': 3.1, 'vel_up_ms': 2.0}
     assert source.next_row() is None
     source.close()
+
+
+def test_quality_sequence_wrap_and_jitter(tmp_path):
+    from flight_ulog import write_ulog, inspect_ulog
+    path = tmp_path / 'rollover.ulg'
+    count = 65538
+    report = dict(start_ms=5, flight=1, rows=count, raw_pwm=False, complete=True,
+                  closed=True, duration_ms=count*5, samples=count)
+    rows = ((i & 65535, 0, 5 + i*5 + i%2, (0.,)) for i in range(count))
+    with path.open('wb') as stream:
+        write_ulog(stream, ['roll_deg'], rows, report)
+    result = inspect_ulog(path)
+    assert result['flight']['breaks'] == result['flight']['missing'] == 0
+    assert result['topics'][0]['max_ms'] == result['topics'][0]['p99_ms'] == 6
+    assert result['topics'][0]['hz'] == pytest.approx(200, abs=.002)
+
+
+def test_timing_non_monotonic_and_missing_sample_timestamp():
+    import numpy as np
+    from flight_ulog import _topic_timing
+    report = _topic_timing({'timestamp': np.array([1000, 1000, 900, 1100], dtype=np.uint64),
+                            'timestamp_sample': np.array([900, 0, 1000, 1000], dtype=np.uint64)})
+    assert report['hz'] is None and report['backward'] == report['duplicate'] == 1
+    assert report['max_ms'] == .2 and report['age_invalid'] == 2 and report['age_p99_ms'] == .1

@@ -111,6 +111,27 @@ class BoardLogs(LinkHubServerTest):
             self.assertEqual(self.link.mode, 'telemetry')
             self.assertIs(self.link._ser, self.port)
 
+    def test_inspection_is_offline_and_keeps_replay(self):
+        import nand_log
+        raw = self.out / 'test.bin'
+        raw.write_bytes(self.port.page)
+        nand_log.decode(raw, self.out / 'test.ulg')
+        self.link.replay_start(str(self.out / 'test.ulg'), 0)
+        self.link._replay_thread.join(timeout=2)
+        before = self.link.replay_state()
+        status, result = self.post('/api/record/inspect', {'file': 'test.ulg'})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['flight']['ports'], '1,2,3,4,7')
+        self.assertEqual(result['flight']['requested'], 8)
+        self.assertEqual([t['hz'] for t in result['topics']], [200, 200])
+        self.assertEqual(self.link.replay_state(), before)
+        self.assertFalse(self.port.sent)
+        for path in ('../test.ulg', 'test.csv', str(self.out / 'test.ulg')):
+            self.assertEqual(self.post('/api/record/inspect', {'file': path})[0], 400)
+        (self.out / 'bad.ulg').write_bytes(b'broken')
+        self.assertEqual(self.post('/api/record/inspect', {'file': 'bad.ulg'})[0], 400)
+        self.assertEqual(self.post('/api/record/inspect', {'file': 'test.ulg'})[0], 200)
+
     def test_reject_armed_and_restore_session(self):
         self.link._latest[6] = {'unlocked': True}
         self.link._func_rx[6] = time.time()

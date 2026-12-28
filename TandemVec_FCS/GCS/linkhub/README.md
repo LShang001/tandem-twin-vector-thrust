@@ -11,6 +11,9 @@
 1. 在地面断开动力并确认上锁。打开「记录与回放」和「固件诊断」模块，停止实时录制、回放和其他调试操作。直连本项目的 USB 调试口，手选对应 CH343 串口和 4000000 波特率。该口平时没有连续遥测，探测为零帧时仍可手动连接。
 2. 点「记录与回放 → 板载日志 → 读取架次」，选架次和 ULog 或 CSV，再点「下载到记录列表」。也可从「固件诊断 → 黑匣子」进入。读取复用 LinkHub 的串口，暂时暂停遥测和转发。遇到 USB 导航周期打印提示时先在调试台执行 `prof nav off` 并退出 DBG。
 3. 点「另存 ULG」保存标准二进制文件，或点「回放此架次」。上传本地 .ulg、板载原始 UGL3 .bin 也能回放。在「飞行趋势」选「板载 PWM」查看输出口 1、2、3、4、7 的脉宽命令，单位 µs。未收尾或有缺帧的架次会提示部分记录。旧日志缺少原始 PWM，不能从旧指令反推实测输出。
+4. 选中 .ulg 后点「日志质量」，直接扫描文件，无需开始回放。按主题和实例统计采样间隔、重复时标和时间回退。有 timestamp_sample 时还显示发布与采样时标之差。PX4 的 O 中断标记、logger_status 快照计数峰值和 UniGNC 序号断点独立列出。检查范围为回放主题、logger_status、sensor_combined 和 vehicle_imu。
+
+从板载原始页新导出的 ULog 保留结束帧信息。缺失帧数取结束帧的请求样本数减实际行数，包含丢失的尾帧和已被覆盖的前缀。缺少结束帧或旧文件没有记录明细时显示「—」。序号正常回绕不会产生断点，仅凭时标间隔不能断定丢帧。UniGNC 的两个 PWM 主题在读取时逐帧比对端口映射、时标、有效路数和脉宽。校验不覆盖两个主题同时出现的相同错误，也不验证机械响应。
 
 板载日志采用 22 个浮点通道，另存整数时间和序号。新固件导出每步最多读取 32 字节。完整下载保留所有样本，LinkHub 在线分析缓冲每通道最近 20000 个点，200 Hz 下约 100 秒。分析更长记录请用完整 .ulg 或 CSV。旧固件下载会同步阻塞调度，只能在地面使用。
 
@@ -154,6 +157,7 @@ py -3.12 -m linkhub.cli doctor                     # 自检
 | `/api/params` `/api/param/{id}` `/api/params/scan` `/api/params/restore` `/api/params/save` | 参数 |
 | `/api/analysis/spectrum` `/spectrum_multi` `/spectrogram` `/stats` `/step` `/series` `/channels` | 分析 |
 | `/api/record/list` `/start` `/stop` `/replay` `/replay_stop` `/upload` `/download/{name}` | 记录回放 |
+| `POST /api/record/inspect` | 传入 `{"file":"本地记录名.ulg"}`，返回日志质量报告，限记录目录内的文件 |
 | `/api/dbg/enter` `/exit` `/cmd` `/log` `/clear` | DBG 控制台 |
 | `/api/flash/stat` `/findseg` `/export` | 黑匣子状态、最新架次和按页预览 |
 | `/api/flash/flights` `/download` `/progress` `/cancel` | 按架次下载完整记录，进度用 GET，其余用 POST |

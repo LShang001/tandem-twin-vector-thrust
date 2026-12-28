@@ -25,6 +25,7 @@ export default {
         </select>
         <button class="ghost" data-act="replay">回放所选</button>
         <button class="ghost" data-act="rstop">停止回放</button>
+        <button class="ghost" data-act="quality" title="检查选中 ULog 的完整性、时标与缺帧">日志质量</button>
       </div>
       <div class="table-wrap" style="max-height:calc(100% - 96px)">
         <table><thead><tr><th scope="col"><span class="sr-only">选择</span></th><th>文件</th><th>大小</th><th>操作</th></tr></thead>
@@ -85,6 +86,12 @@ export default {
       if (!b) return;
       const act = b.dataset.act;
       try {
+        if (act === 'quality') {
+          if (!/\.ulg$/i.test(selected)) { ctx.toast('请先选择 .ulg 文件', 'err'); return; }
+          const { openLogQuality } = await import('./log-quality.js');
+          if (alive) openLogQuality(ctx, selected);
+          return;
+        }
         if (act === 'board') {
           const { openBoardLogs } = await import('./board-logs.js');
           if (alive) openBoardLogs(ctx, refresh, replay);

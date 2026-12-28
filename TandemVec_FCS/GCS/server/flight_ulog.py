@@ -40,6 +40,13 @@ def write_ulog(stream, columns, samples, report):
     row_pos = stream.tell() - 4
     info('uint8_t unignc_complete', bytes(1))
     complete_pos = stream.tell() - 1
+    # 只有读到 E 帧才能断言原始请求数与记录时长。未收尾时保留未知值。
+    info('uint8_t unignc_closed', b'\xff')  # 旧输入没有收尾信息时不能当成未收尾
+    closed_pos = stream.tell() - 1
+    info('uint32_t unignc_requested', bytes(4))
+    requested_pos = stream.tell() - 4
+    info('uint32_t unignc_duration_ms', bytes(4))
+    duration_pos = stream.tell() - 4
     fields = ''.join(f'float {name};' for name in columns)
     message(b'F', f'{FLIGHT}:uint64_t timestamp;uint16_t seq;{fields}'.encode('ascii'))
     pwm = []
@@ -64,15 +71,23 @@ def write_ulog(stream, columns, samples, report):
     stream.write(struct.pack('<I', report['rows']))
     stream.seek(complete_pos)
     stream.write(bytes([report['complete']]))
+    if 'closed' in report:
+        stream.seek(closed_pos)
+        stream.write(bytes([report['closed']]))
+    if report.get('closed'):
+        stream.seek(requested_pos)
+        stream.write(struct.pack('<I', report['samples']))
+        stream.seek(duration_pos)
+        stream.write(struct.pack('<I', report['duration_ms']))
     stream.seek(0, 2)
 
 
-def read_topics(path):
+def read_topics(path, topics=REPLAY_TOPICS):
     """读取回放主题。UniGNC 同一帧的两份输出必须一致，独立 PX4 主题不受此约束。"""
     from pyulog import ULog
     import numpy as np
 
-    log = ULog(str(path), message_name_filter_list=REPLAY_TOPICS)
+    log = ULog(str(path), message_name_filter_list=topics)
     if log.file_corruption:
         raise ValueError('ULog 文件损坏')
     datasets = {d.name: d.data for d in log.data_list if d.multi_id == 0}
@@ -99,6 +114,78 @@ def read_topics(path):
             if other is None or key not in data or not np.array_equal(data[key], other, equal_nan=True):
                 raise ValueError(f'ULog 输出 {key} 与 actuator_outputs 不一致')
     return log, datasets
+
+
+def _topic_timing(data):
+    """各实例只使用自身时标。时间跳变和序号缺口分别报告，间隔不换算丢帧数。"""
+    import numpy as np
+    stamp = data['timestamp']
+    # 先转有符号再差分，避免时钟回退被 uint64 下溢解释成数百年的空档。
+    if np.any(stamp > np.iinfo(np.int64).max):
+        raise ValueError('ULog 时标超出可分析范围')
+    ts = stamp.astype(np.int64)
+    dt = np.diff(ts)
+    positive = dt[dt > 0]
+    span = int(ts[-1]) - int(ts[0])
+    valid = len(positive) == len(dt) and span > 0
+    # @formula 平均频率为 (N−1) / (t末−t首)，每帧记录的是采样时刻。
+    # 设备单调时钟使用 µs，所有统计都在原始时间轴完成。
+    result = dict(rows=len(ts), span_s=span/1e6 if valid else None,
+                  hz=round(len(dt)*1e6/span, 3) if valid else None,
+                  duplicate=int(np.count_nonzero(dt == 0)), backward=int(np.count_nonzero(dt < 0)),
+                  p99_ms=float(np.percentile(positive, 99, method='inverted_cdf'))/1000 if positive.size else None,
+                  max_ms=int(positive.max())/1000 if positive.size else None)
+    sample = data.get('timestamp_sample')
+    if sample is not None:
+        good = (sample > 0) & (sample <= stamp)
+        result['age_invalid'] = int(len(ts) - np.count_nonzero(good))
+        if good.any():
+            age = stamp[good] - sample[good]
+            result['age_p99_ms'] = float(np.percentile(age, 99, method='inverted_cdf'))/1000
+    return result
+
+
+def inspect_ulog(path):
+    """全文件检查。O 标记、logger_status 和 UniGNC 计数各有口径，不能相加。"""
+    import numpy as np
+    log, datasets = read_topics(path, REPLAY_TOPICS + ('logger_status', 'sensor_combined', 'vehicle_imu'))
+    meta = log.msg_info_dict
+    times = []
+    logger = []
+    for topic in log.data_list:
+        data = topic.data
+        if not len(data['timestamp']):
+            continue
+        times.append(dict(name=topic.name, instance=topic.multi_id, **_topic_timing(data)))
+        if topic.name == 'logger_status':
+            # 计数可能因状态查询或重启清零。取观测到的峰值，不对每条快照求和。
+            logger.append(dict(instance=topic.multi_id, **{
+                k: int(data[k].max()) for k in ('dropouts', 'message_gaps') if k in data}))
+    if not times:
+        raise ValueError('没有可分析的日志主题')
+    result = dict(topics=times, logger=logger, dropout_count=len(log.dropouts),
+                  dropout_ms=sum(int(o.duration) for o in log.dropouts),
+                  system=str(meta.get('sys_name', '未知'))[:64],
+                  software=str(meta.get('ver_sw', ''))[:64],
+                  params=len(log.initial_parameters), changes=len(log.changed_parameters))
+    if FLIGHT in datasets:
+        data = datasets[FLIGHT]
+        seq = data['seq'].astype(np.int64)
+        # 16 位序号按 65535 → 0 正常回绕。第一条非零也算一个断点。
+        breaks = np.flatnonzero((np.diff(seq, prepend=-1) & 0xffff) != 1)
+        closed = meta.get('unignc_closed')
+        requested = meta.get('unignc_requested') if closed == 1 else None
+        if requested is not None and requested < len(seq):
+            raise ValueError('ULog 结束帧样本数小于实际行数')
+        result['flight'] = dict(id=meta.get('unignc_flight_id'),
+                                complete=meta.get('unignc_complete'),
+                                closed=closed if closed in (0, 1) else None,
+                                rows=len(seq), requested=requested,
+                                missing=requested-len(seq) if requested is not None else None,
+                                duration_ms=meta.get('unignc_duration_ms') if closed == 1 else None,
+                                breaks=int(breaks.size), first_break=int(breaks[0])+1 if breaks.size else None,
+                                ports=meta.get('unignc_pwm_ports'))
+    return result
 
 
 class ULogReplaySource:
