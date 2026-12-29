@@ -6,6 +6,8 @@
 @ref PROTOCOL-001
 """
 import math
+import threading
+import time
 import unittest
 from unittest.mock import Mock
 
@@ -44,6 +46,34 @@ class Geometry(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mp.plan(spec)
         self.assertGreaterEqual(mp.plan(dict(points=[point(0, 0, 2)]))['seconds'], 8.)
+
+
+class IdleTimer(unittest.TestCase):
+    def test_parallel_commands_remain_blocked(self):
+        ws = mission.Workstation()
+        with ws.commands:
+            with self.assertRaisesRegex(RuntimeError, '并发'):
+                ws.request(None, 'beat', 'active')
+
+    def test_active_heartbeat_does_not_collide_with_housekeeping(self):
+        ws = mission.Workstation()
+        ws.sid = 'active'
+        ws.last = time.monotonic()
+        ws.seq = 1
+        ws.state = dict(key=7, stamp=1000)
+        ws.console = Mock()
+        ws.console.exchange.return_value = dict(phase=2, result=0, op=2, key=7, stamp=1100, seq=2, echo=2)
+        self.addCleanup(ws.close)
+        scheduled = threading.Event()
+        def schedule(delay):
+            scheduled.set()
+            time.sleep(.02)
+        ws._schedule = schedule
+        t = threading.Thread(target=ws._expire)
+        t.start()
+        self.addCleanup(t.join)
+        self.assertTrue(scheduled.wait(timeout=1))
+        self.assertTrue(ws.request(None, 'beat', 'active')['ok'])
 
 
 class ControlAPI(LinkHubServerTest):
