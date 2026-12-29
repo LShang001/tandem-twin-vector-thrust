@@ -129,6 +129,23 @@ int main()
     CHECK(ok.imu.valid, "合法帧解析成功");
     CHECK(ok.imu.gyro[0] > 0.09f && ok.imu.gyro[0] < 0.11f, "gyro_x 回读 0.1");
 
+    // 一次 USB 到达两帧，控制要最新一帧，导航要两帧合计。非有限样本不能进队。
+    uint8_t burst[3*frameLen];
+    for(unsigned i=0;i<3;++i) {
+      uint8_t *part=burst+i*frameLen;
+      memcpy(part,frame,frameLen);
+      const float rate=i==0?.1f:(i==1?.3f:NAN);
+      memcpy(part+4,&rate,sizeof(rate));
+      const uint16_t crc=hil_link::crc16(part+2,frameLen-4);
+      part[frameLen-2]=uint8_t(crc>>8);part[frameLen-1]=uint8_t(crc);
+    }
+    Uart batch;
+    batch.data=burst;batch.len=sizeof(burst);batch.pos=0;
+    const auto two=hil_link::poll(batch);
+    CHECK(two.imu_count==2 && two.imu.gyro[0]==.3f && std::fabs(two.gyro_sum[0]-.4f)<1e-5f &&
+          std::fabs(two.accel_sum[2]+19.58f)<1e-5f, "IMU 同批两帧参与导航，最新有效帧送 GNC");
+    CHECK(hil_link::poll(batch).imu_count==0, "空轮询不能重复积分");
+
     // 把 CRC 改坏，应拒收
     uint8_t bad[64];
     memcpy(bad, frame, frameLen);

@@ -44,6 +44,9 @@
  */
 bool readIMUData();
 
+/// 在 HIL 来源切换边界清空尚未交付的 IMU 均值、增量和硬件样本。
+void resetHilImuInput();
+
 // ★ 2026-11-09 探针访问器：实测 ISR 生产/消费速率与单帧处理耗时。
 uint32_t imuIsrCallCount();
 uint32_t imuIsrFrameCount();

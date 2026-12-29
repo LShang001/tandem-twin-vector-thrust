@@ -224,8 +224,41 @@ void imuSampleIsr()
 }
 #endif
 
+// ISR 继续排空传感器硬件，防止退出 HIL 时积压。消费端按入口深度丢弃实物样本，
+// 保留排空/丢帧累计计数，不在关中断区复制整个环形队列。
+static void discardHardwareImu()
+{
+#ifdef BFS_IMU_ISR_RING
+  ImuRingSample sample{};
+  const size_t count=s_imu_ring.size();
+  for (size_t i=0;i<count;++i) if (!s_imu_ring.pop(sample)) break;
+#endif
+}
+
+void resetHilImuInput()
+{
+  discardHardwareImu();
+  // 注入和物理采集都只在协作任务内更新这些量，ISR 只写独立的硬件队列。
+  acc_sum_x=acc_sum_y=acc_sum_z=0.f;
+  gyro_sum_x=gyro_sum_y=gyro_sum_z=0.f;
+  imu_sample_count=imu_delta_sample_count=0;
+  imu_delta_time_sum_s=0.f;
+  imu_delta_overflow=false;
+  imu_read_success=false;
+  g_hil_last_imu_ms=0U;
+#ifdef BFS_IMU_ISR_RING
+  s_imu_last_sample_us=0U;
+  s_imu_prev_ts=0U;
+#endif
+}
+
 bool readIMUData()
 {
+  // Navigation 和 GNC 都会在任务入口额外调用此函数。HIL 期间这两处也必须隔离硬件。
+  if (g_hil_mode) {
+    discardHardwareImu();
+    return false;
+  }
 #ifdef BFS_IMU_ISR_RING
   if (!s_ring_processing && !s_fifo_fallback)
   {
@@ -807,9 +840,8 @@ bool readIMUData()
 void handleImuTask()
 {
   static bool hil_crsf_active = false;
-  // HIL 模式：不读硬件 IMU，改用 Serial8 注入的数据写 icm_*/IMU_Packet。
-  // 注入点选这两个量，是因为 handleNavigationSystem 从这里取 IMU 喂 EKF，
-  // 所以固件导航、控制、状态估计全部真实参与，不是旁路。
+  // Serial8 的最新样本送给控制与遥测，同一批样本的累加值交给导航。
+  // 此协议不携带子样时标，走导航已有的均值和实测周期路径，不合成双子样时间。
   if (g_hil_mode)
   {
     const hil_link::UpFrame f = hil_link::poll(Serial8);
@@ -824,7 +856,7 @@ void handleImuTask()
       g_hil_mode = false;
       resetHilGnssInput();
       g_hil_last_rc_ms = 0U;
-      g_hil_last_imu_ms = 0U;
+      resetHilImuInput();
       g_hil_last_baro_ms = 0U;
       isLinkUp = false;  // 退出即断链，等真实接收机重新建立
       hil_crsf_active = false;
@@ -848,6 +880,9 @@ void handleImuTask()
       IMU_Packet.accelerometer_x = f.imu.accel[0];
       IMU_Packet.accelerometer_y = f.imu.accel[1];
       IMU_Packet.accelerometer_z = f.imu.accel[2];
+      acc_sum_x+=f.accel_sum[0]; acc_sum_y+=f.accel_sum[1]; acc_sum_z+=f.accel_sum[2];
+      gyro_sum_x+=f.gyro_sum[0]; gyro_sum_y+=f.gyro_sum[1]; gyro_sum_z+=f.gyro_sum[2];
+      imu_sample_count+=f.imu_count;
       imu_read_success = true;
       g_hil_last_imu_ms = now_ms;
     }

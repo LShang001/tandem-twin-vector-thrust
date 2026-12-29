@@ -136,9 +136,9 @@ void feedHilGnss(int8_t fix)
   feedHilFrame(hil_link::kTypeUpGnss, payload);
 }
 
-void runHilMs(uint32_t elapsed_ms)
+void runHilMs(uint32_t elapsed_ms, float gx=0.f)
 {
-  const float imu[] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -9.793f};
+  const float imu[] = {gx, 0.0f, 0.0f, 0.0f, 0.0f, -9.793f};
   uint8_t payload[hil_link::kUpImuLen];
   std::memcpy(payload, imu, sizeof(payload));
   for (uint32_t i = 0; i < elapsed_ms; i += 5)
@@ -200,6 +200,15 @@ void verifyGnssSourceSwitch()
   runHilMs(30);
   check(isGnssInstantValidForNav() && gnss_status.fix3d_count == count_before_hil + 11,
         "注入恢复后只新增一帧有效历元");
+  // 原始硬件 IMU 仍在台架不停给静止帧。检查 GNC 的二次排空没有覆盖 Serial8 数值。
+  runHilMs(45,.123f);
+  check(std::fabs(icm_gyro_x-.123f)<.0001f && g_imu_health_no_sample_s<.02f,
+        "HIL 注入角速率进入控制输入，导航也持续收到样本");
+  stepMs(180);
+  check(g_imu_health_no_sample_s>.08f && !imu_read_success,
+        "只停发 HIL IMU 后，真实器件不能替注入样本续期");
+  runHilMs(30);
+  check(g_imu_health_no_sample_s<.02f,"恢复注入后导航接收新 IMU 样本");
   feedConsole("hil off\n");
   check(!g_hil_mode && !isGnssDataFreshForNav() && !gnss_status.has_obs && !g_is_unlocked,
         "退出 HIL 清除注入快照并保持锁定");

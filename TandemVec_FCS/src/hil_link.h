@@ -29,6 +29,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <cmath>
 #include <string.h>
 
 namespace hil_link
@@ -153,7 +154,9 @@ struct BaroFrame
 /// 一次 poll 的汇总：五条上行可能在同一批字节里先后到达
 struct UpFrame
 {
-  ImuFrame imu;
+  ImuFrame imu; ///< 最新帧供控制使用，同一轮询中的所有有效帧都纳入导航均值
+  float gyro_sum[3], accel_sum[3];
+  uint16_t imu_count;
   RcFrame rc;
   GnssFrame gnss;
   CrsfFrame crsf;
@@ -326,12 +329,26 @@ inline UpFrame poll(SerialT &serial)
       const uint16_t recv = static_cast<uint16_t>((s.crc_hi << 8) | b);
       if (calc == recv && s.type == kTypeUpImu && s.need == kUpImuLen)
       {
+        ImuFrame value{};
+        bool ok = true;
         for (int i = 0; i < 3; ++i)
         {
-          out.imu.gyro[i] = readF32(&s.buf[i * 4]);
-          out.imu.accel[i] = readF32(&s.buf[12 + i * 4]);
+          value.gyro[i] = readF32(&s.buf[i * 4]);
+          value.accel[i] = readF32(&s.buf[12 + i * 4]);
+          ok = ok && std::isfinite(value.gyro[i]) && std::isfinite(value.accel[i]);
         }
-        out.imu.valid = true;
+        if (ok && out.imu_count < 65535u)
+        {
+          value.valid = true;
+          out.imu = value;
+          ++out.imu_count;
+          for (int i = 0; i < 3; ++i)
+          {
+            out.gyro_sum[i] += value.gyro[i];
+            out.accel_sum[i] += value.accel[i];
+          }
+        }
+        else ++s.drop;
       }
       else if (calc == recv && s.type == kTypeUpRc && s.need == kUpRcLen)
       {

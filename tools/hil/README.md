@@ -31,7 +31,7 @@ HIL 比 SIL 多验证一层真实硬件的时序行为。
   下行解析 → 执行器/姿态/高度
 ```
 
-**注入点选 `icm_accel_*` / `icm_gyro_*`**：`handleNavigationSystem` 从这里取 IMU 喂 EKF，所以注入后固件的导航、控制、状态估计**全部真实参与**，不是旁路。
+**IMU 按用途分开交付**。最新有效帧更新 `icm_accel_*` 和 `icm_gyro_*` 供 GNC 使用，同批全部有效样本写入 `acc_sum_*`、`gyro_sum_*` 与 `imu_sample_count` 供导航按实际周期取均值。Serial8 上行 0x01 没有子样时标，不伪造双子样增量。HIL 中 Navigation 与 GNC 的额外排空入口只丢弃硬件样本。停发测试见 `test_host/fw_sil/fullstack/fs_main_main.cpp`，物理 SPI 仍持续有数据时单停注入 180 ms 必须看到缺样，恢复后才清除。
 
 ## 为什么不用 DETA100 协议
 

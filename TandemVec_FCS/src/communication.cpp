@@ -3332,7 +3332,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         // 而半帧残留会让首帧 CRC 对不上（最多丢一帧，但不该靠运气）。
         resetHilGnssInput();
         g_hil_last_rc_ms = 0U;
-        g_hil_last_imu_ms = 0U;
+        resetHilImuInput();
         g_hil_last_baro_ms = 0U;
         hil_link::resetParser();
         isLinkUp = false;  // 等注入帧重新建立链路，不继承上一次的解锁态
@@ -3355,7 +3355,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       // 半帧残留会让首帧解析错位。isLinkUp 一并复位，等真实接收机重新建立。
       resetHilGnssInput();
       g_hil_last_rc_ms = 0U;
-      g_hil_last_imu_ms = 0U;
+      resetHilImuInput();
       g_hil_last_baro_ms = 0U;
       hil_link::resetParser();
       isLinkUp = false;
