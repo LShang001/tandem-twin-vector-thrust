@@ -76,3 +76,14 @@ body:has(.mission) #watchStrip{display:none!important}
 .mission .ms-sticks.wide .ms-stick-head button{min-height:50px;min-width:60px}.ms-sticks.wide .ms-stick-head button[data-exit]{min-width:100px}
 .ms-sticks.wide .ms-feedback{display:flex;gap:14px;justify-content:center;align-items:center;font-size:14px;flex-wrap:wrap;color:var(--muted)}.ms-feedback{display:none}.ms-feedback b{color:var(--text);font:600 16px var(--mono)}
 @media (max-height:490px){.ms-sticks.wide .ms-feedback{font-size:12px;gap:6px}.ms-sticks.wide .ms-feedback b{font-size:13px}.ms-sticks.wide .ms-dial{width:min(38vw,42dvh)}}
+
+/* 起飞点信息与返航操作紧邻。移动端保留退出入口，按钮不跟随距离读数移动。 */
+.ms-home{margin-top:10px;padding:9px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--line-2)}
+.ms-home>div,.ms-home label{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.ms-home>div{justify-content:space-between}.ms-home [data-m=range]{font:600 13px/1.5 var(--mono);font-variant-numeric:tabular-nums}
+.ms-home-tools{margin:5px 0 2px}.ms-home-tools label{font-size:13px;min-height:37px;cursor:pointer}
+.ms-home input{width:18px;height:18px;margin:0;accent-color:var(--cyan)}
+.ms-home button,.ms-stick-head [data-return]{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 50%,var(--line));background:var(--msoft)}
+.ms-home.returning{border-color:var(--cyan);background:var(--msoft)}.ms-home.returning [data-m=range]{color:var(--cyan)}
+@media(pointer:coarse){.ms-home label,.ms-home button{min-height:44px}}
+@media(max-width:500px){.ms-home{padding:7px 9px}.ms-home-tools label{font-size:12px}.ms-sticks.wide .ms-stick-head strong{width:100%}.ms-sticks.wide .ms-stick-head button{min-width:auto;min-height:44px;padding:5px 7px}}

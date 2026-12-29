@@ -212,6 +212,7 @@ export async function render(container){
     flightApproval=a.tool==='fly_waypoints';
     const label=flightApproval?(a.details.target==='aircraft'?'已核对实机、所有航点、现场净空及飞手接管条件，授权立即执行此航线':'已核对航点，仅授权启动共轴仿真'):'我已核对目标设备、动力已断开且飞控已上锁';
     const details=flightApproval?`<div class="ms-verify"><p>${esc(a.details.port)} · ${esc(a.details.protocol)}　${a.details.points.length} 点 · ${a.details.length} m · 名义 ${a.details.seconds.toFixed(1)} s</p>
+      <p><strong>${a.details.return_home?'末点后返航至飞控起飞点上方 · 保持高度 · 里程和时间仅计去程':'末点后交还控制 · 不返航'}</strong></p>
       <div><table><thead><tr><th>点</th><th>北 m</th><th>东 m</th><th>上 m</th><th>速度 m/s</th><th>驻留 s</th></tr></thead>
       <tbody>${a.details.points.map((p,i)=>`<tr><td>${i+1}</td>${[p.n,p.e,p.up,p.speed,p.hold].map(x=>`<td>${esc(String(x))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
       <small>北、东、上均相对本次悬停点。此申请不包含地图中的禁入区，确认后立即进入任务页。</small></div>`:

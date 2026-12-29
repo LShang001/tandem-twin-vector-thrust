@@ -77,11 +77,39 @@ class ReturnWire(unittest.TestCase):
         with self.assertRaises(ValueError):mp.plan(dict(SAMPLE,return_home=1))
         with self.assertRaises(ValueError):mp.encode_return([dict(n=0,e=0,radius=math.nan)])
 
+    def test_redundant_heartbeat_is_identical_and_other_commands_never_repeat(self):
+        for op in [1,2,3,4,5,6,7,8,9,10,11,12]:
+            p = anocom.mission_payload(op,7,16,1200)
+            with patch.object(mission,'_exchange_once',side_effect=[mission.ReplyTimeout(),dict(result=0)]) as tx:
+                if op==2:
+                    self.assertTrue(mission.serial_exchange(None,None,p,op,16)['heartbeat_repeat'])
+                    self.assertEqual([c.args[2] for c in tx.call_args_list],[p,p])
+                else:
+                    with self.assertRaises(mission.ReplyTimeout):mission.serial_exchange(None,None,p,op,16)
+                    self.assertEqual(tx.call_count,1)
+
+    def test_lost_heartbeat_readback_never_replays_command(self):
+        for changes in ({}, {'key':8}, {'seq':15}, {'seq':17}, {'phase':5}, {'echo':16},
+                        {'op':2}, {'version':1}, {'stamp':1800}, {'result':2}):
+            with self.subTest(changes=changes):
+                ws=mission.Workstation();self.addCleanup(ws.close)
+                ws.sid='current';ws.seq=15;ws.last=time.monotonic()
+                ws.state=dict(version=2,seq=15,key=7,phase=2,stamp=1000)
+                status=dict(version=2,echo=17,seq=16,phase=2,stamp=1360,key=7,result=0,op=0)
+                status.update(changes)
+                with patch.object(mission,'serial_exchange',side_effect=[mission.ReplyTimeout(),status]) as tx:
+                    if changes:
+                        with self.assertRaises(RuntimeError):ws.request(None,'beat','current')
+                        self.assertIsNone(ws.sid)
+                    else:
+                        self.assertTrue(ws.request(None,'beat','current')['state']['heartbeat_verified'])
+                    self.assertEqual([x.args[2][1] for x in tx.call_args_list],[2,0])
+
     def test_legacy_probe_only_and_no_downgrade_for_motion(self):
         ws=mission.Workstation();self.addCleanup(ws.close)
         link=Mock()
         def reply(link, port, p, op, seq):
-            if p[0] == 2: raise RuntimeError('未收到 F7 确认')
+            if p[0] == 2: raise mission.ReplyTimeout('未收到 F7 确认')
             return dict(phase=1,key=1,stamp=500,result=0,seq=0,echo=seq,op=0,version=1)
         with patch.object(mission,'serial_exchange',side_effect=reply) as tx:
             ws.request(link,'connect',data={'confirm':'UART6'})

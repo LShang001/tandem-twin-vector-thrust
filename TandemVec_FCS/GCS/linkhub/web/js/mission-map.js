@@ -66,8 +66,9 @@ export function profile(cv,plan,cursor){
 
 export class RouteMap {
   constructor(canvas){this.cv=canvas;this.extent=6;this.n=0;this.e=0;}
-  fit(spec,plan){
+  fit(spec,plan,home){
     const box=[origin,...spec.points,...spec.zones,...(plan?.route || [])];
+    if(home)box.push({n:home[0],e:home[1]});
     const bounds=key=>{
       const padding=p=>p.radius?p.radius+2:0;
       const lo=Math.min(...box.map(p=>p[key]-padding(p))),hi=Math.max(...box.map(p=>p[key]+padding(p)));
@@ -120,7 +121,7 @@ export class RouteMap {
         stroke(c,track.filter(s=>s[k]?.every(Number.isFinite)).map(s=>px(...s[k])),color,2.4);
       }
     }
-    circle(c,ox,oy,6,muted,bg,2);label(c,ox+15,oy+19,'起点',muted,'left');
+    circle(c,ox,oy,6,muted,bg,2);label(c,ox+15,oy+19,'授权点',muted,'left');
     spec.points.forEach((p,i)=>{
       const [x,y]=pt(p),active=selection===i;
       const interval=Math.max(1,Math.ceil(spec.points.length/14));
@@ -129,6 +130,17 @@ export class RouteMap {
       circle(c,x,y,11,accent,active?accent:bg,1.5);label(c,x,y+1,String(i+1),active?bg:fg);
     });
     if(current){
+      if(current.home?.every(Number.isFinite)){
+        const [x,y]=px(...current.home);
+        if(current.rtl===3 && current.destination?.every(Number.isFinite) && current.position?.every(Number.isFinite)){
+          const [dx,dy]=px(...current.destination);
+          stroke(c,[px(...current.position),[dx,dy]],accent,2,[8,4]);
+          circle(c,dx,dy,8,accent,null,2);
+        }
+        circle(c,x,y,12,accent,bg,2);label(c,x,y+1,'H',accent);
+        const tx=Math.max(40,Math.min(w-40,x)),ty=y>38?y-23:y+24;
+        label(c,tx,ty,'起飞点',accent);
+      }
       for(const [key,color] of [['target',accent],['position',blue],['truth',amber]]){
         if(!current[key]?.every(Number.isFinite))continue;
         const [x,y]=px(...current[key]);

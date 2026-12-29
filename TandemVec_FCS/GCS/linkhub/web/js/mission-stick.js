@@ -11,7 +11,7 @@ export function controls(root,onChange,onExit){
       <i class="ms-center"></i><i class="ms-thumb"></i>
     </div><output>0.00 m/s</output></div>`;
   area.innerHTML=`<div class="ms-stick-head"><strong data-link>等待授权</strong><button data-scale>精细 ×0.4</button>
-    <button data-wide>大屏操控</button><button class="ms-danger" data-exit>退出任务</button></div>
+    <button data-wide>大屏操控</button><button data-return disabled>返航</button><button class="ms-danger" data-exit>退出任务</button></div>
     <div class="ms-feedback"><span>北 <b>—</b></span><span>东 <b>—</b></span><span>上 <b>—</b></span><span>反馈 m</span><span>往返 <b>—</b> ms</span></div>
     <div class="ms-dials">${pad('lift','升降',['升','','降',''])}${pad('horizontal','水平',['北','东','南','西'])}</div>
     <div class="ms-stick-bottom"><span>松手停移 · 双指可同时操作</span><output data-axes>北 0　东 0　上 0</output></div>`;
@@ -68,6 +68,7 @@ export function controls(root,onChange,onExit){
   });
   wide.onclick=()=>size(!area.classList.contains('wide'));
   gain.onclick=()=>{fine=!fine;scale=fine?.4:1;gain.textContent=fine?'精细 ×0.4':'标准 ×1';};
+  area.querySelector('[data-return]').onclick=()=>root.querySelector('[data-m=rtl]').click();
   exit.onclick=()=>{reset();onExit();};
   area.parentElement.ontoggle=()=>{if(!area.parentElement.open){size(false);if(ids.some(id=>id!==null)){reset();onChange([0,0,0],true);}}};
   return {

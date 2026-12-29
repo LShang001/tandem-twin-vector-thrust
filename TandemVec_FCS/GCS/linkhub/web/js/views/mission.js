@@ -22,13 +22,14 @@ function download(name,text,type){
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 function readFile(text){
-  const {format,points,zones,detour,anchor}=JSON.parse(text);
+  const {format,points,zones,detour,anchor,return_home=false}=JSON.parse(text);
+  if(typeof return_home!=='boolean')throw new Error('结束返航选项必须为布尔值');
   if(format!=='unignc.local.v1'||!Array.isArray(points)||!Array.isArray(zones)||typeof detour!=='boolean'||
       points.length>128||zones.length>4)throw new Error('请选择 LinkHub 局部航线 v1 文件');
   function fields(list,keys){return list.map(p=>Object.fromEntries(keys.map(k=>{
     if(!Number.isFinite(p?.[k])||Math.abs(p[k])>1000)throw new Error('航线参数有误');return [k,p[k]];
   })));}
-  return {...(anchor===undefined?{}:{anchor:anchorOf(anchor)}),points:fields(points,['n','e','up','speed','hold']),zones:fields(zones,['n','e','radius']),detour};
+  return {...(anchor===undefined?{}:{anchor:anchorOf(anchor)}),points:fields(points,['n','e','up','speed','hold']),zones:fields(zones,['n','e','radius']),detour,return_home};
 }
 export function render(container){
   const root=document.createElement('div');root.className='mission';container.append(root);
@@ -53,6 +54,11 @@ export function render(container){
        <div class="ms-connect">${action('simulate','启动共轴仿真','primary')}${action('connect','接入实机')}${action('disconnect','断开')}</div>
        <div class="ms-coords"><div>导航估计 <output data-m="actual"></output></div><div>位置目标 <output data-m="goal"></output></div><div data-m="truthRow">仿真真值 <output data-m="truth"></output></div></div>
        <div class="ms-controls">${action('start','执行航线','primary')}${action('pause','暂停')}${action('stop','退出任务','ms-danger')}</div>
+       <div class="ms-home" data-m="homePanel">
+        <div><strong>起飞点</strong><span data-m="range">待飞控确认</span></div>
+        <div class="ms-home-tools"><label><input type="checkbox" data-m="after"> 任务结束后返航</label>${action('rtl','立即返航')}</div>
+        <small data-m="homeNote">返航保持当前高度，到达后定点悬停。需要持续在线。</small>
+       </div>
        <div data-m="message" role="status">仿真在 10 m 定点悬停后交给你操作，不连接实机。</div>
        <details data-m="manual"><summary>虚拟摇杆 · 双指操控</summary><div data-m="sticks" class="ms-sticks"></div><div class="ms-pad">${jog(1,'北')}${jog(4,'西')}${jog(2,'南')}${jog(3,'东')}${jog(5,'上')}${jog(6,'下')}</div>
        <small>水平 0.5 m/s，上下 0.3 m/s。手动单独授权，有禁入区时禁用。离开页面或失焦将交还控制。</small></details>
@@ -60,7 +66,7 @@ export function render(container){
       </section>
       <section class="ms-editor"><div class="ms-bar"><b>航点编排</b><label><input type="checkbox" data-m="detour"> 自动绕行</label></div>
        <div class="ms-metrics" data-m="metrics"></div>
-       <div data-m="table"></div><div class="ms-actions">${action('add','＋ 增加一行')}${action('home','回到原点')}${action('undo','撤销')}</div>
+       <div data-m="table"></div><div class="ms-actions">${action('add','＋ 增加一行')}${action('home','追加悬停原点')}${action('undo','撤销')}</div>
        <div data-m="zonesTable"></div><small>最多 128 个执行点，4 个禁入圆。规划留 2 m 余量。参考时长含驻留，飞控落后时会自动放慢。静态绕行不能保证实际净距。</small>
       </section>
       <section class="ms-log"><div class="ms-bar"><b>执行记录</b><div class="ms-actions">${action('store','存入记录库')}${action('log','导出轨迹 CSV')}</div></div><ol data-m="events"></ol></section>
@@ -84,7 +90,7 @@ export function render(container){
         track=[];$('events').replaceChildren();cursor=0;$('seek').value=0;paintProfile();
       }
       if(s.phase===5 && live?.phase!==5){map.n=map.e=0;map.extent=3;}
-      if(s.phase!==live?.phase||s.index!==live?.index){
+      if(s.phase!==live?.phase||s.index!==live?.index||s.rtl!==live?.rtl||s.rtl_step!==live?.rtl_step){
         const li=document.createElement('li');li.textContent=`${(s.stamp/1000).toFixed(2)} s　${$('phase').textContent}　${$('progress').textContent}`;
         $('events').prepend(li);
       }
@@ -93,7 +99,8 @@ export function render(container){
         else track.push(s);
       }
       if(track.length>30000)track.shift();
-      const extent=Math.max(...[s.position,s.target,s.truth].filter(Boolean)
+      if(s.home && (!live?.home || s.rtl===2 && live?.rtl!==2))map.fit(spec,plan,s.home);
+      const extent=Math.max(...[s.position,s.target,s.truth,s.phase===5?null:s.home].filter(Boolean)
         .flatMap(([n,e])=>[Math.abs(n-map.n),Math.abs(e-map.e)]));
       if(extent>map.extent*.92)map.extent=Math.min(40,extent*1.35);
     }
@@ -109,6 +116,7 @@ export function render(container){
   function draw(){
     const visible=track.length>1500?track.filter((_,i)=>i%Math.ceil(track.length/1500)===0||i===track.length-1):track;
     if(live?.phase===5)map.paint(empty(),null,visible,live,0,-1);
+    else if([2,3,4].includes(live?.rtl))map.paint({...spec,points:[]},null,visible,live,0,-1);
     else map.paint(spec,plan,visible,live,cursor,selection);}
   function paintProfile(){
     profile($('profile'),plan,cursor);$('seek').disabled=!plan;
@@ -119,6 +127,7 @@ export function render(container){
   function rebuild(){
     syncGeo();
     $('detour').checked=spec.detour;
+    $('after').checked=!!spec.return_home;
     for(const kind of ['points','zones']){
       const points=kind==='points',data=spec[kind],fields=points?['n','e','up','speed','hold']:['n','e','radius'];
       const names=points?['北 m','东 m','上 m','m/s','留 s']:['北 m','东 m','半径 m'];
@@ -133,7 +142,7 @@ export function render(container){
   function backup(){before.push(structuredClone(spec));if(before.length>40)before.shift();}
   async function replan(fit=false){
     const version=++rev;plan=null;selection=-1;cursor=0;$('seek').value=0;
-    if(!flight.active())live=null;
+    if(!flight.active()&&live?.phase!==1)live=null;
     flight.paint();$('metrics').textContent='规划中…';draw();paintProfile();
     const warn=text=>{$('metrics').classList.add('invalid');$('metrics').textContent=text;};
     if(!spec.points.length){
@@ -144,7 +153,8 @@ export function render(container){
       const result=await check(spec);if(closed||rev!==version)return;
       plan=result;$('metrics').classList.remove('invalid');
       $('metrics').textContent=`${result.route.length} 个执行点 · 绕行 ${result.route.length-spec.points.length} 点 · ${result.length} m · 名义 ${result.seconds.toFixed(1)} s`;
-      if(fit)map.fit(spec,plan);
+      if(spec.return_home)$('metrics').textContent+=' · 另含返航，里程与时间仅计去程';
+      if(fit)map.fit(spec,plan,live?.home);
       $('seek').max=plan.seconds;try{localStorage.setItem(key,serialized());}catch{}
     }catch(e){if(rev===version)warn(e.message);}
     if(rev===version){syncGeo();draw();paintProfile();flight.paint();}
@@ -156,12 +166,13 @@ export function render(container){
   }
   for(const type of ['points','zones','draw','pan'])$(type).onclick=()=>choose(type);
   for(const k of ['plus','minus'])$(k).onclick=()=>{map.extent=Math.max(1.5,Math.min(80,map.extent*(k==='plus'?.75:1.333)));draw();};
-  $('fit').onclick=()=>{map.fit(spec,plan);draw();};
+  $('fit').onclick=()=>{map.fit(spec,plan,live?.home);draw();};
   $('clear').onclick=()=>edit(()=>{spec=empty();choose('points');});
   $('demo').onclick=()=>edit(()=>{spec=demo();choose('points');},true);
   $('undo').onclick=()=>{if(before.length&&!flight.active()){spec=before.pop();rebuild();void replan(true);}};
   $('add').onclick=()=>edit(()=>spec.points.push(point((spec.points.at(-1)?.n||0)+1,spec.points.at(-1)?.e||0)),true);
   $('home').onclick=()=>edit(()=>spec.points.push(point(0,0)),true);
+  $('after').onchange=()=>edit(()=>{spec.return_home=$('after').checked;});
   $('detour').onchange=()=>edit(()=>{spec.detour=$('detour').checked;},true);
   $('seek').oninput=()=>{cursor=Number($('seek').value);draw();paintProfile();};
   for(const target of [$('table'),$('zonesTable')]){
@@ -232,12 +243,14 @@ export function render(container){
   };
   $('save').onclick=()=>{if(plan)download('LinkHub-route.json',serialized(),'application/json');else toast('请先通过规划检查');};
   function csv(){
-    const rows=['t_ms,phase,reason,index,n_m,e_m,up_m,target_n_m,target_e_m,target_up_m,truth_n_m,truth_e_m,truth_up_m'];
+    const rows=['t_ms,phase,reason,index,n_m,e_m,up_m,target_n_m,target_e_m,target_up_m,truth_n_m,truth_e_m,truth_up_m,rtl,rtl_step,rtl_count,home_status,home_n_m,home_e_m,home_up_m,home_distance_m,launch_alt_m,truth_launch_n_m,truth_launch_e_m,truth_launch_up_m'];
     // 毫秒时钟回绕时保持 CSV 单调，方便记录库按时间定位。
     let wrap=0,last=0;
     for(const s of track){
       if(s.stamp<last)wrap+=4294967296;
-      rows.push([wrap+s.stamp,s.phase,s.reason,s.index,...s.position,...s.target,...(s.truth||[null,null,null])].join(','));
+      rows.push([wrap+s.stamp,s.phase,s.reason,s.index,...s.position,...s.target,...(s.truth||[null,null,null]),
+        s.rtl,s.rtl_step,s.rtl_count,s.home_status,...(s.home||[null,null,null]),s.home_distance,s.launch_alt,
+        ...(s.truth_launch||[null,null,null])].join(','));
       last=s.stamp;
     }
     return rows.join('\n');

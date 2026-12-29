@@ -35,7 +35,7 @@ class Model(BaseHTTPRequestHandler):
         if isinstance(content,list):
             content=''.join(item.get('text','') for item in content)
         if last['role']=='user' and content=='fly':
-            args={'target':'simulate','points':[{'n':1,'e':1,'up':0}]}
+            args={'target':'simulate','points':[{'n':1,'e':1,'up':0}],'return_home':True}
             send({'tool_calls':[dict(index=0,type='function',id='q',function=dict(name='fly_waypoints',arguments=json.dumps(args)))]})
             send({},'tool_calls')
         elif last['role']=='user' and content in ('tools','play','stop'):
@@ -89,6 +89,7 @@ class PiRuntime(LinkHubServerTest):
         state=self._wait(run['run'],'confirm')
         approval=state['approval']
         self.assertEqual(approval['tool'],'fly_waypoints')
+        self.assertIs(approval['details']['return_home'],True)
         path='/api/agent/run/'+run['run']+'/confirm'
         body=dict(token=approval['id'],allow=True)
         self.assertEqual(self.post(path,body)[0],409)
@@ -101,6 +102,7 @@ class PiRuntime(LinkHubServerTest):
         status,data=self.post(url,dict(grant=grant))
         self.assertEqual(status,200,data)
         self.assertEqual(data['state']['phase'],2)
+        self.assertEqual(data['state']['rtl'],1)
         self.assertTrue(data['simulated'])
         self.assertEqual(self.post(url,dict(grant=grant))[0],409)
         self.assertFalse(self.link.running)

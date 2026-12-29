@@ -51,27 +51,28 @@ def register(reg):
 
     @reg.tool('flight', 'monitor', '申请执行航点任务',
               '按用户明确给定的局部北、东、上米制目标申请一次飞行。默认选 simulate。只有用户明确要求实机才可选 aircraft。'
-              '不能解锁、起降或持续遥控。授权后由可见的任务页接管。不得把授权或上传描述为飞行已完成。',
+              '仅当用户明确要求任务完成后返航时才设置 return_home=true，保持高度返航至地面起飞点上方。不能解锁、起降或持续遥控。授权后由可见的任务页接管。不得把授权或上传描述为飞行已完成。',
               required=['target','points'], target=choice('simulate','aircraft'),
+              return_home=dict(type='boolean',description='末点后原高度返回飞控起飞点上方，默认关闭'),
               points=dict(type='array',items=row,maxItems=128))
-    def fly_waypoints(ctx, target, points):
+    def fly_waypoints(ctx, target, points, return_home=False):
         if getattr(ctx,'flight_asked',False):
             raise ValueError('每次提问限一次航线申请')
         ctx.flight_asked = True
         if target=='aircraft' and (ctx.source()!='live' or ctx.identity!=ctx.connection() or
                 ctx.core.mode!='telemetry' or ctx.core._board_port):
             raise ValueError('请先连接实际飞控并退出回放、板载读取和 DBG')
-        spec = dict(points=[{'speed':.5,'hold':0,**p} for p in points],zones=[],detour=True)
+        spec = dict(points=[{'speed':.5,'hold':0,**p} for p in points],zones=[],detour=True,return_home=return_home)
         info = plan(spec)
         # 屏幕确认、提交和飞控接收均使用同一组厘米、十分之一秒和厘米每秒量化值。
         spec['points']=[{k:p[k] for k in ('n','e','up','speed','hold')} for p in info['route']]
         real = target=='aircraft'
         details = dict(target=target, port=ctx.core.port if real else '共轴闭环 SIL',
                        protocol=ctx.core.protocol if real else 'SIL',length=info['length'],seconds=info['seconds'],
-                       points=spec['points'])
+                       points=spec['points'],return_home=return_home)
         if not ctx.confirm('实机 · 授权天枢执行此航线' if real else '仿真 · 授权天枢执行此航线',details):
             raise ValueError('未取得本次航线授权')
         if ctx.identity!=ctx.connection() or ctx.cancelled():
             raise ValueError('已取消或目标设备改变')
         ctx.flight_grant=ctx.host.flight_grants.grant(ctx,target,spec)
-        return dict(approved=True,target=target,points=len(points),status='已授权等待前台接管，尚未确认启动')
+        return dict(approved=True,target=target,points=len(points),return_home=return_home,status='已授权等待前台接管，尚未确认启动')

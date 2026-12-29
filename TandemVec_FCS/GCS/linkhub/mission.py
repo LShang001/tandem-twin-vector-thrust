@@ -20,6 +20,7 @@ import time
 import anocom
 from . import twin_sil
 from .mission_plan import encode_plan, encode_return
+from .mission_transport import ReplyTimeout
 
 OPS = ('query', 'start', 'beat', 'pause', 'resume', 'stop', 'jog')
 FAILURES = ('', '任务载荷不合法', '指令已过期，请检查授权和链路延迟', '当前阶段不接受此操作',
@@ -89,7 +90,7 @@ class Console:
         self.process.stdout.close()
 
 
-def serial_exchange(link, port, payload, op, seq):
+def _exchange_once(link, port, payload, op, seq, timeout):
     """复用 LinkCore 唯一读取线程，只认本帧的命令与回显序号。"""
     def matches(p):
         r = anocom.mission_reply(p)
@@ -102,12 +103,30 @@ def serial_exchange(link, port, payload, op, seq):
             raise RuntimeError('需要同一条已连接的 UART6 实时链路，退出回放、调试和板载读取后重试')
         if link.protocol=='mavlink':
             from .mission_transport import control
-            return control(link,payload,matches)
+            return control(link,payload,matches,timeout)
         frame = link.request(anocom.encode_frame(anocom.FUNC_MISSION, payload),
-                             anocom.FUNC_MISSION_STATUS, timeout=.23, match=matches)
+                             anocom.FUNC_MISSION_STATUS, timeout=timeout, match=matches)
         if not frame:
-            raise RuntimeError('未收到 F7 确认，已停止续租。请核实 UART6、实验固件与飞手接管状态')
+            raise ReplyTimeout('未收到 F7 确认，已停止续租。请核实 UART6、实验固件与飞手接管状态')
         return anocom.mission_reply(frame.payload)
+
+
+def serial_exchange(link, port, payload, op, seq):
+    """只给 v2 普通心跳一次冗余机会，保留原序号和发送时标，不延长原有效期。"""
+    if op != 2 or payload[:2] != b'\x02\x02':
+        return _exchange_once(link,port,payload,op,seq,.23)
+    sent = time.monotonic()
+    try:
+        return _exchange_once(link,port,payload,op,seq,.115)
+    except ReplyTimeout:
+        if time.monotonic()-sent >= .16:
+            raise
+        # 不生成新指令。即便第一份在空中迟到，飞控也只能接受其中一份。
+        current = _exchange_once(link,port,payload,op,seq,.115)
+        if current.get('result') and current.get('phase') in (2,3,4):
+            raise ReplyTimeout('重复心跳需要核实板端已接收的序号')
+        current['heartbeat_repeat'] = True
+        return current
 
 
 def check_anchor(link, anchor, state):
@@ -252,29 +271,44 @@ class Workstation:
         self.seq += 1
         version = prev.get('version', 2)
         payload = anocom.mission_payload(op, prev.get('key', 0), self.seq, prev.get('stamp', 0), body, version=version)
+        sent = time.monotonic()
+        expected_reply = op
+        accepted_seq = self.seq
         try:
             if self.console:
                 current = self.console.exchange(payload)
             else:
                 try:
                     current = serial_exchange(link, self.port, payload, op, self.seq)
-                except RuntimeError as err:
-                    # 仅首次无副作用的查询可试探旧版，绝不重试运动指令。
-                    if op or prev or not str(err).startswith(('未收到 F7', 'MAVLink 飞控未确认')):
+                except ReplyTimeout as err:
+                    # 仅首个只读查询允许探测 v1。普通心跳丢回执，另发一次不续租的同版本查询，
+                    # 必须确认原序号已在同一授权下生效。运动、手动和停止指令永不重发。
+                    reconcile = op==2 and version==2 and prev.get('phase') in (2,3,4)
+                    if not reconcile and (op or prev):
                         raise
                     self.seq += 1
-                    version = 1
-                    query = anocom.mission_payload(0, 0, self.seq, 0, version=1)
+                    expected_reply = 0
+                    if not reconcile:
+                        version = 1
+                    query = anocom.mission_payload(0, 0, self.seq, 0, version=version)
                     current = serial_exchange(link, self.port, query, 0, self.seq)
+                    if reconcile:
+                        if (not current or current.get('result') != 0 or current.get('seq') != accepted_seq or
+                                current.get('key') != prev['key'] or current.get('phase') not in (2,3,4) or
+                                time.monotonic()-sent >= .4 or (current['stamp']-prev['stamp'])%2**32 >= 700):
+                            raise RuntimeError('未能核实原心跳，已停止续租，请飞手接管') from err
+                        current['heartbeat_verified'] = True
             if not current or current.get('version', version) != version:
                 raise RuntimeError('飞控任务回执版本不匹配')
-            if current.get('echo') != self.seq or current.get('op') != op:
+            if current.get('echo') != self.seq or current.get('op') != expected_reply:
                 raise RuntimeError('回执与本次请求不一致')
             if not op and current['phase'] in (2, 3, 4, 5) and not prev.get('key'):
                 raise RuntimeError('飞控已有任务，请飞手先行接管')
             if op and current['phase'] in (1, 2, 3, 4, 5) and current['key'] != prev['key']:
                 raise RuntimeError('授权已变更，禁止自动接续')
-            if op and not current['result'] and current['seq'] != self.seq:
+            if op==2 and current['result'] and current['phase'] not in (6,7):
+                raise RuntimeError('飞控未接受心跳，已停止续租，请飞手接管')
+            if op and not current['result'] and current['seq'] != accepted_seq:
                 raise RuntimeError('飞控未确认本次指令序号')
         except Exception:
             self.close()

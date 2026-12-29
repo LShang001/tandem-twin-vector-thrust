@@ -144,6 +144,11 @@ def mission_constant(pattern: str) -> int:
 
 FACTS = [
     {
+        'name': '局部返航段数上限',
+        'actual': lambda: mission_constant(r'uint8_t via\[(\d+)\]'),
+        'patterns': [r'返航只保存折返点索引，最多 (\d+) 段'],
+    },
+    {
         'name': '局部航线执行点容量',
         'actual': lambda: mission_constant(r'Point points\[(\d+)\]'),
         'patterns': [r'最多 (\d+) 个执行点'],

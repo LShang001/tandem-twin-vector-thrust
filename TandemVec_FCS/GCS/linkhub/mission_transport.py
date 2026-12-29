@@ -19,6 +19,10 @@ TARGET = (1, 1)
 ANO_ROW = struct.Struct('<BiiiHH5B')
 
 
+class ReplyTimeout(RuntimeError):
+    """等待板端回执超时。与设备变化、权限或其他传输错误分开处理。"""
+
+
 def reserved_mav(data):
     """原帧和 UDP 出口不能向飞控写入任务、虚拟摇杆或控制租约。"""
     if not complete_mavlink_datagram(data):
@@ -72,17 +76,17 @@ def exchange(link, msg, accept, timeout=.25, tries=6):
             link.send_raw(packet(link, msg))
             if event.wait(timeout):
                 return result[0]
-        raise RuntimeError('MAVLink 飞控未确认，请检查协议、地址和串口')
+        raise ReplyTimeout('MAVLink 飞控未确认，请检查协议、地址和串口')
     finally:
         with link._lock:
             link._mission_wait = None
 
 
-def control(link, data, matches):
+def control(link, data, matches, timeout=.23):
     if len(data)>128:
         raise ValueError('控制帧过长')
     cmd = m.MAVLink_tunnel_message(*TARGET, PAYLOAD, len(data), data.ljust(128, b'\0'))
-    reply = exchange(link, cmd, lambda r:r.get_type()=='TUNNEL' and matches(bytes(r.payload[:r.payload_length])), .23, 1)
+    reply = exchange(link, cmd, lambda r:r.get_type()=='TUNNEL' and matches(bytes(r.payload[:r.payload_length])), timeout, 1)
     return anocom.mission_reply(bytes(reply.payload[:reply.payload_length]))
 
 
