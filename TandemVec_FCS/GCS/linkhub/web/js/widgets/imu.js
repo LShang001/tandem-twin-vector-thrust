@@ -4,7 +4,7 @@
 // 数据：小图走 /api/analysis/series 高密度原始采样（0x01 约 100 Hz），每 300 ms 增量拉取；
 //   不再按 10 Hz tick 抽取快照，避免振动频率折叠成低频假波形（混叠）。
 //   数值读数仍取 tick 快照。时间轴一律服务端秒。0x01 帧过期时面板去色并标「数据过期」。
-import { num, put, isStale, serverNow } from '../core.js';
+import { num, setText, isStale, serverNow } from '../core.js';
 import { drawLines, markStale } from '../charts.js';
 
 const AXES = [
@@ -27,7 +27,7 @@ export default {
       <div class="imu-grid">
         ${AXES.map((a) => `
           <div class="imu-cell">
-            <div class="imu-top"><small>${a.label}</small><b data-k="${a.key}">—</b></div>
+            <div class="imu-top"><small>${a.label}</small><b data-k="${a.key}"><span>—</span><i>${a.unit}</i></b></div>
             <canvas class="chart" data-c="${a.key}"></canvas>
           </div>`).join('')}
       </div>`;
@@ -36,10 +36,15 @@ export default {
     const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
     const canvases = {};
     AXES.forEach((a) => { canvases[a.key] = el.querySelector(`canvas[data-c="${a.key}"]`); });
-    let alive = true, timer = 0, lastPull = 0;
+    const values = new Map(AXES.map(a => [a.key, el.querySelector(`[data-k="${a.key}"] span`)]));
+    let alive = true, timer = 0, lastPull = null, source = null, generation = 0;
+    const clock = () => {
+      const stamp = ctx.state.tele?.replay?.t_ms;
+      return source !== null && Number.isFinite(stamp) ? Math.round(stamp) / 1000 : serverNow();
+    };
 
     const draw = () => {
-      const now = serverNow();
+      const now = clock();
       AXES.forEach((a) => {
         const cv = canvases[a.key];
         if (!cv) return;
@@ -53,9 +58,9 @@ export default {
       const arr = buf[key];
       let tail = arr.length ? arr[arr.length - 1].t : -Infinity;
       for (const [t, v] of raw) {
-        if (t > tail && Number.isFinite(v)) { arr.push({ t, v }); tail = t; }
+        if (Number.isFinite(t) && t > tail && Number.isFinite(v)) { arr.push({ t, v }); tail = t; }
       }
-      const cut = serverNow() - KEEP_S;
+      const cut = clock() - KEEP_S;
       let i = 0;
       while (i < arr.length && arr[i].t < cut) i++;
       if (i) arr.splice(0, i);
@@ -63,13 +68,13 @@ export default {
     const pull = async () => {
       if (!alive) return;
       if (!document.hidden) {
-        const now = serverNow();
-        const since = lastPull ? Math.min(KEEP_S, now - lastPull) : KEEP_S;
+        const now = clock(), requestGeneration = generation;
+        const since = lastPull === null ? KEEP_S : Math.min(KEEP_S, Math.max(0, now - lastPull));
         const n = Math.max(60, Math.ceil(since * RATE) + 40);
         try {
           const r = await ctx.api(`/api/analysis/series?channels=${AXES.map((a) => a.key).join(',')}&n=${n}`);
           if (!alive) return;
-          if (r && r.series) {
+          if (requestGeneration === generation && r && r.series) {
             AXES.forEach((a) => merge(a.key, r.series[a.key]));
             lastPull = now;
           }
@@ -81,15 +86,20 @@ export default {
 
     const render = () => {
       const tele = ctx.state.tele || {};
-      const imu = tele['1'] || {};
-      const stale = !!tele['1'] && isStale(1);
+      const replay = ctx.state.status?.replay;
+      const nextSource = replay?.on ? replay.id ?? 'replay' : null;
+      if (source !== nextSource) {
+        // 丢弃旧来源的历史和仍在途的请求，不能把实时时钟与记录时钟混绘。
+        source = nextSource; generation++; lastPull = null;
+        AXES.forEach(a => { buf[a.key].length = 0; });
+        draw();
+      }
+      const imu = (replay?.on ? tele.replay : tele['1']) || {};
+      const stale = !replay?.on && !!tele['1'] && isStale(1);
       markStale(el, stale);
-      AXES.forEach((a) => {
+      AXES.forEach(a => {
         const v = imu[a.key];
-        const b = el.querySelector(`[data-k="${a.key}"]`);
-        if (!b) return;
-        if (!Number.isFinite(v)) { put(b, '—'); return; }
-        put(b, `${num(v, 2)}<i>${a.unit}</i>`);
+        setText(values.get(a.key), stale || !Number.isFinite(v) ? '—' : num(v, 2));
       });
     };
     const off = ctx.onTick(render);
