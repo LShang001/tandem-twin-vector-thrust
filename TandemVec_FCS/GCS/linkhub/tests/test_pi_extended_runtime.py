@@ -3,9 +3,10 @@
 @brief 验证天枢扩展工具域、并行与只读权限隔离、模型网关与确认令牌生命周期。
 @frame N/A
 @units 无
+
+Pi 扩展运行时特性测试：偏好注入、权限组 library、mode 切换与并行配置透传。
 """
 
-"""Pi 扩展运行时特性测试：偏好注入、权限组 library、mode 切换与并行配置透传。"""
 from __future__ import annotations
 
 import json

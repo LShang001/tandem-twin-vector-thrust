@@ -3,9 +3,8 @@
 @brief 校验天枢 REST 路由、DBG 命令和面板覆盖声明与实际实现一致且白名单自检无遗漏。
 @frame N/A
 @units 无
-"""
 
-"""LinkHub/Pi 全功能覆盖矩阵与扩展工具测试。
+LinkHub/Pi 全功能覆盖矩阵与扩展工具测试。
 
 验证：
 1. LinkHub 所有 HTTP 路由和飞控 DBG 一级命令 100% 在覆盖矩阵中有明确去向。
@@ -13,6 +12,7 @@
 3. 新增的设备/参数/快照/频谱/时频/记录库工具在本地模拟数据上正确运行。
 4. 模型不能读取未附加文件、不能执行非白名单 DBG 命令、不能绕过确认。
 """
+
 from __future__ import annotations
 
 import math

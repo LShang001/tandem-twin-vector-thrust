@@ -49,6 +49,18 @@ def disarmed_info(core):
     return True, ''
 
 
+
+def _enter_dbg_retry(port, drain_command, attempts=4):
+    """用 drain_command 发 DBG 并在未收到本口确认时间隔重发，兼容单测 fake port。"""
+    last = b''
+    for attempt in range(attempts):
+        last = drain_command(port, 'DBG', timeout=1.2, quiet_s=0.15)
+        if b'Debug mode ON' in last:
+            return last
+        time.sleep(0.15)  # 与单次收集窗口叠加后重发间隔跨过 100ms 残帧保护窗口
+    return last
+
+
 def ensure_disarmed_via_dbg(core, session_factory=None, cache_s=2.0):
     """纯 USB 调试口（无 0x06 连续遥测）的上锁确认：进 DBG 读 health 的 unlock=0，再退出。
 
@@ -64,7 +76,7 @@ def ensure_disarmed_via_dbg(core, session_factory=None, cache_s=2.0):
     opener = session_factory if session_factory is not None else session
     with opener(core) as port:
         port.timeout = min(getattr(port, 'timeout', 4.0), 3.0)
-        r1 = drain_command(port, 'DBG', timeout=2.0, quiet_s=0.18)
+        r1 = _enter_dbg_retry(port, drain_command)
         if b'Debug mode ON' not in r1:
             raise ParamError('发送 DBG 后未收到进入调试模式确认（串口未就绪或仍占用）', 409)
         drain_command(port, 'health', timeout=2.5, quiet_s=0.25)
@@ -314,7 +326,7 @@ def save_flash(core, session_factory=None):
     opener = session_factory if session_factory is not None else session
     with opener(core) as port:
         port.timeout = 5.0
-        r1 = drain_command(port, 'DBG', timeout=2.0, quiet_s=0.18)
+        r1 = _enter_dbg_retry(port, drain_command)
         if b'Debug mode ON' not in r1:
             raise ParamError('发送 DBG 后未收到进入调试模式确认', 409)
         health = drain_command(port, 'health', timeout=2.5, quiet_s=0.25)

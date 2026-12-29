@@ -3,9 +3,8 @@
 @brief 验证参数独立读回、E2 身份核对、上锁门禁和纯 USB 调试口参数访问行为。
 @frame N/A
 @units 无
-"""
 
-"""LinkHub 参数链路与飞控参数安全契约测试。
+LinkHub 参数链路与飞控参数安全契约测试。
 
 复现并锁定以下缺陷：
 1. 固件 0xE1 写入只回 0x00 校验帧，LinkHub 错等 0xE1 数据帧导致每次写入误报失败。
@@ -14,6 +13,7 @@
 4. api_param_scan(batch<=0) 死循环或越界。
 5. 恢复默认与参数保存不检查上锁、0xAB 假保存误报成功、UDP 回程写参数无门禁。
 """
+
 from __future__ import annotations
 
 import json

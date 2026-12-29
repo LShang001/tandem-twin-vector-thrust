@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import re
 import struct
+import time
 
 PAGE = 2048
 BLOCK = 64
@@ -166,10 +167,40 @@ def request(port, command, marker):
     return data
 
 
+def enter_dbg(port, attempts=4, timeout_s=0.35, retry_gap_s=0.13):
+    r"""发送 DBG 并确认收到 Debug mode ON，未确认自动重发，覆盖无线半帧吞首包窗口。
+
+    背景（2026-12-29 LR24 真板注入实测）：当飞控 AnoCom 解析器停在残缺半帧时，为保护 100ms
+    内正常跨包参数帧，DBG 文本扫描器暂不消费串口，首包 DBG\n 会被 receiveData 当残帧字节吞掉。
+    只要重发间隔跨过 100ms 半帧超时窗口，后续重发即可 100% 触发进入。
+    """
+    orig_timeout = getattr(port, 'timeout', None)
+    last_err = None
+    for attempt in range(attempts):
+        if orig_timeout is not None:
+            port.timeout = timeout_s
+        port.reset_input_buffer()
+        port.write(b'DBG\n')  # 写失败（断连等）直接抛出，不作重试掩盖
+        try:
+            got = port.read_until(b'Debug mode ON', 4096)
+            last_err = (RuntimeError(f'未收到 DBG 确认标记，实收 {got[-80:]!r}')
+                        if got else TimeoutError('DBG 确认超时未收到任何字节'))
+        except (TimeoutError, RuntimeError) as exc:
+            # LinkHub _Port 超时抛 RuntimeError，pyserial 超时返回空或 TimeoutError；仅读超时类异常重试
+            last_err = exc
+        finally:
+            if orig_timeout is not None:
+                port.timeout = orig_timeout
+        if 'got' in locals() and b'Debug mode ON' in got:
+            return got
+        if attempt + 1 < attempts:
+            time.sleep(retry_gap_s)
+    raise RuntimeError(f'DBG 入口 {attempts} 次重试均未确认: {last_err}')
+
 def read_index(port):
     """仅在确认已上锁且无待写数据后读取块索引。"""
     port.reset_input_buffer()
-    request(port, 'DBG', b'Debug mode ON')
+    enter_dbg(port)
     info = request(port, 'health', b' uptime_s=')
     if not re.search(rb'\[DBG\] veh=\w+ mode=\d+ unlock=0 uptime_s=', info):
         raise ValueError('disarmed status unavailable')
