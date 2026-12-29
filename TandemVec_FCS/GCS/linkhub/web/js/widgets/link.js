@@ -9,7 +9,7 @@
 // 面板：链路状态（串口、帧率、分发端口、接入方式）
 // 骨架只建一次，tick 只写变化节点的文字：10Hz 整块重建 innerHTML 会闪屏、
 // 打断框选、重置面板内滚动，是"页面一直在刷新"观感的来源之一。
-import { num, esc, setText, put, copyText, toast, hasLiveStatus, setStale } from '../core.js';
+import { replayLabel, num, esc, setText, put, copyText, toast, hasLiveStatus, setStale } from '../core.js';
 
 const ROWS = [
   ['port', '串口'], ['mode', '运行模式'], ['state', '链路状态'],
@@ -46,7 +46,7 @@ export default {
       setText(q('tx'), Object.entries(tx).map(([k, v]) =>
         `${k.replace('directed:', '定向')} ${v.pkts}`).join(' · ') || '—');
       setText(q('cmd'), `${u.cmd ?? '—'}（已写 ${s.cmd_written ?? 0} 次）`);
-      setText(q('rec'), `${rec.on ? '录制中' : '未录制'} · ${rep.on ? '回放中' : '实时'}`);
+      setText(q('rec'), `${rec.on ? '录制中' : '未录制'} · ${rep.on ? replayLabel(rep) : '实时'}`);
       put(q('err'), s.last_error
         ? `<div class="alert warn" style="margin-top:8px">${esc(s.last_error)}</div>` : '');
       // 匿名助手接入一键复制：端口顺延后不用手抄，照抄即对

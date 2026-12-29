@@ -5,7 +5,7 @@
 //   gps_fix 0/1 无定位、2 2D、3 3D、4 DGPS、5 RTK 浮点、6 RTK 固定（与 MAVLink GPS_FIX_TYPE 同构）；
 //   gps_sacc 是速度精度 m/s（不是位置精度）；gps_vacc 垂直位置精度 m，UBX 来源恒为 0 = 未提供；
 //   gps_pdop 位置精度因子（无量纲）。
-import { num, isStale } from '../core.js';
+import { num, displayFrame, displayStale } from '../core.js';
 import { markStale } from '../charts.js';
 
 /** fix 文本与配色（map.js 同一套语义） */
@@ -38,9 +38,9 @@ export default {
       </div>`;
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const render = () => {
-      const g = (ctx.state.tele || {})['48'];
+      const g = displayFrame(48);
       const has = g && typeof g === 'object';
-      const stale = has && isStale(48);
+      const stale = has && displayStale(48);
       markStale(el, stale);
       const d = has ? g : {};
       const fix = Number.isFinite(d.gps_fix) ? d.gps_fix : null;

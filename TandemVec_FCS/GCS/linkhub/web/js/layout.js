@@ -122,7 +122,7 @@ export const DEFAULT_LAYOUTS = {
   params: [['params', 8, 5], ['link', 4, 2]],
   calib: [['calib', 7, 3], ['device', 5, 1.5], ['imu', 5, 2.6]],
   analysis: [['spectrum', 7, 3], ['step', 5, 3], ['stats', 12, 1.6]],
-  record: [['record', 7, 2], ['link', 5, 2], ['trend', 7, 3.2]],
+  record: [['record', 6, 3.4], ['trend', 6, 3.4], ['link', 6, 2]],
   diag: [['dbg', 7, 2.65], ['device', 5, 1.5], ['flash', 5, 1.8], ['hex', 7, 1.8]],
   settings: [['modules', 7, 3.6], ['wiring', 5, 2.6], ['link', 5, 2], ['raw', 7, 2.1]],
 };
@@ -158,6 +158,7 @@ const PHONE_LAYOUTS = {
   overview: [['pfd', 12, 2.2], ['flightstate', 12, 2.6]],
   telemetry: [['trend', 12, 3.25]],
   params: [['params', 12, 3.2]],
+  record: [['record', 12, 3.4], ['trend', 12, 3.1]],
   diag: [['dbg', 12, 3]],
 };
 const WIDE_PHONE_LAYOUTS = {

@@ -18,7 +18,7 @@
 // 离线时保留经纬网格、比例尺、轨迹和标记。实际底图及署名显示在画布下方。
 // 渲染：rAF 与 tick 解耦、有变化才重绘、document.hidden 停绘、读数条 setText 增量写、指针坐标除 getUiScale()。
 
-import { num, setText, getUiScale, isStale } from '../core.js';
+import { num, setText, getUiScale, displayEpoch, displayFrame, displayStale } from '../core.js';
 import { fitCanvas, frameTime, markStale } from '../charts.js';
 import { fixInfo } from './gnss.js';
 
@@ -533,13 +533,24 @@ export default {
       gnssRing.push(p);
       return true;
     }
+    let epoch = displayEpoch(), loading = 0;
     function ingest() {
-      const t = ctx.state.tele || {};
-      const att = t['3'];
-      if (att && Number.isFinite(att.heading_deg) && !isStale(3)) lastHdg = att.heading_deg;
-      const g = t['48'];
+      if (epoch !== displayEpoch()) {
+        epoch = displayEpoch();
+        backfillDone = false;
+        dirty = true;
+        gnssRing.head = gnssRing.len = 0;
+        home = lastHdg = lastFrameT = null;
+        homeJumped = false;
+        pendingGnss.length = 0;
+        backfill();
+      }
+
+      const att = displayFrame(3);
+      if (att && Number.isFinite(att.heading_deg) && !displayStale(3)) lastHdg = att.heading_deg;
+      const g = displayFrame(48);
       let changed = false;
-      if (validGnss(g) && !isStale(48)) {
+      if (validGnss(g) && !displayStale(48)) {
         setHome(g.gps_lat, g.gps_lon, g.gps_fix);
         const p = { t: frameTime(ctx.state, 48), lat: g.gps_lat, lon: g.gps_lon,
           alt: g.gps_alt_m, hdg: lastHdg };
@@ -565,17 +576,19 @@ export default {
 
     // 首屏回填：GNSS 通道走 /api/analysis/series（服务端时间戳），/api/history 补 yaw 兜底
     async function backfill() {
+      const request = ++loading;
       let series = null, hist = null;
       try {
         const d = await ctx.api('/api/analysis/series?channels='
           + 'gps_lat,gps_lon,gps_alt_m,gps_fix,heading_deg&n=2000');
+        if (d.gen != null && epoch != null && epoch !== d.gen) return;
         series = d.series || null;
       } catch (e) { /* 端点不可用则只走实时 */ }
       try {
         const d = await ctx.api('/api/history?n=1200');
         hist = d.history || null;
       } catch (e) { /* 忽略 */ }
-      if (!alive) return;
+      if (!alive || request !== loading) return;
       const near = (arr, t) => {
         if (!arr || !arr.length) return null;
         let lo = 0, hi = arr.length - 1;
@@ -637,9 +650,9 @@ export default {
       const z = view.zoom, n = Math.pow(2, z);
       const cx = lon2x(view.lon, z) * 256, cy = lat2y(view.lat, z) * 256;
       const ox = w / 2 - cx, oy = h / 2 - cy;   // 世界像素 → 屏幕偏移
-      const tele = ctx.state.tele || {};
-      const lastGnss = tele['48'] && typeof tele['48'] === 'object' ? tele['48'] : null;
-      const gnssStale = !!lastGnss && isStale(48);
+      const sample = displayFrame(48);
+      const lastGnss = sample && (Number.isFinite(sample.gps_lat) || Number.isFinite(sample.gps_fix)) ? sample : null;
+      const gnssStale = !!lastGnss && displayStale(48);
       markStale(el, gnssStale);
 
       // 底色先铺满：瓦片失败 / 未加载的区域露出底色而不是黑洞

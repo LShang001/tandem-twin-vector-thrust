@@ -53,11 +53,23 @@ export function isStale(func, maxMs = 2000) {
   const age = funcAge(func);
   return age === null || age > maxMs;
 }
-/** @brief 按服务端时钟推算的当前时刻（秒）。首拍前退回本机时间。 */
+/** @brief 按服务端时钟推算的当前时刻（秒）。首拍前退回本机时间。以最近 tick 锚定+本地单调时钟插值，无指数平滑滞后。 */
 export function serverNow() {
   if (state.tickTs === null || state.tickRecvAt === null) return Date.now() / 1000;
   return state.tickTs + (performance.now() - state.tickRecvAt) / 1000;
 }
+
+/** 显示面板仅从当前数据源取值，操作联锁继续使用原始设备状态。 */
+export function displayFrame(code) {
+  return state.status?.replay?.on ? state.tele?.replay : state.tele?.[code];
+}
+export function displayStale(code) {
+  return state.status?.replay?.on ? !hasLiveStatus() : isStale(code);
+}
+export function displayEpoch() {
+  return state.status?.wave_gen ?? state.status?.replay?.id ?? null;
+}
+
 /** @brief 标记面板过期：加 .is-stale 类，样式层负责去色并显示「数据过期」。 */
 export function setStale(el, stale) {
   if (!el) return;
@@ -718,6 +730,29 @@ export function onTick(fn) {
   return () => listeners.delete(fn);
 }
 
+// 各面板共用当前 WebSocket。只在通道并集发生变化时通知服务端，关闭一张卡不会影响其他卡。
+const waveListeners = new Map();
+let waveSignature = '';
+function syncWaveChannels() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const keys = new Set();
+  if (!document.hidden) {
+    for (const channels of waveListeners.values()) for (const key of channels) keys.add(key);
+  }
+  const channels = [...keys].sort();
+  const signature = channels.join(',');
+  if (waveSignature === signature) return;
+  ws.send(JSON.stringify({type: 'wave_sub', on: channels.length > 0, channels}));
+  waveSignature = signature;
+}
+document.addEventListener('visibilitychange', syncWaveChannels);
+
+export function setWaveChannels(listener, channels) {
+  if (channels?.size) waveListeners.set(listener, channels);
+  else waveListeners.delete(listener);
+  syncWaveChannels();
+}
+
 /** 页面切到后台时停止重绘：浏览器本来就会节流，但省下的是自己的 CPU */
 export function isHidden() {
   return document.hidden;
@@ -755,13 +790,18 @@ function setLink(on) {
 export function hasLiveStatus() {
   return wsOn && lastTickAt !== null && performance.now() - lastTickAt <= 3000;
 }
+export function replayLabel(rep) {
+  if (rep.error) return '回放异常';
+  if (rep.finished) return '回放结束';
+  return rep.paused ? '回放暂停' : '回放中';
+}
 export function linkHealth() {
   const s = state.status || {};
   if (!wsOn) return receivedTick
     ? { cls: 'bad', txt: '服务断开', tip: '正在尝试恢复与 LinkHub 的连接。' }
     : { cls: 'warn', txt: '等待服务', tip: '正在建立与 LinkHub 的连接。' };
   if (!hasLiveStatus()) return { cls: 'warn', txt: '等待状态', tip: '已连接服务，等待新的状态快照。' };
-  if (s.replay?.on) return { cls: 'on', txt: '回放中', tip: '主飞行显示器与飞行状态读取日志样本。', telemetry: true };
+  if (s.replay?.on) return { cls: 'on', txt: replayLabel(s.replay), tip: '主飞行显示器与飞行状态读取日志样本。', telemetry: true };
   if (s.link_state === 'reconnecting') {
     return { cls: 'warn', txt: '重连中', tip: 'LinkHub 正在自动重开串口。' };
   }
@@ -812,6 +852,8 @@ function connectWS() {
     const reconnected = wsEverOpened;
     wsEverOpened = true;
     setLink(true);
+    waveSignature = '';
+    syncWaveChannels();
     // 服务重启或断线期间串口可能热插拔，重连后刷新一次串口列表
     if (reconnected) window.dispatchEvent(new Event('linkhub:reconnected'));
   };
@@ -825,6 +867,14 @@ function connectWS() {
     if (ws !== socket) return;
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.type === 'wave') {
+      if (document.hidden) return;
+      // 高频增量直接同步派发给波形订阅者：只写轻量缓冲，重绘由各自的 rAF 调度，不阻塞 WS 回调。
+      waveListeners.forEach((channels, fn) => {
+        try { fn(m); } catch (e) { console.error(e); }
+      });
+      return;
+    }
     if (m.type !== 'tick') return;
     lastTickAt = performance.now();
     receivedTick = true;
@@ -877,7 +927,7 @@ function renderTop() {
   const playing = live && s.replay?.on;
   $('pLink')?.toggleAttribute('data-sim', !!(live && s.running && !playing && String(s.protocol).toLowerCase()==='sim'));
   const source = s.protocol === 'mavlink' ? 'MAVLink' : s.protocol === 'anocom' ? 'AnoCom' : '';
-  setText($('pDevice'), playing ? `${s.replay.speed || 1}×` : live && s.running ? [s.port, source].filter(Boolean).join(' · ') : '');
+  setText($('pDevice'), playing ? (s.replay.speed === 0 ? '整段' : `${s.replay.speed || 1}×`) : live && s.running ? [s.port, source].filter(Boolean).join(' · ') : '');
   const decoding = live && s.running && s.mode !== 'dbg' && s.modules?.includes('monitor');
   setText($('pFps'), decoding ? num(s.fps, 0) + ' fps' : '—');
   setText($('pAge'), live && s.running && s.last_rx_age_ms != null ? num(s.last_rx_age_ms, 0) + ' ms' : '—');
@@ -888,7 +938,7 @@ function renderTop() {
     session.toggleAttribute('data-recording', !!(live && s.record?.on));
     const labels = [];
     if (live && s.record?.on) labels.push('录制中');
-    if (live && s.replay?.on) labels.push('回放中');
+    if (playing) labels.push(replayLabel(s.replay));
     session.hidden = !labels.length;
     setText(session, labels.join(' · '));
   }
@@ -1075,7 +1125,7 @@ function paletteCommands() {
     if (hasLiveStatus() && state.status.record?.on) {
       cmds.push({ name: '停止录制', kw: 'record stop', group: '记录', fn: () => recordCtl('stop') });
     } else if (hasCurrentTelemetry() && !state.status.replay?.on) {
-      cmds.push({ name: '开始录制 CSV', kw: 'record start', group: '记录', fn: () => recordCtl('start') });
+      cmds.push({ name: '开始录制遥测 ULog', kw: 'record start', group: '记录', fn: () => recordCtl('start') });
     }
     if (hasLiveStatus() && state.status.replay?.on) {
       cmds.push({ name: '停止回放', kw: 'replay stop', group: '记录', fn: () => recordCtl('replay_stop') });
@@ -1091,7 +1141,7 @@ function paletteCommands() {
 }
 async function recordCtl(act) {
   try {
-    await api('/api/record/' + act, { method: 'POST' });
+    await api('/api/record/' + act, { method: 'POST', body: act === 'start' ? {format:'ulg'} : {} });
     toast(act === 'start' ? '已开始录制' : act === 'stop' ? '已停止录制' : '已停止回放');
   } catch (e) { toast('操作失败：' + e.message, 'err'); }
 }

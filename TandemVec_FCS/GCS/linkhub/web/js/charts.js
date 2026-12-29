@@ -28,6 +28,8 @@ export function fitCanvas(canvas) {
  * 后端尚未下发 ages 时退回本拍时间。
  */
 export function frameTime(state, func) {
+  const logTime = state?.tele?.replay?.t_ms;
+  if (state?.status?.replay?.on && Number.isFinite(logTime)) return logTime / 1000;
   const ts = state && Number.isFinite(state.tickTs) ? state.tickTs : serverNow();
   const age = state && state.ages ? state.ages[String(func)] : undefined;
   return Number.isFinite(age) ? ts - age / 1000 : ts;
@@ -88,11 +90,14 @@ function cssVar(name, fallback) {
   return v || fallback;
 }
 
+let _palCache = null, _palTheme = '';
 export function palette() {
   const light = currentTheme() === 'light';
-  // dim/fg 是轴刻度与读数文字：alpha 太低会在底上发灰消失，
-  // 浅色 dim .65 / 深色 dim .50 混合后对各自底约 4.7:1 / 5:1。
-  return light ? {
+  const key = light ? 'light' : 'dark';
+  if (_palCache && _palTheme === key) return _palCache;
+  _palTheme = key;
+  // dim/fg 对比度对各自底色约 4.7:1 以上
+  _palCache = light ? {
     grid: 'rgba(20,40,70,.12)', axis: 'rgba(14,116,144,.45)',
     fg: 'rgba(22,35,58,.72)', dim: 'rgba(22,35,58,.65)',
     fillAlpha: '30', persistFloor: 0.30, trig: '#b45309',
@@ -101,6 +106,7 @@ export function palette() {
     fg: 'rgba(233,238,251,.55)', dim: 'rgba(233,238,251,.50)',
     fillAlpha: '42', persistFloor: 0.18, trig: '#f59e0b',
   };
+  return _palCache;
 }
 
 // 个别调用方（imu.js）把 'var(--cyan)' 传给 getPropertyValue 恒得空串，
@@ -115,7 +121,7 @@ function seriesColor(color) {
 }
 
 /**
- * 画多通道时序曲线（专业版）：坐标轴刻度、网格、单调三次平滑、按像素列抽稀保尖峰。
+ * 多通道时序曲线按绝对时间分桶，按真实时刻绘制极值。
  * @param canvas 目标画布
  * @param series [{key, color, data:[{t,v}]}]  data 按时间升序
  * @param opts   { window, tMin, tMax, unit, empty, area, smooth, crosshair, shared }
@@ -137,19 +143,20 @@ export function drawLines(canvas, series, opts = {}) {
   const ph = Math.max(12, h - padT - padB);
   const x0 = padL, y0 = padT;
 
-  // 背景网格：水平 4 段 + 垂直 3 段，虚线低对比，不抢曲线
+  // 共用网格路径，一次描边。
   c.save();
   c.strokeStyle = pal.grid;
   c.lineWidth = 1;
-  c.setLineDash([2, 4]);
+  c.beginPath();
   for (let i = 0; i <= 4; i++) {
-    const y = Math.round(y0 + ph * i / 4) + 0.5;
-    c.beginPath(); c.moveTo(x0, y); c.lineTo(x0 + pw, y); c.stroke();
+    const y = Math.round(y0 + ph * i / 4) + .5;
+    c.moveTo(x0, y); c.lineTo(x0 + pw, y);
   }
-  for (let i = 0; i <= 3; i++) {
-    const x = Math.round(x0 + pw * i / 3) + 0.5;
-    c.beginPath(); c.moveTo(x, y0); c.lineTo(x, y0 + ph); c.stroke();
+  for (let i = 0; i <= 2; i++) {
+    const x = Math.round(x0 + pw * i / 2) + .5;
+    c.moveTo(x, y0); c.lineTo(x, y0 + ph);
   }
+  c.stroke();
   c.restore();
 
   const all = series.filter((s) => s.data && s.data.length >= 2)
@@ -190,8 +197,8 @@ export function drawLines(canvas, series, opts = {}) {
   if (pw >= 134) c.fillText('-' + tickOf(shown / 2), x0 + pw / 2, h - 4);
   c.textAlign = 'right';
   // 平移离开实时后右端不再是"现在"，标视口右端的绝对时刻
-  const live = !Number.isFinite(opts.tMax) || opts.tMax > serverNow() - 1;
-  c.fillText(live ? '现在' : new Date(tMax * 1000).toLocaleTimeString(), x0 + pw, h - 4);
+  const live = opts.replay || !Number.isFinite(opts.tMax) || opts.tMax > serverNow() - 1;
+  c.fillText(opts.replay ? '回放' : live ? '现在' : new Date(tMax * 1000).toLocaleTimeString(), x0 + pw, h - 4);
 
   // 量程：默认每通道各自铺满高度。
   // 共用一套量程时，航向 106° 这种大范围和横滚 0.06° 会被压成一条直线，
@@ -199,11 +206,14 @@ export function drawLines(canvas, series, opts = {}) {
   // opts.shared=true（指令/反馈比对）时所有通道共用一套量程，跟踪误差直接可见。
   const ranges = new Map();
   const extent = (s) => {
+    const d = s.data;
+    const loI = s.start = xhLowerBound(d, tMin);
+    const endI = s.end = xhLowerBound(d, tMax, true);
     let lo = Infinity, hi = -Infinity;
-    for (const p of s.data) {
-      if (p.t < tMin || p.t > tMax) continue;
-      if (p.v < lo) lo = p.v;
-      if (p.v > hi) hi = p.v;
+    for (let i = loI; i < endI; i++) {
+      const v = d[i].v;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
     }
     return [lo, hi];
   };
@@ -223,16 +233,19 @@ export function drawLines(canvas, series, opts = {}) {
   }
 
   const pr = ranges.get(all[0].key);
-  const yOfIn = (v, r) => y0 + ph - (v - r.lo) / Math.max(1e-9, r.hi - r.lo) * ph;
 
   // 各自量程时 y 轴只能代表第一条，标数值会误导；
   // 只画单条或共用量程时才标刻度，其余靠图例里的当前值读数。
   if (all.length === 1 || opts.shared) {
     c.textAlign = 'left';
-    for (let i = 0; i <= 4; i += ph >= 44 ? 2 : 4) {
-      const v = pr.hi - (pr.hi - pr.lo) * i / 4;
+    const fracs = ph >= 78 ? [0, 0.5, 1] : [0, 1];
+    for (const f of fracs) {
+      const v = pr.hi - (pr.hi - pr.lo) * f;
+      const yPos = y0 + ph * f;
+      // 最底刻度略微上抬避开底部时间文字，保持清晰不重叠
+      const ly = f === 1 ? Math.min(y0 + ph - 2, yPos + 3) : Math.max(y0 + 8, yPos + 3);
       c.fillStyle = pal.dim;
-      c.fillText(axisNum(v), x0 + pw + 6, y0 + ph * i / 4 + 3);
+      c.fillText(axisNum(v), x0 + pw + 6, ly);
     }
     c.fillStyle = pal.dim;
     c.font = '10px "Cascadia Mono",Consolas,monospace';
@@ -243,42 +256,17 @@ export function drawLines(canvas, series, opts = {}) {
     c.fillText('归一', x0 + pw + 6, y0 + 8);
   }
 
-  // 逐通道绘制
-  const solo = all.length === 1;
+  // 按绝对时间分桶。帧间仅平移原始极值，避免像素列边界随滑窗一起抖动。
+  const scaleX = pw / span;
   for (const s of all) {
-    const r = ranges.get(s.key);
-    // 取窗口内点，相邻间隔超过断线阈值处切段：缺口不连线
-    const i0 = xhLowerBound(s.data, tMin);
-    let i1 = xhLowerBound(s.data, tMax);
-    if (i1 < s.data.length && s.data[i1].t === tMax) i1++;
-    const gap = gapLimit(s.data, i0, i1);
-    const runs = [];
-    let cur = [];
-    for (let i = i0; i < i1; i++) {
-      const p = s.data[i];
-      if (cur.length && p.t - s.data[i - 1].t > gap) { runs.push(cur); cur = []; }
-      cur.push([xOf(p.t), yOfIn(p.v, r)]);
-    }
-    if (cur.length) runs.push(cur);
-    let end = null;
-    for (const pts of runs) {
-      if (pts.length < 2) {
-        // 孤立点：画一个小点，不丢信息
-        if (pts.length === 1) {
-          c.fillStyle = s.color;
-          c.beginPath(); c.arc(pts[0][0], pts[0][1], 1.6, 0, Math.PI * 2); c.fill();
-          end = pts[0];
-        }
-        continue;
-      }
-      end = drawRun(c, pts, pw, s.color, solo, opts, y0, ph, pal);
-    }
-    if (!end) continue;
-    // 端点：光晕 + 实心点，一眼看到最新值落在哪
-    c.fillStyle = s.color + '33';
-    c.beginPath(); c.arc(end[0], end[1], 5.5, 0, Math.PI * 2); c.fill();
+    if (s.start >= s.end) continue;
+    const range = ranges.get(s.key);
+    const scaleY = ph / Math.max(1e-9, range.hi - range.lo);
+    const yOf = v => y0 + ph - (v - range.lo) * scaleY;
+    strokeSeries(c, s, xOf, yOf, scaleX, opts.smooth !== false);
+    const last = s.data[s.end - 1];
     c.fillStyle = s.color;
-    c.beginPath(); c.arc(end[0], end[1], 2.4, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.arc(xOf(last.t), yOf(last.v), 2.5, 0, Math.PI * 2); c.fill();
   }
   // 十字光标读数与选区测量覆盖层：在曲线之后绘制，不改动上面任何原有绘制输出
   if (xh) {
@@ -288,54 +276,52 @@ export function drawLines(canvas, series, opts = {}) {
   c.textAlign = 'left';
 }
 
-/** 画一段连续曲线（包络带 / 面积 + 两层描边），返回末点屏幕坐标 */
-function drawRun(c, pts, pw, color, solo, opts, y0, ph, pal) {
-  {
-    const s = { color };
-    const { line: raw, band } = decimate(pts, pw);
-    // 平滑放在按列聚合之后：原始数据 550Hz 时，按点数滚动只覆盖几毫秒，等于没做；
-    // 按像素列平滑一列约 70ms，两三列才有肉眼可见的顺滑
-    const dec = opts.smooth === false ? raw : smoothCols(raw);
-
-    // 抖动包络带：每列的最小/最大值围成的浅色区域。
-    // 只画中线会让高频噪声变成锯齿竖线，只画包络又看不到趋势，两者一起画才既有形状又不丢信息。
-    if (band) {
-      c.beginPath();
-      c.moveTo(band.lo[0][0], band.lo[0][1]);
-      for (let i = 1; i < band.lo.length; i++) c.lineTo(band.lo[i][0], band.lo[i][1]);
-      for (let i = band.hi.length - 1; i >= 0; i--) c.lineTo(band.hi[i][0], band.hi[i][1]);
-      c.closePath();
-      c.fillStyle = s.color + '22';
-      c.fill();
-    } else if (solo) {
-      // 单通道且点稀疏时用渐变面积补足体量
-      c.beginPath();
-      c.moveTo(dec[0][0], y0 + ph);
-      monoPath(c, dec);
-      c.lineTo(dec[dec.length - 1][0], y0 + ph);
-      c.closePath();
-      const grad = c.createLinearGradient(0, y0, 0, y0 + ph);
-      grad.addColorStop(0, s.color + pal.fillAlpha);
-      grad.addColorStop(1, s.color + '00');
-      c.fillStyle = grad;
-      c.fill();
+/** 绘制折线时保留每个时间桶内的首末点及极值。平滑只作用于显示，端点和局部极值原样保留。 */
+function strokeSeries(c, series, xOf, yOf, scale, smooth) {
+  const { data, start, end, color, dashed } = series;
+  const gap = gapLimit(data, start, end);
+  const dense = end - start > 1.6 * (data[end - 1].t - data[start].t) * scale;
+  c.beginPath();
+  c.strokeStyle = color;
+  c.lineWidth = 1.5;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  if (dashed) c.setLineDash([6, 4]);
+  function point(i) {
+    const current = data[i];
+    let value = current.v;
+    if (smooth && !dashed && i > start && i + 1 < end) {
+      const a = data[i-1], b = data[i+1];
+      if (current.t-a.t <= gap && b.t-current.t <= gap && (value-a.v)*(b.v-value) > 0) {
+        value = (a.v + 2*value + b.v) / 4;
+      }
     }
-
-    // 曲线：外发光 + 主线，两层描边做出精细的亮度层次
-    c.lineJoin = 'round';
-    c.lineCap = 'round';
-    c.strokeStyle = s.color + '33';
-    c.lineWidth = 3.4;
-    c.beginPath();
-    monoPath(c, dec);
-    c.stroke();
-    c.strokeStyle = s.color;
-    c.lineWidth = 1.5;
-    c.beginPath();
-    monoPath(c, dec);
-    c.stroke();
-    return dec[dec.length - 1];
+    c.lineTo(xOf(current.t), yOf(value));
   }
+  for (let i = start; i < end;) {
+    const first = i;
+    if (first === start || data[first].t - data[first-1].t > gap) {
+      c.moveTo(xOf(data[first].t), yOf(data[first].v));
+      if (first + 1 === end || data[first+1].t - data[first].t > gap) {
+        c.lineTo(xOf(data[first].t) + .01, yOf(data[first].v));
+      }
+    } else point(first);
+    i++;
+    if (!dense) continue;
+    const bucket = Math.floor(data[first].t * scale);
+    let low = first, high = first;
+    while (i < end && Math.floor(data[i].t * scale) === bucket && data[i].t-data[i-1].t <= gap) {
+      if (data[i].v < data[low].v) low = i;
+      if (data[i].v > data[high].v) high = i;
+      i++;
+    }
+    if (low > high) [low, high] = [high, low];
+    if (low > first) point(low);
+    if (high > low) point(high);
+    if (i - 1 > high) point(i - 1);
+  }
+  c.stroke();
+  if (dashed) c.setLineDash([]);
 }
 
 /** 刻度数值：按量级切换小数位，避免出现 0.30000000000000004 */
@@ -347,96 +333,6 @@ function axisNum(v) {
   if (a >= 1) return v.toFixed(2);
   if (a === 0) return '0';
   return v.toFixed(3);
-}
-
-/**
- * 按像素列做 5 点加权平滑（核 [1,2,3,2,1]/9），边界按可用权重归一。
- * 固件上报的姿态量只有 0.01° 精度，重复采样后同一档值连成台阶，跳档时
- * 看起来就是一排锯齿。按列平滑能把台阶揉顺，趋势和跳变位置不变；
- * 需要看原始跳变时在面板上关掉平滑。
- */
-function smoothCols(line) {
-  const n = line.length;
-  if (n < 5) return line;
-  const out = new Array(n);
-  out[0] = line[0];
-  out[n - 1] = line[n - 1];
-  for (let i = 1; i < n - 1; i++) {
-    let s = 0, w = 0;
-    for (let k = -2; k <= 2; k++) {
-      const j = i + k;
-      if (j < 0 || j >= n) continue;
-      const ww = 3 - Math.abs(k);
-      s += line[j][1] * ww;
-      w += ww;
-    }
-    out[i] = [line[i][0], s / w];
-  }
-  return out;
-}
-
-/**
- * 按像素列聚合：每列给出均值（画线）和最小/最大（画抖动包络）。
- * 直接隔点采样会把尖峰抹平，只取极值又会把噪声画成一道道竖线，
- * 均值 + 包络两者兼顾：曲线顺，抖动范围也看得到。
- */
-function decimate(pts, pw) {
-  const budget = Math.max(8, Math.round(pw * 1.6));
-  if (pts.length <= budget) return { line: pts, band: null };
-  const line = [], lo = [], hi = [];
-  const per = pts.length / pw;
-  let i = 0;
-  let widest = 0;
-  for (let col = 0; col < pw; col++) {
-    const end = Math.min(pts.length, Math.round((col + 1) * per));
-    if (i >= end) continue;
-    let mn = Infinity, mx = -Infinity, sum = 0, n = 0;
-    for (let k = i; k < end; k++) {
-      const y = pts[k][1];
-      if (y < mn) mn = y;
-      if (y > mx) mx = y;
-      sum += y; n++;
-    }
-    const x = pts[i][0];
-    line.push([x, sum / n]);
-    lo.push([x, mn]);
-    hi.push([x, mx]);
-    if (mx - mn > widest) widest = mx - mn;
-    i = end;
-  }
-  // 抖动幅度不到 2px 就不画包络，免得白糊一片
-  return { line, band: widest >= 2 ? { lo, hi } : null };
-}
-
-/**
- * 单调三次插值（Fritsch–Carlson）追加到当前路径。
- * 比 Catmull-Rom 好在不会过冲：遥测信号里出现过冲会凭空造出
- * 数据里没有的峰值，看起来平滑但读数是假的。
- */
-function monoPath(c, pts) {
-  const n = pts.length;
-  c.moveTo(pts[0][0], pts[0][1]);
-  if (n === 2) { c.lineTo(pts[1][0], pts[1][1]); return; }
-  const dx = new Array(n - 1), m = new Array(n - 1);
-  for (let i = 0; i < n - 1; i++) {
-    dx[i] = pts[i + 1][0] - pts[i][0];
-    m[i] = dx[i] > 1e-9 ? (pts[i + 1][1] - pts[i][1]) / dx[i] : 0;
-  }
-  const t = new Array(n);
-  t[0] = m[0];
-  t[n - 1] = m[n - 2];
-  for (let i = 1; i < n - 1; i++) {
-    if (m[i - 1] * m[i] <= 0) { t[i] = 0; continue; }   // 极值点处切线取零，防止过冲
-    const w1 = 2 * dx[i] + dx[i - 1];
-    const w2 = dx[i] + 2 * dx[i - 1];
-    t[i] = (w1 + w2) / (w1 / m[i - 1] + w2 / m[i]);
-  }
-  for (let i = 0; i < n - 1; i++) {
-    const h3 = dx[i] / 3;
-    c.bezierCurveTo(pts[i][0] + h3, pts[i][1] + t[i] * h3,
-      pts[i + 1][0] - h3, pts[i + 1][1] - t[i + 1] * h3,
-      pts[i + 1][0], pts[i + 1][1]);
-  }
 }
 
 /**
@@ -631,11 +527,11 @@ function xhNearest(data, t) {
 }
 
 /** 二分：第一个时间 >= t 的下标（选区端点定位用） */
-function xhLowerBound(data, t) {
+function xhLowerBound(data, t, inclusive = false) {
   let lo = 0, hi = data.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (data[mid].t < t) lo = mid + 1; else hi = mid;
+    if (data[mid].t < t || (inclusive && data[mid].t === t)) lo = mid + 1; else hi = mid;
   }
   return lo;
 }

@@ -97,7 +97,7 @@ export default {
       if (ctx.state.status?.replay?.on) {
         for (const [key,v] of Object.entries(t.replay || {})) {
           const kind = classify(key,v);
-          if (kind === 'pulse' || kind === 'raw') {
+          if (kind === 'pulse' || kind === 'raw' || /^motor_pwm[0-9]+$/.test(key)) {
             out.push({key,kind,label:'OUT ' + key.match(/\d+/)[0]});
           }
         }
@@ -109,7 +109,7 @@ export default {
         Object.entries(frame).forEach(([k, v]) => {
           const kind = classify(k, v);
           if (!kind) return;
-          out.push({ key: k, kind, label: k.replace(/^motor_/, '').replace(/_/g, ' ') });
+          out.push({ key: k, kind, label: /^motor_pwm[0-9]+$/.test(k) ? 'OUT ' + k.slice(9) : k.replace(/^motor_/, '').replace(/_/g, ' ') });
         });
       });
       return out;

@@ -5,7 +5,7 @@
 // ★ 固件 CRSF 读数 999 表示该通道无信号（项目约定），与 0 同样按「无信号」显示；
 //   ELRS 正常行程为 988–2012，988 等低于 1000 的值仍是有效读数，只有恰好 999 视为无信号。
 // 过期：0x40 帧过期时整面板标「数据过期」，读数不再当实时值高亮。
-import { esc, funcAge, isStale } from '../core.js';
+import { esc, funcAge, displayFrame, displayStale } from '../core.js';
 import { markStale } from '../charts.js';
 
 const NO_SIGNAL = new Set([0, 999]);
@@ -42,8 +42,8 @@ export default {
     const note = el.querySelector('[data-k=note]');
 
     const render = () => {
-      const frame = (ctx.state.tele || {})['64'];
-      const stale = !!frame && isStale(64);
+      const frame = displayFrame(64);
+      const stale = !!frame && displayStale(64);
       markStale(el, stale);
       const rc = frame && !stale ? frame : {};
       let lost = 0, missing = 0;

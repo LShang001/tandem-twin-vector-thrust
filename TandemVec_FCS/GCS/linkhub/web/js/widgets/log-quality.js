@@ -6,22 +6,26 @@ import { esc } from '../core.js';
 const fmt = value => Number.isFinite(value) ? value.toLocaleString('zh-CN', {maximumFractionDigits: 3}) : '—';
 
 function render(data) {
-  const {flight, topics, logger} = data;
+  const {flight, topics, logger, telemetry} = data;
   const errors = topics.reduce((sum,t) => sum + t.backward + t.duplicate + (t.age_invalid || 0), 0);
   const warnings = [];
+  if (telemetry && !telemetry.closed) warnings.push('遥测文件未收尾');
+  if (telemetry?.dropped) warnings.push(`写盘队列丢弃 ${fmt(telemetry.dropped)} 帧`);
   if (flight?.closed === 0) warnings.push('未收尾，尾部缺失量未知');
   else if (flight?.complete === 0) warnings.push('文件标记为部分记录');
   if (flight?.breaks) warnings.push(`首个序号断点在第 ${fmt(flight.first_break)} 帧`);
   if (flight?.missing) warnings.push(`缺少 ${fmt(flight.missing)} 帧`);
   if (errors) warnings.push(`有 ${fmt(errors)} 项时标异常`);
   if (data.dropout_count) warnings.push(`记录中断 ${fmt(data.dropout_count)} 次，共 ${fmt(data.dropout_ms)} ms`);
-  const title = warnings.length ? warnings.join(' · ') : flight?.complete === 1 ? '文件标记完整，未发现时标和序号异常' : '未发现时标异常，缺少架次完整性声明';
+  const title = warnings.length ? warnings.join(' · ') : telemetry ? '遥测记录已收尾，写入帧数核对通过' : flight?.complete === 1 ? '文件标记完整，未发现时标和序号异常' : '未发现时标异常，缺少架次完整性声明';
   const metric = (label,value) => `<div class="metric"><small>${label}</small><b>${fmt(value)}</b></div>`;
   return `<p style="color:var(--${warnings.length ? 'warn' : 'cyan'})">${esc(title)}</p>
     <div class="metrics" style="grid-template-columns:repeat(auto-fit,minmax(106px,1fr))">
-      ${flight ? metric('采样帧',flight.rows) + metric('序号断点',flight.breaks) + metric('缺失帧',flight.missing) + metric('记录时长 / s',flight.duration_ms == null ? null : flight.duration_ms/1000)
+      ${telemetry ? metric('接收主题',topics.length) + metric('已写帧',telemetry.rows) + metric('写盘丢弃',telemetry.dropped) + metric('重复或回退',errors)
+        : flight ? metric('采样帧',flight.rows) + metric('序号断点',flight.breaks) + metric('缺失帧',flight.missing) + metric('记录时长 / s',flight.duration_ms == null ? null : flight.duration_ms/1000)
         : metric('主题实例',topics.length) + metric('中断标记',data.dropout_count) + metric('初始参数',data.params) + metric('参数变更',data.changes)}
     </div>
+    ${telemetry ? `<p>地面接收时间 · ${esc(telemetry.protocol)} · 按协议功能码分组</p>` : ''}
     ${flight ? `<p>架次 #${fmt(flight.id)} · ${flight.ports ? 'PWM 输出口 ' + esc(flight.ports) + ' 已逐帧核对' : '未记录原始 PWM'}${flight.closed == null ? ' · 旧文件未存结束帧明细' : ''}</p>` : ''}
     <div class="table-wrap" style="overflow:auto;max-height:42vh">
       <table><thead><tr><th>主题 / 实例</th><th>条数</th><th>Hz</th><th>间隔 P99</th><th>最大间隔</th><th>数据年龄 P99</th><th>重复 / 回退</th></tr></thead>

@@ -5,7 +5,7 @@
 // 缺测与有效零分开：速度（0x07）、目标速度（0x0B）、航向（0x03）缺测或过期时不画对应矢量/机头线，
 // 读数显示「—」，不按 0 处理。
 import { fitCanvas, markStale } from '../charts.js';
-import { put, isStale } from '../core.js';
+import { put, displayFrame, displayStale } from '../core.js';
 
 export default {
   id: 'velvec', name: '速度矢量', group: '监控', need: 'monitor', w: 4, h: 3,
@@ -23,11 +23,10 @@ export default {
     const fin = Number.isFinite;
 
     function draw() {
-      const t = ctx.state.tele || {};
-      const vel = !isStale(7) && t['7'] ? t['7'] : {};
-      const tv = !isStale(11) && t['11'] ? t['11'] : {};
-      const att = !isStale(3) && t['3'] ? t['3'] : {};
-      markStale(el, !!t['7'] && isStale(7));
+      const vel = !displayStale(7) && displayFrame(7) ? displayFrame(7) : {};
+      const tv = !displayStale(11) && displayFrame(11) ? displayFrame(11) : {};
+      const att = !displayStale(3) && displayFrame(3) ? displayFrame(3) : {};
+      markStale(el, !!displayFrame(7) && displayStale(7));
       const hasV = fin(vel.vel_n_ms) && fin(vel.vel_e_ms);
       const hasT = fin(tv.target_vx_ms) && fin(tv.target_vy_ms);
       const vn = hasV ? vel.vel_n_ms : 0, ve = hasV ? vel.vel_e_ms : 0;
@@ -99,7 +98,7 @@ export default {
       if (!hasV) {
         c.fillStyle = light ? 'rgba(20,40,70,.6)' : 'rgba(233,238,251,.6)';
         c.font = '12px "Segoe UI",sans-serif';
-        c.fillText(t['7'] ? '速度数据过期' : '等待速度帧（0x07）', cx, cy + R * 0.55);
+        c.fillText(displayFrame(7) ? '速度数据过期' : '等待速度帧（0x07）', cx, cy + R * 0.55);
       }
       c.textAlign = 'left';
     }

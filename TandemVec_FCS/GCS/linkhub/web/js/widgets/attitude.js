@@ -1,7 +1,7 @@
 /** @file attitude.js @module LinkHub/遥测
  * @brief 展示姿态与角度。 @details 关联三维视图和标准视角预设。
  * @frame 沿用姿态遥测 @units 度 */
-import { num, put, isStale } from '../core.js';
+import { num, put, displayFrame, displayStale } from '../core.js';
 import { createAttitude } from '../att3d.js';
 import { markStale } from '../charts.js';
 
@@ -38,18 +38,18 @@ export default {
     const set = (k, v) => { put(el.querySelector(`[data-k=${k}]`), v); };
     const render = () => {
       const t = ctx.state.tele || {};
-      const att = t['3'] || {};
-      const mode = t['6'] || {};
+      const att = displayFrame(3) || {};
+      const mode = displayFrame(6) || {};
       // 姿态帧（0x03）过期：模型半透明并标「数据过期」，读数保留最后值但面板去色
-      const stale = isStale(3);
+      const stale = displayStale(3);
       markStale(el, stale && att.roll_deg !== undefined);
       // 油门取执行器百分比通道均值，只用于渲染尾焰；执行器帧过期时不画尾焰
-      const act = isStale(241) ? {} : (t['241'] || {});
+      const act = ctx.state.status?.replay?.on || displayStale(241) ? {} : (t['241'] || {});
       const pcts = Object.entries(act)
         .filter(([k, v]) => /_pct$/.test(k) && Number.isFinite(v))
         .map(([, v]) => v);
       const thr = pcts.length ? pcts.reduce((a, b) => a + b, 0) / pcts.length / 100 : 0;
-      view.draw(att, !isStale(6) && mode.unlocked === true, { thr, stale });
+      view.draw(att, !displayStale(6) && (mode.unlocked === true || mode.unlocked === 1), { thr, stale });
       set('roll', num(att.roll_deg, 2) + '<i>°</i>');
       set('pitch', num(att.pitch_deg, 2) + '<i>°</i>');
       set('yaw', num(att.heading_deg, 2) + '<i>°</i>');

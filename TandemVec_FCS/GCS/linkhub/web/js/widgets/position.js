@@ -3,7 +3,7 @@
  * @frame 沿用遥测定义 @units 米、米每秒 */
 // 缺测与有效零分开：融合高度为 0 是有效读数（地面），只有缺测（非有限）才退回气压高度；
 // 各帧（0x05 高度 / 0x07 速度 / 0x08 位置）过期时对应读数显示「—」，面板标「数据过期」。
-import { num, put, isStale } from '../core.js';
+import { num, put, displayFrame, displayStale } from '../core.js';
 import { markStale } from '../charts.js';
 
 export default {
@@ -21,11 +21,10 @@ export default {
     const q = (k) => el.querySelector(`[data-k=${k}]`);
     const fin = Number.isFinite;
     const render = () => {
-      const t = ctx.state.tele || {};
-      const alt = !isStale(5) && t['5'] ? t['5'] : {};
-      const vel = !isStale(7) && t['7'] ? t['7'] : {};
-      const pos = !isStale(8) && t['8'] ? t['8'] : {};
-      const anyStale = (t['5'] && isStale(5)) || (t['7'] && isStale(7)) || (t['8'] && isStale(8));
+      const alt = !displayStale(5) && displayFrame(5) ? displayFrame(5) : {};
+      const vel = !displayStale(7) && displayFrame(7) ? displayFrame(7) : {};
+      const pos = !displayStale(8) && displayFrame(8) ? displayFrame(8) : {};
+      const anyStale = (displayFrame(5) && displayStale(5)) || (displayFrame(7) && displayStale(7)) || (displayFrame(8) && displayStale(8));
       markStale(el, !!anyStale);
       const fused = fin(alt.alt_fu_m);
       const altM = fused ? alt.alt_fu_m : alt.alt_bar_m;

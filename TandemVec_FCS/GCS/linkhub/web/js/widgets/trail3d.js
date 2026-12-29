@@ -20,7 +20,7 @@
 //   相机 = 轨道拖拽惯性衰减 + 滚轮 easing + 双击复位 + 预设视角；DPR 抗锯齿。
 // 性能：屏幕距抽稀 + 分段 Path2D/渐变缓存，静止帧只 fill 缓存；2000 点 rAF p95 < 6ms。
 
-import { num, setText, getUiScale, isStale, serverNow } from '../core.js';
+import { num, setText, getUiScale, displayEpoch, displayFrame, displayStale, serverNow } from '../core.js';
 import { fitCanvas, frameTime, markStale } from '../charts.js';
 import { drawLander } from '../att3d.js';
 
@@ -210,12 +210,23 @@ export default {
       return true;
     }
     let lastH = null;            // 最近有效高度：rel_h_m 缺测时沿用，不当作贴地 0
+    let epoch = displayEpoch(), loading = 0;
     function ingest() {
-      const t = ctx.state.tele || {};
-      const pos = t['8'], vel = t['7'], att = t['3'];
-      lastVel = vel && !isStale(7) ? vel : null;
-      if (!pos || isStale(8) || !Number.isFinite(pos.rel_n_m) || !Number.isFinite(pos.rel_e_m)) return;
-      const attOk = att && !isStale(3);
+      if (epoch !== displayEpoch()) {
+        epoch = displayEpoch();
+        backfillDone = false;
+        dirty = true;
+        ring.head = ring.len = pathLen = 0;
+        ringVer++;
+        lastVel = lastH = null;
+        pendingRealtime.length = 0;
+        backfill();
+      }
+
+      const pos = displayFrame(8), vel = displayFrame(7), att = displayFrame(3);
+      lastVel = vel && !displayStale(7) ? vel : null;
+      if (!pos || displayStale(8) || !Number.isFinite(pos.rel_n_m) || !Number.isFinite(pos.rel_e_m)) return;
+      const attOk = att && !displayStale(3);
       if (Number.isFinite(pos.rel_h_m)) lastH = pos.rel_h_m;
       if (lastH === null) return;   // 从未收到有效高度：不画贴地假轨迹
       const p = {
@@ -238,16 +249,18 @@ export default {
     // n 为取最近多少个点；从后台回到前台时按缺口时长放大 n 补齐（只收晚于现有末点的）。
     let alive = true;
     async function backfill(n = 2000) {
+      const request = ++loading;
       let series = null, hist = null;
       try {
         const d = await ctx.api(`/api/analysis/series?channels=rel_n_m,rel_e_m,rel_h_m,roll_deg,pitch_deg,heading_deg&n=${n}`);
+        if (d.gen != null && epoch != null && epoch !== d.gen) return;
         series = d.series || null;
       } catch (e) { /* 端点不可用则只走实时 */ }
       try {
         const d = await ctx.api(`/api/history?n=${Math.min(6000, Math.ceil(n * 0.6))}`);
         hist = d.history || null;
       } catch (e) { /* 忽略 */ }
-      if (!alive) return;
+      if (!alive || request !== loading) return;
       // 在有序 [[t,v],...] 里找离 t 最近的值（容差 0.25s，超差不借用）
       const near = (arr, t) => {
         if (!arr || !arr.length) return null;
@@ -627,8 +640,8 @@ export default {
       // 空态覆盖层显隐（网格照画）
       emptyEl.hidden = ring.len > 0;
       // 位置帧（0x08）曾收到但已过期：面板去色并标「数据过期」
-      const pos = (ctx.state.tele || {})['8'];
-      markStale(el.querySelector('.t3d-wrap') || el, !!pos && isStale(8));
+      const pos = displayFrame(8);
+      markStale(el.querySelector('.t3d-wrap') || el, !!pos && displayStale(8));
 
       // HUD：textContent 增量写；速度缺测（任一分量非有限）显示「—」，不按 0 算
       setText(q('dist'), last ? num(Math.hypot(last.n, last.e), 2) + ' m' : '—');

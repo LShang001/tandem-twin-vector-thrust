@@ -1,10 +1,10 @@
 /** @file scope.js  @module LinkHub/波形
  * @brief 绘制实时波形。 @details 将历史采样增量与快照缓冲交给独立渲染循环。
  * @frame 服务端时间轴  @units 秒，幅值随通道 */
-// 数据：ctx.onTick 的 10Hz 快照累积本地环形缓冲（掉线兜底），
-//       /api/analysis/series 高密度缓冲做首屏回填与周期增量（姿态 ~97Hz，避免折线台阶）。
+// 数据：默认由 WebSocket wave_sub 事件驱动高频流供数（毫秒级到达），/api/analysis/series 做首屏预热与低频补漏；
+//       无 wave 流（旧服务/外部 mock）时自动回退到周期 HTTP 增量拉取，ctx.onTick 快照兜底即时读数。
 //       后端 /api/history 实测只有 n 参数、仅 6 个字段，不适合全通道回填，故不用。
-// 渲染：rAF 与数据轮询解耦；有新数据/交互才重绘，实时滚动时限 30 fps；
+// 渲染：rAF 与数据到达合批；有新数据/交互才重绘，跟随显示器原生刷新率；
 //       document.hidden 或画布滚出视口（IntersectionObserver）时暂停；网格层离屏缓存。
 // 时间：一律服务端秒（serverNow / 帧时间戳 / series 的 t），与 /api/analysis/series 同一时钟。
 // 缺口：相邻采样间隔超过中位间隔 5 倍处折线断开，不把掉数据画成直线。
@@ -19,6 +19,7 @@
 // 坐标：全局 CSS zoom 存在，指针屏幕坐标一律除 getUiScale() 换算回画布 CSS 像素。
 import { esc, api, setText, getUiScale, currentTheme, serverNow, isStale } from './core.js';
 import { fitCanvas, palette, installCrosshair, xhOverlay, frameTime, gapLimit } from './charts.js';
+import { createWaveStream, mergeSamples, wheelPixels } from './wave-stream.js';
 
 // ---------- 通道表 ----------
 const CHANNELS = [
@@ -40,8 +41,8 @@ const CHANNELS = [
   { key: 'acc_z_ms2', label: '加速度 Z', unit: 'm/s²', group: 'IMU' },
   { key: 'bat_voltage_v', label: '电池电压', unit: 'V', group: '电源' },
   { key: 'bat_current_a', label: '电池电流', unit: 'A', group: '电源' },
-  { key: 'p1_mpa', label: 'P1 压力', unit: 'MPa', group: '电源' },
-  { key: 'p2_mpa', label: 'P2 压力', unit: 'MPa', group: '电源' },
+  { key: 'p1_mpa', label: 'P1 氧压', unit: 'MPa', group: '液体火箭' },
+  { key: 'p2_mpa', label: 'P2 氧压', unit: 'MPa', group: '液体火箭' },
   { key: 'mag_norm_ut', label: '磁模长', unit: 'µT', group: '磁' },
   { key: 'mag_x_ut', label: '磁 X', unit: 'µT', group: '磁' },
   { key: 'mag_y_ut', label: '磁 Y', unit: 'µT', group: '磁' },
@@ -63,9 +64,9 @@ const TIMEBASES = [0.5, 1, 2, 5, 10, 30, 60, 120];   // 全窗时基档位（秒
 const SPAN_MIN = 0.2, SPAN_MAX = 600;               // 滚轮连续缩放边界
 const MAX_KEEP = 20000;                             // 每通道本地缓冲上限（与后端一致）
 const TRIM_AT = Math.round(MAX_KEEP * 1.25);        // 超过 1.25 倍上限才批量裁剪：摊销 O(1)，不逐点 splice
-const HD_MS = 300;                                 // 高密度增量补数据节奏
-const MEAS_MS = 250;                                // 测量行 DOM 写入节流
-const LIVE_FRAME_MS = 33;                           // 实时滚动重绘最小间隔（约 30 fps）
+const HD_MS = 180;                                 // 无 WS 流时的 HTTP 增量兜底间隔
+const STREAM_SYNC_MS = 2500;                       // 流式运行时的后台低频对账间隔
+const MEAS_MS = 250;                                // 统计表（RMS/频率等）计算与 DOM 写入节流
 const HD_RATE = 220;                                // 包含 200 Hz 板载记录和时标抖动余量
 const VDIVS = [];                                   // 1-2-5 步进垂直档位
 for (let e = -3; e <= 4; e++) for (const m of [1, 2, 5]) VDIVS.push(m * Math.pow(10, e));
@@ -83,7 +84,7 @@ function lowerBound(arr, target) {
 // 回放时右端正好是最后一帧，统计、读数与导出都要包含这一帧。
 function rightBound(arr, time) {
   const i = lowerBound(arr, time);
-  // Unix 秒与毫秒往返最多偏移一个浮点步长，不纳入下一毫秒样本。
+  // 允许浮点秒往返的一个最低有效位。旧版毫秒舍入只在旧回放时钟处补偿。
   return i < arr.length && arr[i].t - time <= Math.abs(time) * Number.EPSILON ? i + 1 : i;
 }
 
@@ -162,7 +163,7 @@ export function mountScope(el, ctx) {
     span: 10,                 // 时基（全窗秒）
     tEnd: null,               // null = 跟随实时；数值 = 冻结右端
     run: 'run',               // run | hold
-    persist: true,            // 数字荧光余晖
+    persist: false,           // 数字荧光余晖（默认关闭以保证主曲线清晰，可在工具条开启）
     trig: { src: 'roll_deg', level: 0, edge: 'rise', mode: 'auto' },
     armed: false,             // SINGLE 已武装
     lastTrig: null,           // 最近触发时刻（竖标记）
@@ -177,19 +178,24 @@ export function mountScope(el, ctx) {
   let frozen = null;
   const displayBuffer = key => (S.run === 'hold' && frozen ? frozen : buf).get(key) || [];
   let replayId = null;
-  let replayTime = null;
-  const nowSec = () => replayTime ?? serverNow();
+  const stream = createWaveStream(ctx, () => backfill());
+  const nowSec = () => {
+    const time = stream.now();
+    return replayId !== null && generation == null ? Math.max(time, Math.round(time*1000)/1000) : time;
+  };
+  let generation = ctx.state?.status?.wave_gen;
+  let epoch = 0;
   const lastHd = new Map();   // key -> 最近一次高密度合并的时间戳
   const funcOf = new Map();   // key -> 所属功能码（过期判定用）
   // 快照只用于及时显示当前值，不提前推进高密度曲线的尾点。
   const latest = new Map();
   let alive = true, raf = 0, hdTimer = 0, backfillTimer = 0;
-  let lastErr = '', lastPull = 0, lastMeas = 0;
+  let lastErr = '', lastPull = 0, lastSyncPerf = 0, lastMeas = 0;
   let bufVersion = 0;         // 数据变更计数（数学通道缓存失效用）
   let drawnVersion = -1;      // 上次绘制时的数据版本
   let drawnEnd, drawnSpan;    // 上次绘制时的视窗右端与时基（undefined 保证首帧必画）
   let dirty = true;           // 交互/布局/主题变化置脏
-  let lastDraw = 0;           // 上次绘制 performance.now()
+  let lastDraw = -Infinity;
   let onScreen = true;        // IntersectionObserver：画布是否在视口内
   let hiddenAt = 0;           // 页面转入后台的服务端时刻（回到前台补拉用）
   let needed = new Set();     // 订阅键集合：显示通道 + 数学源 + 触发源
@@ -275,7 +281,7 @@ export function mountScope(el, ctx) {
       </div>
       <div class="scope-desk" data-k="desk"></div>
       <div class="scope-stage" data-k="stage">
-        <canvas class="scope-cv" data-k="cv" title="滚轮缩放 · 拖拽平移 · 双击复位 · Alt+拖拽调垂直偏移 · Shift+拖拽选区测量"></canvas>
+        <canvas class="scope-cv" data-k="cv" title="底部横轴滚轮缩放时基/拖拽平移 · 右侧纵轴滚轮调V/div/拖拽平移 · 双击轴复位 · 通道标签滚轮调V/div"></canvas>
         <div class="scope-flag" data-k="flag" hidden></div>
       </div>
       <div class="scope-meas" data-k="meas" role="table" aria-label="当前窗口统计"></div>
@@ -318,6 +324,7 @@ export function mountScope(el, ctx) {
     }
     if (S.trig.src) set.add(S.trig.src);
     needed = set;
+    stream.channels(set);
     // 不再订阅的通道释放缓冲与派生缓存（删掉的通道/数学通道不再占内存）
     for (const k of [...buf.keys()]) {
       if (!set.has(k)) { buf.delete(k); lastHd.delete(k); unwrapCache.delete(k); }
@@ -327,11 +334,6 @@ export function mountScope(el, ctx) {
   }
 
   // ---------- 数据层 ----------
-  /** 批量裁剪：超过 TRIM_AT 才一次性丢掉最旧部分，回到 MAX_KEEP；平均每点 O(1) */
-  function trim(k) {
-    const arr = buf.get(k);
-    if (arr && arr.length > TRIM_AT) arr.splice(0, arr.length - MAX_KEEP);
-  }
   /** 写入一个采样点；触发源在此做沿检测 */
   function pushPoint(k, t, v, live = true) {
     if (!Number.isFinite(t) || !Number.isFinite(v)) return;
@@ -365,35 +367,28 @@ export function mountScope(el, ctx) {
     // auto：只记触发时刻供竖标记，视口照常跟随实时
   }
 
-  // 显示过的区间保持不变。扩展时窗仅向旧端补历史，实时数据只追加到新端。
   function ingest(k, raw, history) {
-    if (!Array.isArray(raw) || !raw.length) return;
-    let arr = buf.get(k);
-    if (!arr) { arr = []; buf.set(k, arr); }
-    if (history && arr.length) {
-      const start = arr[0].t;
-      const older = [];
-      for (const [t, v] of raw) {
-        if (t >= start) break;
-        if (Number.isFinite(t) && Number.isFinite(v) && (!older.length || t > older.at(-1).t)) older.push({ t, v });
-      }
-      if (older.length) {
-        // concat 一次性拼接，避免 unshift(...older) 展开 2 万个实参
-        const merged = older.concat(arr);
-        arr.length = 0;
-        buf.set(k, merged);
-        arr = merged;
-        trim(k);
-        arr = buf.get(k);
-        bufVersion++;
+    if (!raw?.length || !needed.has(k)) return;
+    const before = buf.get(k) || [];
+    const prev = before.at(-1);
+    const points = mergeSamples(before, raw);
+    const tail = points.at(-1);
+    if (!tail || (points === before && prev === tail)) return;
+    if (points !== before) {
+      unwrapCache.delete(k);
+      statCache.delete(k);
+      if (!frozen) dirty = true;
+    }
+    buf.set(k, points);
+    lastHd.set(k, tail.t);
+    bufVersion++;
+    if (!history && k === S.trig.src && S.run === 'run') {
+      // 只对本次追加的尾部检查触发，保留首包中的真实边沿。
+      const start = prev ? lowerBound(points, prev.t) + 1 : 1;
+      for (let i = start; i < points.length; i++) {
+        detectTrigger(points[i - 1].v, points[i].v, points[i].t);
       }
     }
-    const tail = arr.at(-1)?.t ?? -Infinity;
-    for (const [t, v] of raw) {
-      if (t > tail) pushPoint(k, t, v, Number.isFinite(tail));
-    }
-    const latest = raw.at(-1)[0];
-    if (Number.isFinite(latest)) lastHd.set(k, Math.max(latest, lastHd.get(k) ?? -Infinity));
   }
   async function pullSeries(history) {
     if (!alive) return;
@@ -406,22 +401,23 @@ export function mountScope(el, ctx) {
     let since = null;
     const now = nowSec();
     if (history) {
-      const gapS = hiddenAt ? now - hiddenAt : 0;
+      const gapS = hiddenAt ? Math.max(0, now - hiddenAt) : 0;
       n = Math.max(600, Math.min(MAX_KEEP, Math.ceil((S.span + gapS) * HD_RATE) + 300));
     } else {
       let oldest = now;
       for (const k of keys) oldest = Math.min(oldest, lastHd.get(k) ?? now - 6);
       // 某通道在服务端已停更时 lastHd 会越来越旧：增量最多按 30 s 估算，长缺口交给 backfill
       oldest = Math.max(oldest, now - 30);
-      n = Math.max(200, Math.min(MAX_KEEP, Math.ceil((now - oldest) * HD_RATE) + 100));
+      // 单次增量点数设合理上限，防止单个低频/断流通道把全通道拉取撑大到数万点
+      n = Math.max(160, Math.min(2400, Math.ceil((now - oldest) * HD_RATE) + 120));
       // 服务端按 since 从缓冲尾部向前取，追平后每次只复制新点；ingest 仍按时间戳去重
-      since = oldest;
+      since = Math.max(oldest - 0.25, now - 12);
     }
-    const source = replayId;
+    const source = epoch;
     try {
       const q = since === null ? '' : `&since=${since.toFixed(3)}`;
       const r = await api(`/api/analysis/series?channels=${encodeURIComponent(keys.join(','))}&n=${n}${q}`);
-      if (!alive || replayId !== source) return;
+      if (!alive || epoch !== source || !stream.matches(r)) return;
       if (r?.ok && r.series) {
         for (const k of keys) ingest(k, r.series[k], history);
         lastErr = '';
@@ -430,13 +426,27 @@ export function mountScope(el, ctx) {
   }
   function backfill() {
     lastPull = nowSec();
+    lastSyncPerf = performance.now();
     return pullSeries(true);
   }
   async function hdPull() {
-    if (!document.hidden && onScreen) await pullSeries(false);
+    const replay = ctx.state?.status?.replay;
+    if (!document.hidden && onScreen && !replay?.paused && !replay?.finished) {
+      // WS 流式供数活跃时，HTTP 只做低频对账补漏（不推进流末点，只补齐可能丢失的样本）；流停止时自动全速接管。
+      if (!stream.streaming) await pullSeries(false);
+      else if (performance.now() - lastSyncPerf > STREAM_SYNC_MS) {
+        lastSyncPerf = performance.now();
+        await pullSeries(false);
+      }
+    }
     scheduleHd();
   }
-  function scheduleHd() { if (alive) { clearTimeout(hdTimer); hdTimer = setTimeout(hdPull, HD_MS); } }
+  function scheduleHd() {
+    if (alive) {
+      clearTimeout(hdTimer);
+      hdTimer = setTimeout(hdPull, stream && stream.streaming ? 400 : HD_MS);
+    }
+  }
 
   // ---------- 数学通道 ----------
   const mathCache = new Map();   // key -> {ver, tMin, tMax, data}
@@ -636,7 +646,29 @@ export function mountScope(el, ctx) {
   }
 
   // ---------- 主绘制 ----------
-  const PAD_L = 8, PAD_R = 54, PAD_T = 10, PAD_B = 20;
+  const PAD_L = 8, PAD_R = 58, PAD_T = 12, PAD_B = 22;
+  // 统计缓存：min/max/mean/RMS/频率属于重计算，250 ms 更新一次即可；
+  // 折线绘制只需每帧二分查边界索引，避免高刷新率下对数万点做全量循环统计。
+  const statCache = new Map();
+  function statsCached(key, data, tMin, tMax, nowMs, force) {
+    const hit = statCache.get(key);
+    const win = S.span;
+    if (!force && hit?.st && nowMs - hit.at < MEAS_MS && Math.abs(hit.tMin - tMin) < win * .08) {
+      const st = hit.st;
+      const left = lowerBound(data, tMin), right = rightBound(data, tMax);
+      if (right > left) {
+        st.i0 = left;
+        st.i1 = right;
+        st.tLast = data[right - 1].t;
+        st.tFirst = data[left].t;
+        return st;
+      }
+    }
+    const st = statsOf(data, tMin, tMax);
+    statCache.set(key, { st, at: nowMs, tMin });
+    return st;
+  }
+
   function draw() {
     const t0 = performance.now();
     const tMax = S.tEnd ?? nowSec();
@@ -646,10 +678,12 @@ export function mountScope(el, ctx) {
 
     // 每通道数据 + 统计 + 量程
     const items = [];
+    const nowNeedsStats = t0 - lastMeas >= MEAS_MS;
     for (let i = 0; i < vis.length; i++) {
       const ch = vis[i];
       const data = chanData(ch, tMin, tMax);
-      const st = statsOf(data, tMin, tMax);
+      const needScale = ch.vert === 'auto' && !scales.has(ch);
+      const st = statsCached(ch.key, data, tMin, tMax, t0, needScale || S.tEnd !== drawnEnd || S.span !== drawnSpan || nowNeedsStats);
       const r = rangeOf(ch, st);
       const m = chanMeta(ch);
       const mean = scales.get(ch)?.baseline || 0;
@@ -671,8 +705,10 @@ export function mountScope(el, ctx) {
       items.push({ ch, data, st, r, m, color: colorOf(S.chans.indexOf(ch)), mean, current, useSnap,
         stale: stale || (live && !useSnap && !!st && tMax - st.tLast > 2), clipped });
     }
-    // 先稳定统计行数再量取画布，避免切换通道时首帧仍用旧高度投影。
+    // 先稳定统计行数再量取画布（统计表行高固定，文本增量写不重排），避免首帧统计表撑高导致画布高度突变、曲线跳动。
     const now = performance.now();
+    updateChips(items);
+    if (items.some(it => it.st && !chips.get(it.ch)?.hasScale)) refreshBadges();
     if (dirty || now - lastMeas > MEAS_MS || S.tEnd !== drawnEnd || S.span !== drawnSpan || (S.tEnd !== null && bufVersion !== drawnVersion)) {
       lastMeas = now; updateMeas(items);
     }
@@ -689,6 +725,7 @@ export function mountScope(el, ctx) {
       const bh = (ph - gap * (items.length - 1)) / items.length;
       for (let i = 0; i < items.length; i++) bands.push({ y: y0 + i * (bh + gap), h: bh });
     }
+    lastBandGeom = bands.length ? bands : [{ y: y0, h: ph }];
     // 网格缓存
     // 网格缓存键含像素比（设备像素比 × 界面缩放）：拖到另一块屏或调缩放后重建，不发虚
     const gk = `${w}x${h}|${pxScale}|${document.documentElement.dataset.theme}|${S.mode}|${bands.length}`;
@@ -774,14 +811,25 @@ export function mountScope(el, ctx) {
       if (height < 18) continue;
       c.fillStyle = it.color;
       const x = x0 + pw + 5;
-      if (!bands.length) c.fillText(it.m.label + ' ' + it.m.unit, x, 9, PAD_R - 6);
-      const divisions = height >= 105 ? 4 : height >= 50 ? 2 : 1;
-      for (let j = 0; j <= divisions; j++) {
-        const value = it.r.hi - (it.r.hi - it.r.lo) * j / divisions;
-        const y = top + height * j / divisions;
-        // 只对刻度舍去相对满量程极小的浮点尾数，不改动采样与导出精度。
-        const tick = Math.abs(value) < (it.r.hi - it.r.lo) * 1e-5 ? 0 : value;
-        c.fillText(fmtNum(tick), x, clamp(y + 3, top + 10, top + height - 1), PAD_R - 7);
+      if (!bands.length) c.fillText(it.m.label + ' ' + it.m.unit, x, 10, PAD_R - 6);
+      // 1-2-5 标准刻度：按满量程选出整倍数刻度，替代非整数等分小数，工程读数更直观。
+      const rangeV = Math.max(1e-9, it.r.hi - it.r.lo);
+      const rawStep = rangeV / (height >= 105 ? 4 : height >= 50 ? 2 : 1);
+      const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+      const norm = rawStep / mag;
+      const niceStep = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+      const firstTick = Math.ceil(it.r.lo / niceStep - 1e-9) * niceStep;
+      c.font = '11px "Cascadia Mono",Consolas,monospace';
+      for (let v = firstTick, guard = 0; v <= it.r.hi + niceStep * 1e-6 && guard < 12; v += niceStep, guard++) {
+        const value = Math.abs(v) < niceStep * 1e-6 ? 0 : v;
+        const y = top + height - (value - it.r.lo) / rangeV * height;
+        if (y < top + 8 || y > top + height - 1) continue;
+        c.strokeStyle = it.color;
+        c.globalAlpha = 0.65;
+        c.beginPath(); c.moveTo(x - 4, y); c.lineTo(x, y); c.stroke();
+        c.globalAlpha = 1;
+        c.fillStyle = it.color;
+        c.fillText(fmtNum(value), x, y, PAD_R - 6);
       }
     }
 
@@ -824,13 +872,13 @@ export function mountScope(el, ctx) {
       : S.waitTrig ? '等待触发'
       : staleCount ? `${staleCount} 路过期`
       : clipped ? `${clipped} 路超量程` : '';
-    flag.hidden = !flagTxt;
+    if (flag.hidden !== !flagTxt) flag.hidden = !flagTxt;
     setText(flag, flagTxt);
     flag.classList.toggle('hold', S.run === 'hold');
-    cv.dataset.span = S.span.toFixed(2);
-    cv.dataset.live = S.tEnd === null ? '1' : '0';
-    cv.dataset.mode = S.mode;
-    cv.dataset.run = S.run;
+    if (S.span !== drawnSpan) cv.dataset.span = S.span.toFixed(2);
+    if (S.tEnd !== drawnEnd) cv.dataset.live = S.tEnd === null ? '1' : '0';
+    if (cv.dataset.mode !== S.mode) cv.dataset.mode = S.mode;
+    if (cv.dataset.run !== S.run) cv.dataset.run = S.run;
 
     // 帧耗时自测
     const dt = performance.now() - t0;
@@ -880,18 +928,27 @@ export function mountScope(el, ctx) {
       setText(row.max, st ? fmtNum(ac ? st.max - mean : st.max) : '—');
       setText(row.mean, st ? fmtNum(st.mean - mean) : '—');
       const chip = chips.get(it.ch);
-      if (chip) {
-        const value = it.current === null ? null : it.current - (ac ? mean : 0);
-        const state = it.stale ? 'stale' : value === null ? 'empty' : it.clipped ? 'clip' : 'ok';
-        const text = it.stale ? '已过期' : value === null ? '暂无' : `${fmtNum(value)}${it.m.unit}`;
-        if (chip.el.dataset.state !== state) chip.el.dataset.state = state;
-        setText(chip.value, text);
-        chip.value.title = value === null ? '当前窗口没有样本' : `${it.stale ? '上次' : it.useSnap ? '快照' : '窗末'} ${value} ${it.m.unit} · ${st?.n ?? 0} 点`;
-        row.el.classList.toggle('sc-old', it.stale);
-      }
+      if (chip) row.el.classList.toggle('sc-old', it.stale);
       setText(row.rms, st ? fmtNum(ac ? Math.sqrt(Math.max(0, st.rms * st.rms - 2 * mean * st.mean + mean * mean)) : st.rms) : '—');
       setText(row.pp, st ? fmtNum(st.pp) : '—');
       setText(row.freq, st && st.freq !== null ? st.freq.toFixed(2) + 'Hz' : '—');
+    }
+  }
+
+  /** 每次绘制调用：只更新通道标签上的实时数值与状态徽标（O(通道数)，DOM 差异写） */
+  function updateChips(items) {
+    for (const it of items) {
+      const chip = chips.get(it.ch);
+      if (!chip) continue;
+      const ac = it.ch.ac, mean = it.mean;
+      const value = it.current === null ? null : it.current - (ac ? mean : 0);
+      const state = it.stale ? 'stale' : value === null ? 'empty' : it.clipped ? 'clip' : 'ok';
+      const text = it.stale ? '已过期' : value === null ? '暂无' : `${fmtNum(value)}${it.m.unit}`;
+      if (chip.el.dataset.state !== state) chip.el.dataset.state = state;
+      setText(chip.value, text);
+      const tip = value === null ? '当前窗口没有样本'
+        : `${it.stale ? '上次' : it.useSnap ? '最新' : '窗末'} ${value} ${it.m.unit} · 滚轮调整每格量程`;
+      if (chip.value.title !== tip) chip.value.title = tip;
     }
   }
 
@@ -929,7 +986,11 @@ export function mountScope(el, ctx) {
       if (!chip) continue;
       chip.classList.toggle('off', !ch.on);
       const b = chip.querySelector('[data-k=badge]');
-      setText(b, ch.vert === 'auto' ? '定标' : fmtVdiv(ch.vert));
+      if (chips.has(ch)) chips.get(ch).hasScale = scales.has(ch) || ch.vert !== 'auto';
+      if (ch.vert === 'auto') {
+        const sc = scales.get(ch);
+        setText(b, sc ? fmtVdiv(sc.half / 4) : '定标');
+      } else setText(b, fmtVdiv(ch.vert));
       let ac = chip.querySelector('.sc-ac');
       if (ch.ac && !ac) { ac = document.createElement('span'); ac.className = 'sc-ac'; ac.textContent = 'AC'; chip.appendChild(ac); }
       if (!ch.ac && ac) ac.remove();
@@ -975,20 +1036,7 @@ export function mountScope(el, ctx) {
       const a = b.dataset.a;
       if (a === 'auto') { ch.vert = 'auto'; ch.offset = 0; scales.delete(ch); }
       else if (a === 'vdp' || a === 'vdn') {
-        // auto → 手动：先按当前自动量程的 1/8 吸附到最近 1-2-5 档，再步进
-        if (ch.vert === 'auto') {
-          const tMax = S.tEnd ?? nowSec(), tMin = tMax - S.span;
-          const st = statsOf(chanData(ch, tMin, tMax), tMin, tMax);
-          const r = rangeOf(ch, st);
-          const target = Math.max(1e-3, (r.hi - r.lo) / 8);
-          let best = 0;
-          for (let i = 1; i < VDIVS.length; i++) if (Math.abs(VDIVS[i] - target) < Math.abs(VDIVS[best] - target)) best = i;
-          ch.vert = VDIVS[best];
-        }
-        let idx = VDIVS.findIndex((v) => Math.abs(v - ch.vert) < v * 1e-6);
-        if (idx < 0) idx = VDIVS.findIndex((v) => v >= ch.vert);
-        idx = clamp(idx + (a === 'vdp' ? 1 : -1), 0, VDIVS.length - 1);
-        ch.vert = VDIVS[idx];
+        stepVdiv(ch, a === 'vdp' ? 1 : -1);
       } else if (a === 'ac') { ch.ac = !ch.ac; scales.delete(ch); }
       else if (a === 'unwrap') { ch.unwrap = !ch.unwrap; scales.delete(ch); unwrapCache.delete(ch.key); }
       else if (a === 'off0') ch.offset = 0;
@@ -1235,17 +1283,99 @@ export function mountScope(el, ctx) {
     else S.tEnd = end;
     syncTb(); save();
   }
-  cv.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    const z = getUiScale();
+  /** 依据鼠标在画布中的位置区分：底部横轴 / 右侧纵轴 / 绘图区内部 */
+  function zoneOf(clientX, clientY) {
     const r = cv.getBoundingClientRect();
-    const frac = clamp((ev.clientX - r.left) / z - PAD_L, 0, plotW()) / plotW();
-    zoomAt(frac, Math.exp(ev.deltaY * 0.0016));
+    const px = (clientX - r.left) * cv.clientWidth / r.width;
+    const py = (clientY - r.top) * cv.clientHeight / r.height;
+    const x0 = PAD_L, y0 = PAD_T;
+    const pw = plotW();
+    const ph = Math.max(20, cv.clientHeight - PAD_T - PAD_B);
+    if (py >= y0 + ph) return { zone: 'x', px, py, x0, y0, pw, ph };
+    if (px >= x0 + pw) return { zone: 'y', px, py, x0, y0, pw, ph };
+    return { zone: 'plot', px, py, x0, y0, pw, ph };
+  }
+
+  /** 分轨模式按鼠标纵坐标找所在轨道通道；叠加模式优先用聚焦通道，否则返回全部可见通道 */
+  function verticalTargets(py, bandGeom) {
+    const vis = visChans();
+    if (S.mode === 'split') {
+      for (let i = 0; i < bandGeom.length; i++) {
+        const b = bandGeom[i];
+        if (py >= b.y - 2 && py <= b.y + b.h + 2 && vis[i]) return [vis[i]];
+      }
+      return vis.length ? [vis[vis.length - 1]] : [];
+    }
+    if (focus && focus.on) return [focus];
+    return vis;
+  }
+
+  /** 把某通道的 V/div 沿 1-2-5 档位步进 direction（-1 放大波形/减小V/div，+1 缩小波形/增大V/div） */
+  function stepVdiv(ch, direction, steps = 1, fraction = .5) {
+    const range = rangeOf(ch, null);
+    let cur = ch.vert;
+    if (cur === 'auto') {
+      const tMax = S.tEnd ?? nowSec(), tMin = tMax - S.span;
+      const st = statsOf(chanData(ch, tMin, tMax), tMin, tMax);
+      const r = rangeOf(ch, st);
+      cur = Math.max(1e-4, (r.hi - r.lo) / 8);
+    }
+    let best = 0, bestRel = Infinity;
+    for (let i = 0; i < VDIVS.length; i++) {
+      const rel = Math.abs(Math.log(VDIVS[i] / cur));
+      if (rel < bestRel) { bestRel = rel; best = i; }
+    }
+    const idx = clamp(best + direction * Math.max(1, Math.min(4, steps)), 0, VDIVS.length - 1);
+    ch.vert = VDIVS[idx];
+    // @formula 锚点值 = lo + 比例 × 量程。换档后反算中心，保持指针下的值不动。
+    // @ref rangeOf，纵轴从下到上取 0..1。
+    const anchor = range.lo + fraction * (range.hi - range.lo);
+    ch.offset = anchor + (.5 - fraction) * ch.vert * 8;
+  }
+
+  let wheelYAcc = 0, lastWheel = 0, lastTrack = null;
+  cv.addEventListener('wheel', (ev) => {
+    const delta = wheelPixels(ev);
+    if (!delta) return;
+    ev.preventDefault();
+    const { zone, px, py, pw } = zoneOf(ev.clientX, ev.clientY);
+    if (zone === 'y' || (zone === 'plot' && ev.ctrlKey)) {
+      const targets = verticalTargets(py, lastBandGeom);
+      if (!targets.length) return;
+      const now = performance.now();
+      if (now - lastWheel > 180 || lastTrack !== targets[0] || delta * wheelYAcc < 0) wheelYAcc = 0;
+      lastTrack = targets[0];
+      lastWheel = now;
+      wheelYAcc += delta;
+      if (Math.abs(wheelYAcc) < 16) return;
+      const band = lastBandGeom[S.mode === 'split' ? visChans().indexOf(targets[0]) : 0];
+      const fraction = band ? clamp(1 - (py - band.y) / band.h, 0, 1) : .5;
+      for (const ch of targets) stepVdiv(ch, Math.sign(wheelYAcc), 1, fraction);
+      wheelYAcc = 0;
+      refreshBadges(); save(); dirty = true;
+      return;
+    }
+    zoomAt(clamp((px - PAD_L) / pw, 0, 1), Math.exp(delta * .0015));
   }, { passive: false });
 
+  let lastBandGeom = [];
+
   const pts = new Map();
-  let panBase = null, pinchBase = null, altDrag = null;
+  let panBase = null, pinchBase = null, altDrag = null, axisYDrag = null;
   cv.addEventListener('pointerdown', (ev) => {
+    const zZone = zoneOf(ev.clientX, ev.clientY);
+    // 右侧纵轴按住拖拽：直接平移目标通道的垂直偏移（与滚轮缩放配套）
+    if (zZone.zone === 'y' && ev.button === 0 && !ev.shiftKey && !ev.altKey) {
+      const targets = verticalTargets(zZone.py, lastBandGeom);
+      if (!targets.length) return;
+      cv.setPointerCapture(ev.pointerId);
+      axisYDrag = {
+        id: ev.pointerId, y0: ev.clientY, x0: ev.clientX,
+        items: targets.map(ch => ({ ch, off0: ch.offset, fullSpan: currentRangeSpan(ch) })),
+      };
+      cv.style.cursor = 'ns-resize';
+      return;
+    }
     if (ev.altKey) {
       // Alt+拖拽：调指针下最近曲线的垂直偏移
       const z = getUiScale();
@@ -1293,8 +1423,29 @@ export function mountScope(el, ctx) {
       panBase = null;
     }
   });
+  function currentRangeSpan(ch) {
+    const tMax = S.tEnd ?? nowSec(), tMin = tMax - S.span;
+    const st = statsOf(chanData(ch, tMin, tMax), tMin, tMax);
+    const r = rangeOf(ch, st);
+    return Math.max(1e-6, r.hi - r.lo);
+  }
+
   cv.addEventListener('pointermove', (ev) => {
     const z = getUiScale();
+    if (axisYDrag && ev.pointerId === axisYDrag.id) {
+      const dy = (ev.clientY - axisYDrag.y0) / z;
+      const bh = Math.max(20, (cv.clientHeight - PAD_T - PAD_B) / Math.max(1, S.mode === 'split' ? visChans().length : 1));
+      for (const it of axisYDrag.items) {
+        // 拖动方向与曲线一致：鼠标往下，曲线下移（量程中心增大）
+        it.ch.offset = it.off0 + dy / bh * it.fullSpan;
+      }
+      refreshBadges(); dirty = true;
+      return;
+    }
+    if (!pts.size && !altDrag && !axisYDrag) {
+      const zz = zoneOf(ev.clientX, ev.clientY);
+      cv.style.cursor = zz.zone === 'x' ? 'ew-resize' : zz.zone === 'y' ? 'ns-resize' : 'grab';
+    }
     if (altDrag && ev.pointerId === altDrag.id) {
       const dy = (ev.clientY - altDrag.y0) / z;
       altDrag.ch.offset = altDrag.off0 - dy / altDrag.bandH * (altDrag.r.hi - altDrag.r.lo);
@@ -1321,6 +1472,11 @@ export function mountScope(el, ctx) {
     }
   });
   const dropPoint = (ev) => {
+    if (axisYDrag && ev.pointerId === axisYDrag.id) {
+      axisYDrag = null; save(); dirty = true;
+      cv.style.cursor = 'ns-resize';
+      return;
+    }
     if (altDrag && ev.pointerId === altDrag.id) { altDrag = null; save(); return; }
     pts.delete(ev.pointerId);
     if (pts.size < 2) pinchBase = null;
@@ -1329,13 +1485,43 @@ export function mountScope(el, ctx) {
   };
   cv.addEventListener('pointerup', dropPoint);
   cv.addEventListener('pointercancel', dropPoint);
-  cv.addEventListener('dblclick', () => {
+  cv.addEventListener('dblclick', (ev) => {
+    const zz = zoneOf(ev.clientX, ev.clientY);
+    if (zz.zone === 'x') {
+      // 双击横轴：回到实时跟随（保留当前时基）
+      frozen = null;
+      S.tEnd = null;
+      if (S.run === 'hold') S.run = 'run';
+      S.waitTrig = false;
+      dirty = true; syncRunBtns(); save(); backfill();
+      return;
+    }
+    if (zz.zone === 'y') {
+      // 双击纵轴：目标通道恢复自动定标与零偏移
+      const targets = verticalTargets(zz.py, lastBandGeom);
+      for (const ch of targets) { ch.vert = 'auto'; ch.offset = 0; scales.delete(ch); statCache.clear(); }
+      refreshBadges(); save(); dirty = true;
+      return;
+    }
     frozen = null;
     S.span = 10; S.tEnd = null;
     if (S.run === 'hold') S.run = 'run';
     S.waitTrig = false;
+    statCache.clear();
     syncTb(); syncRunBtns(); save(); backfill();
   });
+
+  // 在通道标签上直接滚轮也能调整该通道 V/div
+  desk.addEventListener('wheel', (ev) => {
+    const chip = ev.target.closest('.sc-chip');
+    if (!chip) return;
+    const ch = S.chans.find(c => c.key === chip.dataset.key);
+    if (!ch) return;
+    ev.preventDefault();
+    const delta = wheelPixels(ev);
+    if (delta) stepVdiv(ch, Math.sign(delta));
+    refreshBadges(); save(); dirty = true;
+  }, { passive: false });
 
   // ---------- 导出 ----------
   function exportPng() {
@@ -1388,7 +1574,7 @@ export function mountScope(el, ctx) {
   const onVis = () => {
     if (document.hidden) { hiddenAt = nowSec(); return; }
     dirty = true;
-    if (hiddenAt) { backfill().finally(() => { hiddenAt = 0; }); }
+    hiddenAt = 0;
   };
   document.addEventListener('visibilitychange', onVis);
 
@@ -1399,6 +1585,7 @@ export function mountScope(el, ctx) {
       const vis = entries.some((e) => e.isIntersecting);
       if (vis && !onScreen) { dirty = true; }
       onScreen = vis;
+      stream.visible(vis);
     });
     io.observe(cv);
   }
@@ -1410,11 +1597,12 @@ export function mountScope(el, ctx) {
     if (!alive) return;
     const replay = msg.status?.replay;
     const source = replay?.on ? replay.id ?? 'replay' : null;
-    const stamp = msg.telemetry?.replay?.t_ms;
-    // hist_series 的秒数保留三位小数，向上取整的末点也属于当前快照。
-    replayTime = replay?.on && Number.isFinite(stamp) ? Math.max(stamp, Math.round(stamp)) / 1000 : null;
-    if (source !== replayId) {
+    if (source !== replayId || generation !== msg.status?.wave_gen) {
       replayId = source;
+      generation = msg.status?.wave_gen;
+      epoch++;
+      stream.clear();
+      statCache.clear();
       frozen = null;
       buf.clear();
       lastHd.clear();
@@ -1428,7 +1616,12 @@ export function mountScope(el, ctx) {
       dirty = true;
       backfill();
     }
-    if (replay?.on) return;
+    if (replay?.on) {
+      for (const k of Object.keys(msg.telemetry?.replay || {})) {
+        if (!known.has(k)) known.set(k, {key: k, label: k, unit: '', group: '回放'});
+      }
+      return;
+    }
     const flat = flattenTele(msg.telemetry);
     // 动态发现新通道：desk 候选与订阅同步扩展
     let discovered = false;
@@ -1439,14 +1632,13 @@ export function mountScope(el, ctx) {
     // 实时兜底点：时间戳 = 该帧的服务端时刻（本拍 ts − 帧龄），同一帧重复出现时被「时间必须前进」丢弃。
     // 高密度序列 1.2 s 内有更新时不写，避免两路时间戳交错。
     const ts = ctx.state.tickTs ?? nowSec();
-    if (S.tEnd === null) lastMeas = -Infinity;
     for (const k of needed) {
       if (!(k in flat)) continue;
       const f = flat[k].func;
       if (isStale(f)) continue;   // 过期帧不再当新样本写入
       const t = frameTime(ctx.state, f);
       if (t > (latest.get(k)?.t ?? -Infinity)) latest.set(k, { t, v: flat[k].v });
-      if (ts - (lastHd.get(k) ?? -Infinity) <= 1.2) continue;
+      if (generation != null || ts - (lastHd.get(k) ?? -Infinity) <= 1.2) continue;
       pushPoint(k, t, flat[k].v);
     }
     if (discovered && !pop.hidden && popAnchor && popAnchor.dataset.k === 'add') openPicker(popAnchor);
@@ -1463,26 +1655,30 @@ export function mountScope(el, ctx) {
 
   // ---------- rAF 渲染循环 ----------
   // 只在以下情况重绘：数据版本变化、交互/布局/主题置脏、或实时跟随时间轴需要前移。
-  // 实时跟随限 30 fps；冻结（HOLD/平移离开实时）且无变化时完全不画。
-  function frame() {
+  function frame(ts = performance.now()) {
     if (!alive) return;
     raf = requestAnimationFrame(frame);
     if (document.hidden || !onScreen) return;
-    // 视窗（右端时刻、时基）变化必须重绘：平移、缩放、触发定位都会改它，不一定经过置脏
+    const batch = stream.take();
+    if (batch) for (const [key, rows] of Object.entries(batch)) ingest(key, rows, false);
     const viewChanged = S.tEnd !== drawnEnd || S.span !== drawnSpan;
-    if (!dirty && !viewChanged) {
-      const live = S.tEnd === null;
-      // 无交互时：有新数据或实时跟随才画，且两帧间隔不小于 LIVE_FRAME_MS
-      if (!live && (frozen || bufVersion === drawnVersion)) return;
-      if (performance.now() - lastDraw < LIVE_FRAME_MS) return;
+    if (!dirty && !viewChanged && !xh?.dragging) {
+      if (frozen) return;
+      if (S.tEnd !== null && drawnVersion === bufVersion) return;
+      const replay = ctx.state?.status?.replay;
+      if (drawnVersion === bufVersion && (replay?.paused || replay?.finished)) return;
+      if (drawnVersion === bufVersion && ts - lastDraw < 12) return;
+      if (drawnVersion === bufVersion && !S.tEnd && !stream.streaming &&
+          nowSec() - (ctx.state?.tickTs || 0) > 2.2 && ts - lastDraw < 250) return;
     }
     draw();
-    syncTb();
+    if (viewChanged) syncTb();
   }
 
   // ---------- 验收/调试钩子 ----------
   window.__linkhubScope = {
     S, buf, pushPoint, backfill,
+    stream: () => ({ streaming: stream?.streaming ?? false }),
     perf: () => ({ p95: perf.p95, p50: perf.p50, n: perf.n, last: perf.last }),
     stats: () => {
       const tMax = S.tEnd ?? nowSec(), tMin = tMax - S.span;
@@ -1525,6 +1721,8 @@ export function mountScope(el, ctx) {
     io?.disconnect();
     ro.disconnect();
     clearTimeout(hdTimer); clearTimeout(backfillTimer); clearTimeout(saveTimer);
+    stream.destroy();
+    statCache.clear();
     cancelAnimationFrame(raf);
     closePop();
     buf.clear(); mathCache.clear(); unwrapCache.clear();
