@@ -214,7 +214,7 @@ export function mountScope(el, ctx) {
   // 手动冻结保留独立的数组视图；采样点插入后不可变。单次触发仍要等后半窗到齐。
   let frozen = null;
   const displayBuffer = key => (S.run === 'hold' && frozen ? frozen : buf).get(key) || [];
-  let replayId = null;
+  let replayId = null, replayStopped = false;
   const stream = createWaveStream(ctx, () => backfill());
   const nowSec = () => {
     const time = stream.now();
@@ -720,7 +720,9 @@ export function mountScope(el, ctx) {
 
     // 每通道数据 + 统计 + 量程
     const items = [];
-    const nowNeedsStats = t0 - lastMeas >= MEAS_MS;
+    // 暂停或播完后不会再靠下一个实时帧追平统计。首轮数据、单步和迟到的历史回填应同帧更新。
+    const finalStats = replayStopped && bufVersion !== drawnVersion;
+    const nowNeedsStats = finalStats || t0 - lastMeas >= MEAS_MS;
     for (let i = 0; i < vis.length; i++) {
       const ch = vis[i];
       const data = chanData(ch, tMin, tMax);
@@ -751,7 +753,7 @@ export function mountScope(el, ctx) {
     const now = performance.now();
     updateChips(items);
     if (items.some(it => it.st && !chips.get(it.ch)?.hasScale)) refreshBadges();
-    if (dirty || now - lastMeas > MEAS_MS || S.tEnd !== drawnEnd || S.span !== drawnSpan || (S.tEnd !== null && bufVersion !== drawnVersion)) {
+    if (dirty || nowNeedsStats || S.tEnd !== drawnEnd || S.span !== drawnSpan || (S.tEnd !== null && bufVersion !== drawnVersion)) {
       lastMeas = now; updateMeas(items);
     }
     const { c, w, h, k: pxScale } = fitCanvas(cv);
@@ -1641,6 +1643,12 @@ export function mountScope(el, ctx) {
     if (!alive) return;
     const replay = msg.status?.replay;
     const source = replay?.on ? replay.id ?? 'replay' : null;
+    const stopped = !!(replay?.on && (replay.paused || replay.finished));
+    if (stopped !== replayStopped) {
+      replayStopped = stopped;
+      if (stopped) lastMeas = -Infinity;
+      dirty = true;
+    }
     const row = msg.telemetry?.replay || {};
     const isTask = !!replay?.on && ('phase' in row && 'target_n_m' in row && 'target_e_m' in row && 'n_m' in row ||
       source === replayId && taskCsv); // 同一轨迹的空白行不撤掉标签

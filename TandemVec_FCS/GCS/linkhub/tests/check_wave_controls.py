@@ -74,6 +74,11 @@ class Controls(LinkHubServerTest):
                 heading.click()
                 self.assertGreater(page.locator('.sc-pick').evaluate('el=>el.scrollTop'),0)
                 expect(heading).to_be_in_viewport()
+                # 将首屏历史回填压在统计节流窗口内，又晚于首轮空画布和 ResizeObserver。
+                def slow_history(route):
+                    time.sleep(.09)
+                    route.fallback()
+                page.route('**/api/analysis/series?**', slow_history)
                 page.evaluate('finishWaveTest()')
                 page.reload();open_scope()
                 expect(page.locator('[data-key=mission_heading_deg] .sc-name')).to_have_text('任务机头航向')
@@ -83,6 +88,16 @@ class Controls(LinkHubServerTest):
                 self.assertEqual(page.evaluate('window.__linkhubScope.buf.get("mission_heading_deg")?.length'),4)
                 self.assertEqual(page.evaluate('window.__linkhubScope.stats().find(x=>x.key==="mission_heading_deg").st.pp'),3)
                 self.assertEqual([x[1] for x in link.hist_raw('mission_heading_deg')],[358,359,0,1])
+                # 暂停定位时第一条快照先到，历史请求稍后才到。表格和曲线应一起收敛，随后停止重绘。
+                state=link.replay_state()
+                link.replay_control(state['id'],position_ms=200,paused=True)
+                expect(stats.locator('[data-m=pp]')).to_have_text('2.00')
+                page.wait_for_timeout(360)
+                painted=page.evaluate('window.__linkhubScope.perf().n')
+                page.wait_for_timeout(360)
+                self.assertEqual(page.evaluate('window.__linkhubScope.perf().n'),painted)
+                link.replay_control(state['id'],step=1)
+                expect(stats.locator('[data-m=pp]')).to_have_text('3.00')
                 link.replay_stop();replay(route)
                 page.locator('.sc-add').click();expect(choice('phase')).to_have_text('任务阶段')
                 choice('phase').click()
