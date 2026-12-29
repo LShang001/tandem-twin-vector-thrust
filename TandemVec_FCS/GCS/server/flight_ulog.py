@@ -16,8 +16,83 @@ import struct
 
 PORTS = (1, 2, 3, 4, 7)
 FLIGHT = 'unignc_flight'
-REPLAY_TOPICS = (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',
+# 逐帧遥测使用独立主题，保留不同功能码各自的频率。记录端与回放端共享同一份定义。
+TELEMETRY_FIELDS = {
+    0x01: 'acc_x_ms2 acc_y_ms2 acc_z_ms2 gyro_x_dps gyro_y_dps gyro_z_dps shock',
+    0x02: ('mag_x_ut mag_y_ut mag_z_ut mag_norm_ut temp_c mag_present mag_cal_valid '
+           'mag_ref_valid mag_data_fresh mag_fused_recent mag_init_done mag_sta'),
+    0x03: 'roll_deg pitch_deg heading_deg fusion_sta deta100_online',
+    0x04: 'qw qx qy qz quat_fusion_sta',
+    0x05: 'alt_bar_m alt_add_m alt_fu_m alt_sta',
+    0x06: 'flight_mode unlocked mode_cid mode_cmd0 mode_cmd1',
+    0x07: 'vel_n_ms vel_e_ms vel_up_ms',
+    0x08: 'rel_n_m rel_e_m rel_h_m',
+    0x0a: 'target_roll_deg target_pitch_deg target_yaw_rate_dps',
+    0x0b: 'target_vx_ms target_vy_ms target_vz_ms',
+    0x0d: 'bat_voltage_v bat_current_a p1_mpa p2_mpa power_state',
+    0x20: ' '.join(f'output{i}_raw' for i in range(1, 9)),  # 单位为 0.01%，不是脉宽
+    0x21: 'ctrl_roll ctrl_pitch ctrl_yaw ctrl_thr_pct ctrl_roll_dps2 ctrl_pitch_dps2 ctrl_yaw_dps2',
+    0x30: ('gps_fix gps_sats gps_lon gps_lat gps_alt_m gps_vel_n gps_vel_e gps_vel_d '
+           'gps_pdop gps_sacc gps_vacc'),
+    0x40: ' '.join(f'rc{i}' for i in range(1, 11)),
+    # 机型相关的 0xF1 保存原载荷，不给通用机型假定摆角或差速含义。
+    0xf1: ' '.join(f'f1_byte{i}' for i in range(12)),
+    0xf4: ('imu_rate_hz imu_prof_total_us imu_prof_mag_us imu_prof_madg_us imu_prof_pre_us '
+           'imu_prof_delta_us imu_prof_spi_us imu_ring_drop imu_isr_empty'),
+    0xf5: 'link_seq link_uptime_ms ano_skip ano_proto_drop mav_skip nav_gap_ms imu_ring_drop imu_isr_empty',
+    0xe3: 'dev_id hw_ver sw_ver bl_ver pt_ver',
+}
+TELEMETRY_TOPICS = tuple(f'linkhub_{code:02x}' for code in TELEMETRY_FIELDS)
+REPLAY_TOPICS = TELEMETRY_TOPICS + (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',
                  'vehicle_local_position', 'battery_status', 'actuator_outputs')
+
+
+class TelemetryULog:
+    """地面接收 ULog v1。单调微秒时标与起录 UTC 分开，不能混用飞控启动时刻。"""
+
+    def __init__(self, stream, protocol, start_us):
+        self.stream = stream
+        self.formats = {}
+        stream.write(b'ULog\x01\x12\x35\x01' + struct.pack('<Q', 0))
+        self._message(b'B', bytes(40))
+        self._info('char[7] sys_name', b'LinkHub')
+        self._info(f'char[{len(protocol)}] linkhub_protocol', protocol.encode('ascii'))
+        self._info('uint64_t linkhub_utc_us', struct.pack('<Q', start_us))
+        self.counters = (self._info('uint64_t linkhub_written', bytes(8)),
+                         self._info('uint64_t linkhub_dropped', bytes(8)),
+                         self._info('uint8_t linkhub_closed', bytes(1)))
+        for code, topic in zip(TELEMETRY_FIELDS, TELEMETRY_TOPICS):
+            keys = TELEMETRY_FIELDS[code].split()
+            fields = ''.join(f'double {name};' for name in keys)
+            self._message(b'F', f'{topic}:uint64_t timestamp;{fields}'.encode('ascii'))
+            self.formats[code] = keys, struct.Struct(f'<HQ{len(keys)}d').pack
+        for code, topic in zip(TELEMETRY_FIELDS, TELEMETRY_TOPICS):
+            self._message(b'A', struct.pack('<BH', 0, code) + topic.encode('ascii'))
+
+    def _message(self, kind, data):
+        self.stream.write(struct.pack('<Hc', len(data), kind) + data)
+
+    def _info(self, key, value):
+        name = key.encode('ascii')
+        self._message(b'I', bytes([len(name)]) + name + value)
+        return self.stream.tell() - len(value)
+
+    def write(self, stamp_us, code, values):
+        keys, pack = self.formats[code]
+        if code == 0x20:
+            row = [values[f'motor_pwm{i}'] for i in range(1, 9)]
+        elif code == 0xf1:
+            row = list(values[:12]) + [math.nan] * (12 - len(values))
+        else:
+            row = [values.get(key, math.nan) for key in keys]
+        self._message(b'D', pack(code, stamp_us, *row))
+
+    def finish(self, written, dropped):
+        # 先刷数据和计数，最后标记收尾。中途断电仍可按未收尾日志打开。
+        for pos, fmt, value in zip(self.counters, ('<Q', '<Q', '<B'), (written, dropped, 1)):
+            self.stream.seek(pos)
+            self.stream.write(struct.pack(fmt, value))
+        self.stream.seek(0, 2)
 
 
 def write_ulog(stream, columns, samples, report):
@@ -92,6 +167,10 @@ def read_topics(path, topics=REPLAY_TOPICS):
         raise ValueError('ULog 文件损坏')
     datasets = {d.name: d.data for d in log.data_list if d.multi_id == 0}
     meta = log.msg_info_dict
+    if meta.get('linkhub_closed') == 1:
+        count = sum(len(datasets[k]['timestamp']) for k in TELEMETRY_TOPICS if k in datasets)
+        if count != meta.get('linkhub_written'):
+            raise ValueError('遥测日志记录数与收尾计数不一致')
     if FLIGHT not in datasets:
         if 'unignc_rows' in meta:
             raise ValueError('缺少 UniGNC 采样主题')
@@ -168,6 +247,11 @@ def inspect_ulog(path):
                   system=str(meta.get('sys_name', '未知'))[:64],
                   software=str(meta.get('ver_sw', ''))[:64],
                   params=len(log.initial_parameters), changes=len(log.changed_parameters))
+    if 'linkhub_closed' in meta:
+        result['telemetry'] = dict(protocol=meta.get('linkhub_protocol'),
+                                   closed=bool(meta['linkhub_closed']),
+                                   rows=sum(t['rows'] for t in times),
+                                   dropped=meta.get('linkhub_dropped') if meta['linkhub_closed'] else None)
     if FLIGHT in datasets:
         data = datasets[FLIGHT]
         seq = data['seq'].astype(np.int64)
@@ -211,6 +295,11 @@ class ULogReplaySource:
             if 'rc_throttle' in data:
                 data['rc3'] = data['rc_throttle']
             sources = [data]
+        elif 'linkhub_closed' in log.msg_info_dict:
+            self.multi_topic = True
+            self.complete = int(bool(log.msg_info_dict['linkhub_closed']) and
+                                not log.msg_info_dict.get('linkhub_dropped'))
+            sources = [datasets[k] for k in TELEMETRY_TOPICS if k in datasets]
         else:
             self.multi_topic = True
             if 'vehicle_attitude' in datasets:

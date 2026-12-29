@@ -34,6 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 import anocom  # noqa: E402
 
 from .mavlink_input import AnoTelemetry, MavlinkStream, PROTOCOLS
+from .recording import Recording
+from .replay import Timeline, check_speed
 
 try:
     import serial
@@ -179,15 +181,13 @@ class LinkCore:
         self._alarm_events: deque[dict] = deque(maxlen=500)
 
         # 记录器（CSV）与回放源。读线程写行、HTTP 线程启停，用独立锁串行化。
+        self._media_lock = threading.RLock()
         self._recorder = None
-        self._rec_lock = threading.Lock()
-        self._rec_last = 0.0          # 上一行写入时刻（秒），按 RECORD_PERIOD_S 限速
-        self._rec_flush_ts = 0.0
+        self._last_record = {}
+        self._rec_last = 0.0
         self._replay = None
         self._replay_thread = None
-        self._replay_cancel = threading.Event()
-        self._replay_speed = 0.5
-        self._replay_id = 0
+        self._playback = threading.Condition()
         self._replay_snap: dict = {}
 
         self._rx_sock = None
@@ -570,7 +570,7 @@ class LinkCore:
         """@brief 10Hz 采样姿态/高度/速度，供前端刷新或重连后回填曲线
 
         @note 同一线程还负责：10 Hz 评估报警（链路断开时没有新帧，只有定时评估
-              才能报「遥测中断」）、30 s 刷新定向广播地址、1 Hz 把 CSV 刷盘。
+              才能报「遥测中断」）、30 s 刷新定向广播地址。
         """
         while not self._stop.is_set():
             time.sleep(0.1)
@@ -578,7 +578,6 @@ class LinkCore:
                 self._refresh_directed()
             if 'alarm' in self.modules and self._replay is None:
                 self._feed_alarms()
-            self._flush_record()
             with self._lock:
                 att = self._latest.get(anocom.FUNC_ATTITUDE_EULER, {})
                 alt = self._latest.get(anocom.FUNC_ALTITUDE_DATA, {})
@@ -591,6 +590,8 @@ class LinkCore:
                 alt_m = alt.get('alt_fu_m')
                 if alt_m is None:
                     alt_m = alt.get('alt_bar_m')
+                if self._replay is not None:
+                    continue
                 self._history.append({
                     'ts': round(time.time(), 3),
                     'roll': att.get('roll_deg'),
@@ -623,6 +624,10 @@ class LinkCore:
                 self._fps_window.append(stamp)
                 if 'mavlink' in self.modules:
                     self._mav_pending.append((kind, bytes(msg.get_msgbuf())))
+        rec = self._recorder
+        if rec is not None and rec.format == 'tlog':
+            for msg in messages:
+                rec.submit(None, bytes(msg.get_msgbuf()))
         frames = []
         if 'monitor' in self.modules:
             for msg in messages:
@@ -683,8 +688,12 @@ class LinkCore:
         if dec:
             if 'monitor' in self.modules and self._replay is None:
                 self._record_hist(dec, ts=now, func=f.func)
-            if 'record' in self.modules:
-                self._write_record(now)
+            rec = self._recorder
+            if rec is not None and 'record' in self.modules:
+                if rec.format == 'ulg':
+                    rec.submit(f.func, f.payload if f.func == anocom.FUNC_ACTUATOR_OUT else dec)
+                elif rec.format == 'csv':
+                    self._write_record(now)
 
     # ---------- 时序缓冲 ----------
     def _record_hist(self, dec: dict, ts: float | None = None, func: int = 0,
@@ -865,168 +874,170 @@ class LinkCore:
 
     # ---------- 记录 ----------
     def _write_record(self, now: float | None = None) -> None:
-        """@brief 按 50 Hz 限速写一行扁平快照，t_ms 为 Unix 毫秒
-
-        @note 回放按 t_ms 还原时间轴，缺 t_ms 的文件无法按原速回放。
-        """
-        if self._recorder is None or self._replay is not None:
+        """@brief 兼容 CSV 快照模式，只采集最近两秒内有效的功能码，逐帧模式独立记录。"""
+        rec = self._recorder
+        if rec is None or rec.format != 'csv':
             return
         now = time.time() if now is None else now
         if now - self._rec_last < RECORD_PERIOD_S:
             return
-        snap = self.flat_snapshot()
-        snap['t_ms'] = round(now * 1000.0, 1)
-        with self._rec_lock:
-            rec = self._recorder
-            if rec is None:
-                return
-            try:
-                rec.write(snap)
-                self._rec_last = now
-            except Exception as exc:
-                with self._lock:
-                    self._last_error = f'CSV 写入失败: {exc}'
-
-    def _flush_record(self) -> None:
-        """@brief 每秒把 CSV 缓冲刷到磁盘，进程被强制结束时最多丢 1 s"""
-        now = time.time()
-        if now - self._rec_flush_ts < 1.0:
-            return
-        self._rec_flush_ts = now
-        with self._rec_lock:
-            f = getattr(self._recorder, '_f', None)
-            if f is not None:
-                try:
-                    f.flush()
-                except Exception:
-                    pass
+        snap = {'t_ms': round(now * 1000.0, 1)}
+        with self._lock:
+            for code in sorted(self._latest):
+                age = now - self._func_rx.get(code, 0)
+                if 0 <= age <= LINK_STALE_MS / 1000:
+                    snap.update(self._latest[code])
+        rec.submit(None, snap)
+        self._rec_last = now
 
     def record_start(self, path: str) -> str:
-        """@brief 开始把遥测快照写 CSV"""
-        from datalog import CsvRecorder
-        if self._board_port:
-            raise RuntimeError('板载日志读取中')
-        self.replay_stop()
-        self.record_stop()
-        rec = CsvRecorder(path)
-        rec.start()
-        with self._rec_lock:
-            self._recorder = rec
+        """@brief 扩展名决定记录格式，重名时返回独占创建的实际路径。"""
+        with self._media_lock, self._serial_write_lock:
+            self._check_idle()
+            if self._replay is not None:
+                raise RuntimeError('请先结束回放再录制实时数据')
             self._rec_last = 0.0
-        return path
+            self._recorder = Recording(Path(path), self.protocol)
+            return str(self._recorder.path)
+
+    def _check_idle(self):
+        if self._board_port or self.mode != 'telemetry':
+            raise RuntimeError('请先退出板载读取或调试模式')
+        if self._recorder is not None:
+            if self._recorder.thread.is_alive():
+                raise RuntimeError('正在录制，请先停止并保存当前记录')
+            self.record_stop()
 
     def record_stop(self) -> None:
-        with self._rec_lock:
+        with self._media_lock:
             rec = self._recorder
-            self._recorder = None
             if rec is not None:
-                try:
-                    rec.stop()
-                except Exception:
-                    pass
+                rec.stop()
+                self._last_record = rec.state()
+                self._recorder = None
 
     def record_state(self) -> dict:
         rec = self._recorder
-        return {'on': bool(rec and getattr(rec, 'active', False)),
-                'file': getattr(rec, 'path', None) if rec else None}
+        if rec is not None:
+            return rec.state()
+        return {'on': False, 'file': None, 'last': self._last_record}
 
     # ---------- 回放 ----------
     def replay_start(self, path: str, speed: float = 0.5) -> dict:
-        """@brief 回放 CSV / tlog / bin：按记录里的原始时间戳把数据灌进时序缓冲
+        """@brief 解析成功才替换当前会话。所有回放数据只进入显示和分析缓冲。"""
+        with self._media_lock:
+            self._check_idle()
+            timeline = Timeline(Path(path), speed)
+            with self._serial_write_lock, self._playback:
+                self._check_idle()
+                self._seek_locked(timeline, 0)
+                self._launch_replay(timeline)
+                return timeline.status()
 
-        @param speed 0=最快（纯灌数据给分析），1.0=原始速率，2.0=两倍
-        @note  回放前清空时序缓冲：不清的话上一段实时数据和这次回放混在
-                同一个缓冲里，频谱与统计结果没有意义。
-        """
-        from datalog import ReplaySource, TlogReplaySource
-        if self._board_port:
-            raise RuntimeError('板载日志读取中')
-        self.replay_stop()
-        self.record_stop()
-        p = Path(path)
-        if not p.is_file():
-            raise RuntimeError(f'文件不存在: {path}')
-        is_tlog = p.suffix.lower() in ('.tlog', '.bin')
-        if p.suffix.lower() == '.ulg':
-            from flight_ulog import ULogReplaySource
-            src = ULogReplaySource(str(p))
-        else:
-            src = TlogReplaySource(str(p)) if is_tlog else ReplaySource(str(p))
-        src.open()
-        self._replay_cancel = threading.Event()
+    def _seek_locked(self, timeline: Timeline, index: int) -> None:
+        # 持有回放条件锁，索引重建期间串口锁仍可用于接收与转发。
+        history, snapshot = timeline.window(index, self._hist_maxlen)
         with self._lock:
-            self._hist.clear()
+            self._hist = history
             self._history.clear()
             self._reset_wave_locked()
-            self._replay = src
-            self._replay_id = time.time_ns()
-        self._replay_speed = max(0.0, min(50.0, float(speed)))
-        self._replay_thread = threading.Thread(
-            target=self._replay_loop, args=(src, self._replay_cancel, self._replay_speed),
-            name='link-replay', daemon=True)
-        self._replay_thread.start()
-        return {'on': True, 'file': p.name, 'speed': self._replay_speed,
-                'complete': getattr(src, 'complete', None)}
+            self._replay = timeline
+            self._replay_snap = snapshot
+            timeline.index = index
+        timeline.reanchor()
+        self._playback.notify_all()
 
-    def replay_stop(self) -> None:
-        self._replay_cancel.set()
-        thread = self._replay_thread
-        if thread is not None:
-            thread.join(timeout=1)
-        with self._lock:
-            if self._replay is not None:
-                self._hist.clear()
-                self._history.clear()
-                self._reset_wave_locked()
-            self._replay = None
-            self._replay_snap = {}
-        self._replay_thread = None
+    def _launch_replay(self, timeline):
+        timeline.exited = False
+        self._replay_thread = threading.Thread(target=self._replay_loop, args=(timeline,),
+                                               name='link-replay', daemon=True)
+        self._replay_thread.start()
+
+    def replay_control(self, session_id: str, *, position_ms=None, speed=None,
+                       paused=None, step=None) -> dict:
+        """@brief 同一次请求可原子地定位、调速、暂停。单步按原始行定位并暂停。"""
+        with self._media_lock, self._playback:
+            timeline = self._replay
+            if timeline is None or timeline.id != session_id:
+                raise RuntimeError('回放已切换，请刷新后重试')
+            if speed is not None:
+                check_speed(speed)
+            if step is not None and (position_ms is not None or step not in (-1, 1)):
+                raise ValueError('单步与定位不能同时操作')
+            index = timeline.index if position_ms is None else timeline.target(position_ms)
+            if step is not None:
+                index = max(0, min(len(timeline.times) - 1, index + step))
+                paused = True
+            if index != timeline.index:
+                self._seek_locked(timeline, index)
+            if speed is not None:
+                timeline.speed = speed
+            if paused is not None:
+                timeline.paused = paused
+            timeline.reanchor()
+            if not timeline.finished and timeline.exited:
+                self._launch_replay(timeline)
+            self._playback.notify_all()
+            return timeline.status()
+
+    def replay_stop(self, session_id=None) -> None:
+        with self._media_lock:
+            with self._playback:
+                if session_id is not None and getattr(self._replay, 'id', None) != session_id:
+                    raise RuntimeError('回放已切换，请刷新后重试')
+                with self._lock:
+                    if self._replay is not None:
+                        self._hist.clear()
+                        self._history.clear()
+                        self._reset_wave_locked()
+                    self._replay = None
+                    self._replay_snap = {}
+                self._playback.notify_all()
+                thread = self._replay_thread
+                self._replay_thread = None
+            if thread:
+                thread.join()
 
     def replay_state(self) -> dict:
-        src = self._replay
-        if src is None:
-            return {'on': False, 'file': None, 'speed': self._replay_speed}
-        prog = {}
-        try:
-            if hasattr(src, 'progress'):
-                prog = src.progress()
-        except Exception:
-            prog = {}
-        thread = self._replay_thread
-        return {'on': True, 'id': str(self._replay_id), 'speed': self._replay_speed, **prog,
-                'finished': thread is not None and not thread.is_alive()}
+        with self._playback:
+            if isinstance(self._replay, Timeline):
+                return self._replay.status()
+            return {'on': self._replay is not None, 'file': None, 'speed': 0.5}
 
-    def _replay_loop(self, src, cancel: threading.Event, speed: float) -> None:
-        t_last = None
+    def _replay_loop(self, timeline: Timeline) -> None:
         try:
-            while not cancel.is_set():
-                row = src.next_row()
-                if row is None:
-                    break
-                t_now = row.get('t_ms')
-                if not isinstance(t_now, (int, float)) or not math.isfinite(t_now):
-                    continue
-                if t_last is not None and speed > 0:
-                    delay = (t_now - t_last) / 1000.0 / max(0.01, speed)
-                    if delay > 0 and cancel.wait(delay):
-                        break
-                if cancel.is_set():
-                    break
-                t_last = t_now
-                snap = {k: v for k, v in row.items() if v is not None}
-                # 记录原始时标，频谱与统计保持原采样间隔。
-                self._record_hist(snap, ts=t_now / 1000.0, func=-1, replay_source=src)
-                with self._lock:
-                    if self._replay is src:
-                        if getattr(src, 'multi_topic', False):
-                            self._replay_snap.update(snap)
+            while True:
+                with self._playback:
+                    if self._replay is not timeline:
+                        return
+                    if timeline.finished:
+                        timeline.exited = True
+                        return
+                    if timeline.paused:
+                        self._playback.wait()
+                        continue
+                    if timeline.speed == 0:
+                        self._seek_locked(timeline, len(timeline.times) - 1)
+                        timeline.exited = True
+                        return
+                    delay = timeline.wait_seconds()
+                    if delay > 0:
+                        self._playback.wait(min(delay, 1))
+                        continue
+                    index = timeline.index + 1
+                    row = timeline.row(index)
+                    self._record_hist(row, ts=row['t_ms'] / 1000, func=-1, replay_source=timeline)
+                    with self._lock:
+                        if timeline.multi:
+                            self._replay_snap.update(row)
                         else:
-                            self._replay_snap = snap
+                            self._replay_snap = row
+                        timeline.index = index
         except Exception as exc:
-            with self._lock:
-                self._last_error = f'回放失败: {exc}'
-        finally:
-            src.close()
+            with self._playback:
+                timeline.error = f'回放失败：{exc}'
+                timeline.paused = True
+                timeline.exited = True
 
     # ---------- 模块开关 ----------
     def set_modules(self, requested: list[str]) -> dict:

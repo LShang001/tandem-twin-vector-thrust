@@ -41,6 +41,11 @@ RECORD_FIELDS = [
     'rc1', 'rc2', 'rc3', 'rc4', 'rc5', 'rc6', 'rc7', 'rc8',
     'p1_mpa', 'p2_mpa', 'bat_voltage_v',
     'gps_fix', 'gps_sats', 'gps_lat', 'gps_lon', 'gps_alt_m',
+    # 尾部追加，保持既有列序。0x20 遥测量是 0.01%，与板载 PWM 脉宽分开。
+    'bat_current_a', 'power_state', 'target_vx_ms', 'target_vy_ms', 'target_vz_ms',
+    'rc9', 'rc10', 'qw', 'qx', 'qy', 'qz', 'mag_x_ut', 'mag_y_ut', 'mag_z_ut',
+    'mag_norm_ut', 'temp_c', 'mag_sta', 'fusion_sta', 'shock', 'alt_sta',
+    *[f'motor_pwm{i}' for i in range(1, 9)],
 ]
 
 
@@ -60,19 +65,29 @@ class CsvRecorder:
     def active(self):
         return self._f is not None
 
-    def start(self):
+    def start(self, *, exclusive=False):
         if self._f:
             return
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self._f = open(self.path, 'w', newline='', encoding='utf-8')
+        self._f = open(self.path, 'x' if exclusive else 'w', newline='', encoding='utf-8')
         self._w = csv.DictWriter(self._f, fieldnames=RECORD_FIELDS,
                                  extrasaction='ignore', restval='')
-        self._w.writeheader()
+        try:
+            self._w.writeheader()
+        except Exception:
+            self.stop()
+            raise
+
+    def flush(self):
+        if self._f:
+            self._f.flush()
 
     def write(self, snap: dict):
         if not self._w:
             return
-        row = {k: _fmt(v) for k, v in snap.items()}
+        # 经纬度保留协议的 1e-7 度分辨率，四位小数会把短距离运动量化成跳变。
+        row = {k: f'{v:.7f}' if k in ('gps_lat', 'gps_lon') and isinstance(v, float)
+               else _fmt(v) for k, v in snap.items()}
         self._w.writerow(row)
 
     def stop(self):
@@ -96,11 +111,11 @@ class TlogReplaySource:
     @details 为什么复用 MavlinkService：回放与实时必须走同一套字段映射，
              否则同一个 .tlog 回放出来的字段名会和实时链路不一致，图上就会出现
              "回放看得到、实时看不到"的诡异现象。
-    @note  tlog 里一条消息不一定产生新快照（比如只更新了 msg_counts），
-           所以 next_row 允许跳过多条；上限 200 条防止空转。
+    @note  LinkHub 多主题回放只取当前消息写入的字段，保留低频通道的实际更新次数。
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, sparse=False):
+        self.multi_topic = sparse
         self.path = str(path)
         self._conn = None
         self._mav = None
@@ -113,26 +128,46 @@ class TlogReplaySource:
             from mavlink_service import MavlinkService
         from pymavlink import mavutil
 
+        if not os.path.isfile(self.path):
+            raise ValueError('未找到遥测文件')
         self._mav = MavlinkService()
         self._conn = mavutil.mavlink_connection(self.path)
 
     def next_row(self):
         if self._conn is None or self._mav is None:
             return None
-        for _ in range(200):
+        while True:
             msg = self._conn.recv_match(blocking=False)
             if msg is None:
                 return None
+            if msg.get_type() == 'BAD_DATA':
+                continue
+            if self.multi_topic:
+                if self._mav.active_sys and msg.get_srcSystem() != self._mav.active_sys:
+                    continue
+                self._mav.snap.clear()
             try:
                 self._mav.feed_message(msg)
             except Exception:
                 continue
             row = dict(self._mav.snap)
+            if self.multi_topic:
+                if 'yaw_deg' in row:
+                    row.setdefault('heading_deg', row['yaw_deg'])
+                if msg.get_type() == 'SYS_STATUS':
+                    if msg.current_battery == -1:
+                        row.pop('bat_current_a', None)
+                    if msg.voltage_battery == 65535:
+                        row.pop('bat_voltage_v', None)
+                if msg.get_type() == 'SERVO_OUTPUT_RAW':
+                    for i in range(1, 17):
+                        value = getattr(msg, f'servo{i}_raw', None)
+                        if value is not None and 0 < value < 65535:
+                            row[f'pwm{msg.port * 8 + i}_us'] = value
             if row:
                 ts = getattr(msg, '_timestamp', None)
-                row['t_ms'] = (ts * 1000.0) if ts else (time.time() * 1000.0)
+                row['t_ms'] = ts * 1000.0 if ts is not None else time.time() * 1000.0
                 return row
-        return None
 
     def progress(self):
         """@brief 进度：tlog 是流式读取，没有可靠总行数，用文件读取位置估算
@@ -175,7 +210,8 @@ def list_recordings(dir_path, extensions=('.csv',)):
 class ReplaySource:
     """CSV 回放：next_row() 逐行返回 dict（含 t_ms）"""
 
-    def __init__(self, path):
+    def __init__(self, path, *, count_rows=True):
+        self.count_rows = count_rows
         self.path = path
         self._f = None
         self._r = None
@@ -184,12 +220,13 @@ class ReplaySource:
         self._index = 0
 
     def open(self):
-        self._f = open(self.path, 'r', newline='', encoding='utf-8')
+        self._f = open(self.path, 'r', newline='', encoding='utf-8-sig')
         # 预数总行数用于进度显示。大文件会有一点启动延迟（顺序读一遍），
         # 换来的是进度条能显示真实百分比而不是估算——对复盘场景值得。
         try:
-            with open(self.path, 'r', encoding='utf-8', errors='ignore') as f:
-                self._total = max(0, sum(1 for _ in f) - 1)
+            if self.count_rows:
+                with open(self.path, 'r', encoding='utf-8', errors='ignore') as f:
+                    self._total = max(0, sum(1 for _ in f) - 1)
         except Exception:
             self._total = 0
         self._index = 0
@@ -202,7 +239,7 @@ class ReplaySource:
             return None
         out = {}
         for k, v in row.items():
-            if v == '':
+            if v is None or v == '':
                 out[k] = None
             else:
                 try:

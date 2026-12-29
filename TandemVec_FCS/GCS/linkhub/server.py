@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
 import ipaddress
 import json
 import logging
 import math
 import os
 import secrets
+import shutil
 import socket
 import struct
 import subprocess
@@ -166,6 +168,18 @@ class DbgCmdReq(BaseModel):
 
 class RecordReq(BaseModel):
     file: str = ''
+
+
+class RecordStartReq(RecordReq):
+    format: Literal['csv', 'ulg', 'tlog'] | None = None
+
+
+class ReplayControlReq(BaseModel):
+    id: str
+    position_ms: float | None = None
+    speed: float | None = None
+    paused: bool | None = None
+    step: Literal[-1, 1] | None = None
 
 
 class ReplayReq(BaseModel):
@@ -813,86 +827,132 @@ def api_record_inspect(req: RecordReq):
 
 
 @app.post('/api/record/start')
-def api_record_start(req: RecordReq):
-    gate = _need('record') or _linked()
-    if gate:
-        return gate
-    fn = req.file or f'rec_{time.strftime("%Y%m%d_%H%M%S")}.csv'
-    if not fn.lower().endswith('.csv'):
-        fn += '.csv'
-    core.record_start(str(OUTPUT_DIR / Path(fn).name))
-    return {'ok': True, **core.record_state()}
+def api_record_start(req: RecordStartReq):
+    with _link_lock:
+        gate = _need('record') or _linked()
+        if gate:
+            return gate
+        fn = req.file.strip() or time.strftime('rec_%Y%m%d_%H%M%S')
+        if Path(fn).name != fn or ':' in fn or fn in ('.', '..'):
+            return _err('请使用单个文件名')
+        ext = Path(fn).suffix.lower()
+        fmt = req.format or (ext[1:] if ext in ('.ulg', '.tlog') else 'csv')
+        if ext in ('.csv', '.ulg', '.tlog'):
+            fn = Path(fn).stem
+        try:
+            core.record_start(str(OUTPUT_DIR / f'{fn}.{fmt}'))
+        except (ValueError, RuntimeError, OSError) as exc:
+            return _err(str(exc), 409)
+        return {'ok': True, **core.record_state()}
 
 
 @app.post('/api/record/stop')
 def api_record_stop():
-    gate = _need('record')
-    if gate:
-        return gate
-    core.record_stop()
-    return {'ok': True, **core.record_state()}
+    with _link_lock:
+        gate = _need('record')
+        if gate:
+            return gate
+        core.record_stop()
+        return {'ok': True, **core.record_state()}
 
 
 @app.post('/api/record/replay')
 def api_record_replay(req: ReplayReq):
-    gate = _need('record')
-    if gate:
-        return gate
-    p = Path(req.file)
-    path = p if p.is_absolute() else (OUTPUT_DIR / p.name)
-    try:
-        return {'ok': True, **core.replay_start(str(path), req.speed)}
-    except Exception as exc:
-        return _err(f'回放失败: {exc}')
+    with _link_lock:
+        gate = _need('record')
+        if gate:
+            return gate
+        p = Path(req.file)
+        path = p if p.is_absolute() else OUTPUT_DIR / p.name
+        try:
+            return {'ok': True, **core.replay_start(str(path), req.speed)}
+        except RuntimeError as exc:
+            return _err(str(exc), 409)
+        except Exception as exc:
+            return _err(f'回放失败：{exc}')
+
+
+@app.post('/api/record/replay_control')
+def api_replay_control(req: ReplayControlReq):
+    with _link_lock:
+        gate = _need('record')
+        if gate:
+            return gate
+        try:
+            state = core.replay_control(req.id, position_ms=req.position_ms, speed=req.speed,
+                                        paused=req.paused, step=req.step)
+            return {'ok': True, **state}
+        except RuntimeError as exc:
+            return _err(str(exc), 409)
+        except ValueError as exc:
+            return _err(str(exc))
 
 
 @app.post('/api/record/replay_stop')
-def api_record_replay_stop():
-    gate = _need('record')
-    if gate:
-        return gate
-    core.replay_stop()
-    return {'ok': True, **core.replay_state()}
+def api_record_replay_stop(session_id: str | None = None):
+    with _link_lock:
+        gate = _need('record')
+        if gate:
+            return gate
+        try:
+            core.replay_stop(session_id)
+        except RuntimeError as exc:
+            return _err(str(exc), 409)
+        return {'ok': True, **core.replay_state()}
+
+
+def _store_upload(source, name: str) -> dict:
+    """先在同一目录写临时文件，检查通过后原子发布。不阻塞 WebSocket 事件循环。"""
+    safe = Path(''.join(c for c in Path(name).name if c.isalnum() or c in '._- '))
+    suffix = safe.suffix.lower()
+    if suffix not in ('.csv', '.ulg', '.tlog', '.bin', '.log'):
+        raise ValueError('请选择 .ulg、.csv、.tlog 或板载 UGL3 文件')
+    with tempfile.TemporaryDirectory(dir=OUTPUT_DIR, prefix='.import-') as tmp:
+        incoming = Path(tmp) / 'data'
+        with incoming.open('wb') as f:
+            shutil.copyfileobj(source, f, length=1 << 20)
+        with incoming.open('rb') as f:
+            head = f.read(4096)
+        if not head:
+            raise ValueError('上传的文件为空')
+        report = {}
+        if head.startswith(b'UGL3'):
+            import nand_log
+            converted = Path(tmp) / 'converted.ulg'
+            report = nand_log.decode(incoming, converted)
+            incoming, suffix = converted, '.ulg'
+        elif suffix in ('.csv', '.log'):
+            if 't_ms' not in next(csv.reader([head.splitlines()[0].decode('utf-8-sig')])):
+                raise ValueError('CSV 文件缺少 t_ms 毫秒时间列')
+            suffix = '.csv'
+        elif suffix == '.ulg' and not head.startswith(b'ULog\x01\x12\x35'):
+            raise ValueError('无法识别 ULog 文件头')
+        elif suffix == '.bin':
+            raise ValueError('仅支持 UGL3 原始页，MAVLink 遥测记录请使用 .tlog')
+        index = 0
+        while True:
+            stem = safe.stem if not index else f'{safe.stem}_{index}'
+            dest = OUTPUT_DIR / (stem + suffix)
+            try:
+                # Windows rename 以目标已存在报错，POSIX 用独占硬链接实现相同语义。
+                if os.name == 'nt':
+                    incoming.rename(dest)
+                else:
+                    os.link(incoming, dest)
+                return {'ok': True, 'name': dest.name, 'bytes': dest.stat().st_size, **report}
+            except FileExistsError:
+                index += 1
 
 
 @app.post('/api/record/upload')
 async def api_record_upload(file: UploadFile = File(...)):
-    """@brief 上传日志，UGL3 原始页自动转为可回放的标准 ULog。"""
     gate = _need('record')
     if gate:
         return gate
-    name = Path(file.filename or 'upload.log').name
-    safe = ''.join(c for c in name if c.isalnum() or c in '._-') or 'upload.log'
-    dest = OUTPUT_DIR / safe
-    n = 1
-    while dest.exists():
-        dest = OUTPUT_DIR / f'{Path(safe).stem}_{n}{Path(safe).suffix}'
-        n += 1
-    size = 0
     try:
-        with dest.open('wb') as f:
-            while True:
-                chunk = await file.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-                size += len(chunk)
-    except Exception as exc:
-        return _err(f'上传失败: {exc}', 500)
-    if dest.suffix.lower() == '.bin':
-        with dest.open('rb') as src:
-            is_nand = src.read(4) == b'UGL3'
-        if is_nand:
-            import nand_log
-            converted = OUTPUT_DIR / f'{dest.stem}_{time.time_ns()}.ulg'
-            try:
-                report = await run_in_threadpool(nand_log.decode, dest, converted)
-                return {'ok': True, 'name': converted.name, 'bytes': converted.stat().st_size, **report}
-            except (OSError, ValueError) as exc:
-                return _err(f'板载记录解码失败: {exc}')
-            finally:
-                dest.unlink(missing_ok=True)
-    return {'ok': True, 'name': dest.name, 'bytes': size}
+        return await run_in_threadpool(_store_upload, file.file, file.filename or 'upload.log')
+    except (OSError, ValueError) as exc:
+        return _err(f'导入失败：{exc}')
 
 
 @app.get('/download/{name}')
@@ -1237,6 +1297,8 @@ async def _security(request: Request, call_next):
             return _err('板载日志读取中，请先取消或等待读取完成', 409)
     resp = await call_next(request)
     ctype = resp.headers.get('content-type', '')
+    if path.startswith(('/js/', '/css/')) or ctype.startswith('text/html'):
+        resp.headers['Cache-Control'] = 'no-cache'
     if ctype.startswith('text/html'):
         resp.headers['Content-Security-Policy'] = CSP
         resp.headers['X-Content-Type-Options'] = 'nosniff'

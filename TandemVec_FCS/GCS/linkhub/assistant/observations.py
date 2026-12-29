@@ -40,7 +40,7 @@ def register(reg):
         status = ctx.core.status()
         result = {k:status[k] for k in ('running','baud','mode','protocol','link_state','reconnects','fps',
                   'frames_total','bad_total','bytes_total','last_rx_age_ms','uptime_s') if k in status}
-        result['replay'] = {k:v for k,v in ctx.core.replay_state().items() if k in ('on','pct','speed','finished','complete')}
+        result['replay'] = {k:v for k,v in ctx.core.replay_state().items() if k in ('on','pct','speed','paused','position_ms','duration_ms','finished','complete')}
         result['recording'] = ctx.core.record_state()['on']
         result['source'] = ctx.source()
         return result

@@ -58,6 +58,7 @@ HTTP_POLICY = {
     '/api/record/start': ('pi_confirmed', 'recording'),
     '/api/record/stop': ('pi_confirmed', 'recording'),
     '/api/record/replay': ('pi_confirmed', 'playback'),
+    '/api/record/replay_control': ('pi_confirmed', 'playback'),
     '/api/record/replay_stop': ('pi_confirmed', 'playback'),
     '/api/record/upload': ('panel_action', '记录页上传文件（浏览器选择本地文件）'),
     '/download/{name}': ('internal', '浏览器下载本机记录文件'),
@@ -174,7 +175,7 @@ DBG_POLICY = {
 }
 
 VIEW_WIDGETS = {
-    'overview': ('monitor', ['pfd', 'attitude', 'flightstate', 'position', 'gnss', 'power', 'map', 'trail3d', 'trend']),
+    'overview': ('monitor', ['pfd', 'attitude', 'flightstate', 'position', 'gnss', 'power', 'oxygen', 'map', 'trail3d', 'trend']),
     'telemetry': ('monitor', ['trend', 'imu', 'actuator', 'rc', 'target', 'velvec', 'link', 'funcs']),
     'analysis': ('analysis', ['spectrum', 'stats', 'step']),
     'params': ('params', ['params']),

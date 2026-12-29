@@ -136,42 +136,62 @@ def _dbg_query(ctx, command, confirmed=False):
 
 
 def register(reg):
-    @reg.tool('actions','record','回放控制','申请开始回放一份用户选择的日志，或结束回放。需本机确认。',
-              required=['action'],action=choice('start','stop'),source=choice('A','B','C','D'),
-              speed=number(0,10,'0 为最快导入，1 为原速'))
-    def playback(ctx,action,source='A',speed=1):
-        core=ctx.core
+    @reg.tool('actions', 'record', '回放控制', '申请回放用户选中的记录，暂停、继续、定位到相对秒数、变速或结束。需本机确认。',
+              required=['action'], action=choice('start', 'stop', 'pause', 'resume', 'seek', 'speed'),
+              source=choice('A', 'B', 'C', 'D'), seconds=number(0, 8640000, '从记录起点算起的秒数'),
+              speed=number(0, 10, '0 为整段加载，1 为原速'))
+    def playback(ctx, action, source='A', speed=1, seconds=None):
+        core = ctx.core
         if core.record_state()['on']:
             raise ValueError('录制期间不可切换回放')
-        name=ctx.file(source).name if action=='start' else core.replay_state().get('file')
-        if not ctx.confirm('开始回放' if action=='start' else '结束回放',dict(file=name,speed=speed)):
+        previous = core.replay_state()
+        if action != 'start' and not previous.get('id'):
+            raise ValueError('当前没有回放')
+        if action == 'seek' and seconds is None:
+            raise ValueError('请指定定位秒数')
+        name = ctx.file(source).name if action == 'start' else previous['file']
+        title = {'start':'开始回放', 'stop':'结束回放', 'pause':'暂停回放',
+                 'resume':'继续回放', 'seek':'定位回放', 'speed':'调整回放倍速'}[action]
+        detail = dict(file=name)
+        if action in ('start', 'speed'):
+            detail['speed'] = speed
+        if action == 'seek':
+            detail['seconds'] = seconds
+        if not ctx.confirm(title, detail):
             raise ValueError('未确认回放操作')
-        if ctx.core is not core or core.record_state()['on']:
-            raise ValueError('连接或录制状态已改变')
-        if action=='start':
-            core.replay_start(str(ctx.file(source)),speed)
+        if ctx.core is not core or core.record_state()['on'] or core.replay_state().get('id') != previous.get('id'):
+            raise ValueError('连接或回放状态已改变')
+        if action == 'start':
+            core.replay_start(str(ctx.file(source)), speed)
+        elif action == 'stop':
+            core.replay_stop(previous['id'])
         else:
-            core.replay_stop()
-        return dict(replay=core.replay_state()['on'],speed=speed)
+            core.replay_control(previous['id'], speed=speed if action == 'speed' else None,
+                                position_ms=seconds * 1000 if action == 'seek' else None,
+                                paused=action == 'pause' if action in ('pause', 'resume') else None)
+        state = core.replay_state()
+        return dict(replay=state['on'], speed=state['speed'], paused=state.get('paused'),
+                    position_ms=state.get('position_ms'))
 
-    @reg.tool('actions','record','遥测录制','申请开始或停止本机 CSV 录制，文件名由服务端生成。',
-              required=['action'],action=choice('start','stop'))
-    def recording(ctx,action):
-        core=ctx.core
-        begin=action=='start'
-        if core.record_state()['on']==begin or core.replay_state()['on'] or (begin and not core.running):
+    @reg.tool('actions', 'record', '遥测录制', '申请开始或停止本机录制，逐帧 ULog、快照 CSV 或 MAVLink 原帧 tlog。',
+              required=['action'], action=choice('start', 'stop'), format=choice('csv', 'ulg', 'tlog'))
+    def recording(ctx, action, format='csv'):
+        core = ctx.core
+        begin = action == 'start'
+        state = core.record_state()
+        if state['on'] == begin or core.replay_state()['on'] or (begin and not core.running):
             raise ValueError('录制状态不适用，检查连接或回放')
-        current=core.record_state()['file']
-        if not ctx.confirm('开始本机录制' if begin else '停止本机录制',dict(format='CSV')):
+        fmt = format if begin else state['format']
+        if not ctx.confirm('开始本机录制' if begin else '停止本机录制', dict(format=fmt.upper())):
             raise ValueError('未确认录制操作')
-        if (ctx.core is not core or core.record_state()['file']!=current or core.replay_state()['on']
+        if (ctx.core is not core or core.record_state()['file'] != state['file'] or core.replay_state()['on']
                 or (begin and not core.running)):
             raise ValueError('连接、回放或录制状态已变化')
         if begin:
-            core.record_start(str(ctx.host.OUTPUT_DIR/('rec_'+uuid.uuid4().hex[:16]+'.csv')))
+            core.record_start(str(ctx.host.OUTPUT_DIR / f'rec_{uuid.uuid4().hex[:16]}.{fmt}'))
         else:
             core.record_stop()
-        return dict(recording=core.record_state()['on'])
+        return dict(recording=core.record_state()['on'], format=fmt)
 
     @reg.tool('device','params','飞控参数读回','从已上锁的真实飞控读取指定名称的当前值，同时验证参数名称与类型。',
               name=string('完整参数名',40),required=['name'])

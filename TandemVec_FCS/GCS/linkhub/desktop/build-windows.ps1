@@ -58,7 +58,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $desktopDir 'service_entry.py'))) {
 
 $serverModules = @(
     'anocom', 'params', 'alarms', 'datalog', 'calibration', 'blackbox',
-    'spectrum', 'stats', 'stepresponse', 'nand_log', 'flight_ulog', 'pyulog'
+    'spectrum', 'stats', 'stepresponse', 'nand_log', 'flight_ulog', 'pyulog', 'mavlink_service'
 ) | ForEach-Object { "--hidden-import"; $_ }
 
 Write-Host 'Building the bundled LinkHub service with Python 3.12...'

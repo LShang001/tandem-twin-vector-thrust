@@ -403,12 +403,27 @@ def cmd_record(a) -> int:
             print(f'  {name}  {size}')
         return 0
     if a.action == 'start':
-        _print(_post(a.url, '/api/record/start', {'file': a.file or ''}), a.json)
+        _print(_post(a.url, '/api/record/start', {'file': a.file or '', 'format': a.format}), a.json)
     elif a.action == 'stop':
         _print(_post(a.url, '/api/record/stop', {}), a.json)
     elif a.action == 'replay':
         _print(_post(a.url, '/api/record/replay',
                      {'file': a.file, 'speed': a.speed}), a.json)
+    elif a.action in ('pause', 'resume', 'seek', 'speed', 'next', 'prev'):
+        state = _get(a.url, '/api/record/list')['replay']
+        if not state['on'] or (a.action == 'seek' and a.seconds is None):
+            print('请先开始回放，定位需指定 --seconds')
+            return 1
+        body = {'id': state['id']}
+        if a.action == 'seek':
+            body['position_ms'] = a.seconds * 1000
+        elif a.action == 'speed':
+            body['speed'] = a.speed
+        elif a.action in ('next', 'prev'):
+            body['step'] = 1 if a.action == 'next' else -1
+        else:
+            body['paused'] = a.action == 'pause'
+        _print(_post(a.url, '/api/record/replay_control', body), a.json)
     elif a.action == 'replay-stop':
         _print(_post(a.url, '/api/record/replay_stop', {}), a.json)
     return 0
@@ -611,7 +626,10 @@ def main() -> int:
     p.set_defaults(fn=cmd_step)
 
     p = sub.add_parser('record', help='记录与回放')
-    p.add_argument('action', choices=['list', 'start', 'stop', 'replay', 'replay-stop'])
+    p.add_argument('action', choices=['list', 'start', 'stop', 'replay', 'replay-stop',
+                                        'pause', 'resume', 'seek', 'speed', 'next', 'prev'])
+    p.add_argument('--format', choices=['csv', 'ulg', 'tlog'])
+    p.add_argument('--seconds', type=float)
     p.add_argument('--file', default='')
     p.add_argument('--speed', type=float, default=0.5)
     p.set_defaults(fn=cmd_record)

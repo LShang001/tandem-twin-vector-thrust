@@ -33,7 +33,7 @@ def _open(path):
     from datalog import ReplaySource, TlogReplaySource
     from flight_ulog import ULogReplaySource
     cls={'.ulg':ULogReplaySource,'.csv':ReplaySource,'.tlog':TlogReplaySource}[path.suffix.lower()]
-    stream=cls(str(path))
+    stream = cls(str(path), sparse=True) if cls is TlogReplaySource else cls(str(path))
     stream.open()
     return stream
 
