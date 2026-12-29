@@ -44,6 +44,30 @@ static void testLaunch() {
   home.capture(ref,true,0,0);assert(!home.observe({.5,1.5,100,true},true));
   home.capture(ref,true,0,0);assert(!home.observe(ref,false) && !home.observe(ref,true));
 }
+static void testReturnCorner() {
+  // 实板注入重现：允许到点误差为 0.6 m，但从 (5.47,3.06) 转弯的最短圆心距仅 2.978 m。
+  // 应等到飞近参考点再计时转弯，不能切过 3 m 规划边界，也不能刚到到点圈就误退出。
+  for(int settle=0;settle<=1;++settle) {
+    Bench b;b.grant();b.line.zones=1;b.line.avoid[0]={{5,0,0},1};b.line.count=4;
+    b.line.points[0]={{3.39f,2.8f,0},.7f,0}; b.line.points[1]={{5,3.23f,0},.7f,0};
+    b.line.points[2]={{6.61f,2.8f,0},.7f,0}; b.line.points[3]={{10,0,0},.7f,0};
+    assert(b.send(StartWithReturn)==Ok);
+    int wait=0;
+    for(int i=0;i<30000 && b.c.active();++i){
+      if(i%50==0) assert(b.send(Beat)==Ok);
+      b.in.pos=b.c.target;
+      if (b.c.rtl==Inbound && b.c.returnStep()==1 && b.c.target.n==5.f) {
+        if(!settle || wait<400)b.in.pos={5.47f,3.06f,10};
+        ++wait;
+      }
+      b.tick();
+      if(wait>=1 && wait<400)assert(b.c.active() && b.c.returnStep()==1);
+    }
+    assert(wait>=400);
+    if (settle) assert(b.c.rtl==Arrived && b.c.phase==Complete);
+    else assert(b.c.reason==ReturnBlocked && b.c.rtl==Interrupted);
+  }
+}
 static void testReturn() {
   Bench a;a.in.pos={8,-6,12};a.grant();a.line.count=0;
   assert(a.c.homeStatus()==Available && a.c.homeOffset().e==6);
@@ -104,7 +128,7 @@ static void testReturn() {
   std::puts("return: launch latch, envelope, brake, dwell, interlocks, zones, v2 and stale tickets OK");
 }
 int main() {
-  testLaunch();testReturn();
+  testLaunch();testReturn();testReturnCorner();
   Bench off;
   off.in.permission=1900;off.tick();assert(!off.c.granted());
   off.in.permission=999;for (int i=0;i<100;++i) off.tick();

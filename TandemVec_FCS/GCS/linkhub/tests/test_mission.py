@@ -88,6 +88,17 @@ class ReturnWire(unittest.TestCase):
                     with self.assertRaises(mission.ReplyTimeout):mission.serial_exchange(None,None,p,op,16)
                     self.assertEqual(tx.call_count,1)
 
+    def test_burst_loss_bounded_by_original_window(self):
+        p = anocom.mission_payload(2,7,16,1200)
+        with patch.object(mission,'_exchange_once',side_effect=mission.ReplyTimeout()) as tx:
+            with self.assertRaises(mission.ReplyTimeout):mission.serial_exchange(None,None,p,2,16)
+            self.assertEqual([c.args[2] for c in tx.call_args_list],[p]*3)
+            self.assertLessEqual(sum(c.args[-1] for c in tx.call_args_list),.23001)
+        with patch.object(mission,'_exchange_once',side_effect=mission.ReplyTimeout()) as tx, patch.object(
+                mission.time,'monotonic',side_effect=[100.,100.,100.25]):
+            with self.assertRaises(mission.ReplyTimeout):mission.serial_exchange(None,None,p,2,16)
+            self.assertEqual(tx.call_count,1)
+
     def test_lost_heartbeat_readback_never_replays_command(self):
         for changes in ({}, {'key':8}, {'seq':15}, {'seq':17}, {'phase':5}, {'echo':16},
                         {'op':2}, {'version':1}, {'stamp':1800}, {'result':2}):

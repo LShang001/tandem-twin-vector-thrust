@@ -112,21 +112,25 @@ def _exchange_once(link, port, payload, op, seq, timeout):
 
 
 def serial_exchange(link, port, payload, op, seq):
-    """只给 v2 普通心跳一次冗余机会，保留原序号和发送时标，不延长原有效期。"""
+    """只给 v2 普通心跳有限冗余，保留原序号和飞控时标，不延长原有效期。"""
     if op != 2 or payload[:2] != b'\x02\x02':
-        return _exchange_once(link,port,payload,op,seq,.23)
+        return _exchange_once(link, port, payload, op, seq, .23)
     sent = time.monotonic()
-    try:
-        return _exchange_once(link,port,payload,op,seq,.115)
-    except ReplyTimeout:
-        if time.monotonic()-sent >= .16:
-            raise
-        # 不生成新指令。即便第一份在空中迟到，飞控也只能接受其中一份。
-        current = _exchange_once(link,port,payload,op,seq,.115)
-        if current.get('result') and current.get('phase') in (2,3,4):
-            raise ReplyTimeout('重复心跳需要核实板端已接收的序号')
-        current['heartbeat_repeat'] = True
+    # 三次共用原来的 230 ms 等待预算，错开电台发送相位。接收端对同一序号最多续租一次。
+    for attempt, limit in enumerate((.065, .08, .085)):
+        remaining = .23 - (time.monotonic() - sent)
+        if remaining < .025:
+            break
+        try:
+            current = _exchange_once(link, port, payload, op, seq, min(limit, remaining))
+        except ReplyTimeout:
+            continue
+        if attempt:
+            if current.get('result') and current.get('phase') in (2,3,4):
+                raise ReplyTimeout('重复心跳需要核实板端已接收的序号')
+            current['heartbeat_repeat'] = attempt
         return current
+    raise ReplyTimeout('未收到心跳回执，需只读核实')
 
 
 def check_anchor(link, anchor, state):

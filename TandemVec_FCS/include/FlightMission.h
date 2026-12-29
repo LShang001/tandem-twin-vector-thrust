@@ -247,10 +247,14 @@ class Executive {
       endpoint_=now;
     }
     target=origin+p.offset;
-    if (now-endpoint_ > 15000u+p.holdMs) return finish(Tracking);
+    // 到点圈内仍可能切入禁区余量。先在原折返点收敛，实测起点至下一段也要连续可通行。
+    // 不提前切段、不减余量、不重置超时。用故障原因区分净空不足与单纯跟踪不良。
+    const bool blocked=rtl==Inbound && path_.step+1<path_.count &&
+        !clear(route_,measured-origin,ReturnPath::offset(route_,origin,path_.via[path_.step+1],path_.up),2.f);
+    if (now-endpoint_ > 15000u+p.holdMs) return finish(blocked ? ReturnBlocked : Tracking);
     // 到点判据使用导航反馈，连续满足至少 0.5 s；偏离就重新计时。
     const Vec error=measured-target;
-    if (xy2(error)>.36f || std::fabs(error.u)>.35f || speed2_>.16f) {
+    if (blocked || xy2(error)>.36f || std::fabs(error.u)>.35f || speed2_>.16f) {
       phase=Running;
     } else if (phase!=Dwelling) {
       phase=Dwelling;
@@ -262,8 +266,6 @@ class Executive {
           return finish(None);
         }
         ++path_.step;
-        const Vec next=ReturnPath::offset(route_,origin,path_.via[path_.step],path_.up);
-        if (!clear(route_,measured-origin,next,2.f)) return finish(ReturnBlocked);
       } else if (index+1>=route_.count) {
         if (rtl!=AtEnd) return finish(None);
         brake(now);
