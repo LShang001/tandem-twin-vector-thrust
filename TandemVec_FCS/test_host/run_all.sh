@@ -70,7 +70,7 @@ run_one() {
 # 平台无关算法（include/ins_*.h，不依赖 Arduino）：
 # 生产 NAND 日志层与异步 SPI 替身，覆盖跨圈、重启和写失败。
 run_one "$NROOT/test_host/test_dbg_entry_scan_plan.cpp" dbgentryscan ""
-run_one "$NROOT/test_host/test_anocom_rx_resync.cpp" anocomrx "-I$NROOT/lib/AnoComProtocol" "$NROOT/lib/AnoComProtocol/AnoComProtocol.cpp"
+run_one "$NROOT/test_host/test_anocom_rx_resync.cpp" anocomrx "$STUB_INCLUDE -I$NROOT/lib/AnoComProtocol" "$NROOT/lib/AnoComProtocol/AnoComProtocol.cpp"
 run_one "$NROOT/test_host/test_nand_log.cpp" nandlog \
   "-DBFS_DISABLE_IWDG -I$NROOT/test_host/fw_sil/stub -I$NROOT/lib/W25N01GV/src" \
   "$NROOT/lib/W25N01GV/src/W25N01GV_log.cpp"
