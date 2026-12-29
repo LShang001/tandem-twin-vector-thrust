@@ -130,6 +130,38 @@ class MissionUI(LinkHubServerTest):
                     return dict(id=idx,x=bounds['x']+x*bounds['width'],y=bounds['y']+y*bounds['height'])
                 def touch(phase,*fingers):
                     cdp.send('Input.dispatchTouchEvent',{'type':'touch'+phase,'touchPoints':list(fingers)})
+                # 小屏只有容器不滚动仍可能是圆盘被裁切或缩成零。核对实际触控区和操作按钮。
+                for width,height in [(320,568),(360,640),(390,844),(568,320),(844,390),(1024,768)]:
+                    page.set_viewport_size({'width':width,'height':height})
+                    page.wait_for_timeout(120)
+                    regions=ui('sticks').evaluate('''el=>Array.from(el.querySelectorAll(
+                        '.ms-dial, .ms-stick-head button, .ms-stick-bottom')).map(n=>{
+                        const r=n.getBoundingClientRect();
+                        return [n.dataset.stick||n.tagName,r.x,r.y,r.right,r.bottom,r.width,r.height];
+                    })''')
+                    self.assertEqual(len(regions),7)
+                    for kind,x,y,right,bottom,w,h in regions:
+                        self.assertTrue(x>=0 and y>=0 and right<=width+1 and bottom<=height+1,regions)
+                        if kind in ('lift','horizontal'):
+                            self.assertGreaterEqual(min(w,h),115,regions)
+                            self.assertAlmostEqual(w,h,delta=1)
+                        if kind=='BUTTON':self.assertGreaterEqual(min(w,h),40,regions)
+                # 触点仍按下时转屏，旧坐标失效，下一条杆量必须回中，不能继续沿用旧方向。
+                sent=[]
+                page.on('request',lambda req:sent.append(req.post_data_json)
+                        if req.url.endswith('/api/mission/control') else None)
+                touch('Start',finger('[data-stick=lift]',1,.5,.75),finger('[data-stick=horizontal]',2,.23,.74))
+                expect(page.locator('[data-axes]')).to_contain_text('后')
+                page.wait_for_timeout(230)
+                self.assertTrue(all(v<0 for v in sent[-1]['data']))
+                self.assertEqual(page.locator('[data-axes]').inner_text().split()[::2],['后','左','下'])
+                page.set_viewport_size({'width':390,'height':844})
+                expect(page.locator('[data-axes]')).to_have_text('前 0 右 0 上 0')
+                page.wait_for_timeout(380)
+                self.assertEqual((sent[-1]['action'],sent[-1]['data']),('body_stick',[0,0,0]))
+                touch('End')
+                page.set_viewport_size({'width':1440,'height':900})
+                page.wait_for_timeout(170)
                 left=finger('[data-stick=lift]',1,.5,.2)
                 right=finger('[data-stick=horizontal]',2,.75,.25)
                 touch('Start',left,right)

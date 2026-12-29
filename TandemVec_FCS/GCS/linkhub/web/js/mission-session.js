@@ -190,10 +190,23 @@ export function session(root,read,update,adopt){
     b.onpointerup=b.onpointercancel=b.onlostpointercapture=release;
     b.onpointermove=e=>{if(held===e.pointerId&&document.elementFromPoint(e.clientX,e.clientY)!==b)release(e);};
   }
+  function resetOnResize(){
+    // 手机旋转后可能没有 pointercancel。原来的触点坐标已失效，必须重新落指才能移动。
+    if(sticks.held){
+      sticks.reset();
+      clearTimeout(stickTimer);stickTimer=0;
+      vector=[0,0,0];void run('stick');
+    }else if(held!==null){
+      const id=held;held=null;dir=0;
+      for(const b of buttons)if(b.hasPointerCapture(id))b.releasePointerCapture(id);
+      void run('jog');
+    }
+  }
   function leave(){if(sid||opening)detach('窗口已离开前台，已停止续租。');}
   const visible=()=>{if(document.hidden)leave();};
   const escape=e=>{if(e.key==='Escape'&&sid&&!$('stop').disabled)$('stop').click();};
-  const events=[[window,'blur',leave],[document,'visibilitychange',visible],[window,'pagehide',leave],[window,'keydown',escape]];
+  const events=[[window,'blur',leave],[document,'visibilitychange',visible],[window,'pagehide',leave],
+    [window,'keydown',escape],[window,'resize',resetOnResize],[window,'orientationchange',resetOnResize]];
   events.forEach(([el,name,fn])=>el.addEventListener(name,fn));
   paint();
   if(grant)void run('dispatch');

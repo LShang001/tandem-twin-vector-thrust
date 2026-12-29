@@ -58,11 +58,14 @@ body:has(.mission) #watchStrip{display:none!important}
 .ms-dial i{left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;aspect-ratio:1}.ms-thumb{width:24%;background:var(--msoft);border:2px solid var(--cyan);box-shadow:0 0 15px #19dacc38,inset 0 0 12px #4ccfc133}.ms-center{width:9%;border:1px dashed var(--cyan)}
 .ms-dial[data-stick=lift] .ms-thumb{border-color:var(--warn)}.ms-dial[data-stick=lift] .ms-center{height:68%;aspect-ratio:auto;border-radius:32px;border-color:var(--warn)}
 .mission .ms-sticks.wide{position:fixed;inset:0;z-index:9000;background:var(--bg);margin:0;display:flex;flex-direction:column;justify-content:space-between;border-radius:0;padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));touch-action:none;overscroll-behavior:none}
-.ms-sticks.wide .ms-dial{width:min(41vw,52dvh,410px)}.ms-sticks.wide .ms-dials{width:100%;max-width:1440px;margin:auto;gap:4vw;grid-template-columns:1fr 1fr}
-.ms-sticks.wide .ms-stick-head button{min-height:44px}.ms-sticks.wide .ms-stick-head,.ms-sticks.wide .ms-stick-bottom{gap:10px}
-.ms-sticks.wide .ms-dial-block{font-size:17px}.ms-sticks.wide .ms-stick-head strong{font-size:16px}
-@media (orientation:portrait) and (max-width:720px){.ms-sticks.wide .ms-dials{grid-template-columns:1fr;gap:1.8dvh}.ms-sticks.wide .ms-dial{width:min(68vw,28dvh)}.ms-sticks.wide .ms-dial-block{gap:4px}.ms-sticks.wide .ms-stick-head strong{width:100%}}
-@media (max-height:490px) and (orientation:landscape){.ms-sticks.wide .ms-dial{width:min(36vw,48dvh)}.ms-sticks.wide .ms-dials{padding:3px}.ms-sticks.wide .ms-dial-block{gap:3px}}
+/* 双盘平分顶栏、反馈、底栏和安全区以外的空间。屏幕缩放或读数换行后仍放得下完整圆盘。 */
+.ms-sticks.wide .ms-dials{width:100%;max-width:1440px;margin:auto;gap:4vw;flex:1;min-height:0;align-items:stretch;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
+.ms-sticks.wide .ms-stick-head,.ms-sticks.wide .ms-stick-bottom{gap:10px}
+.ms-sticks.wide .ms-dial-block{container-type:size;display:flex;flex-direction:column;justify-content:center;align-items:center;font-size:17px;gap:5px;min-height:0;line-height:1.3}
+.ms-sticks.wide .ms-dial{width:min(100cqw,calc(100cqh - 54px),410px);flex:none}
+.ms-sticks.wide .ms-stick-head strong{font-size:16px}
+@media (orientation:portrait) and (max-width:720px){.ms-sticks.wide .ms-dials{grid-template-columns:1fr;grid-template-rows:repeat(2,minmax(0,1fr));gap:1.2dvh}.ms-sticks.wide .ms-dial-block{gap:4px}.ms-sticks.wide .ms-stick-head strong{width:100%}}
+@media (max-height:490px) and (orientation:landscape){.ms-sticks.wide .ms-dial-block{gap:3px}}
 .mission .ms-editor [data-m=table]{max-height:340px;overflow:auto}.mission .ms-editor [data-m=table]>.ms-line:first-child{position:sticky;top:0;background:var(--card);padding:4px 0}
 
 .ms-geo-bar,.ms-geo-inputs{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -75,7 +78,7 @@ body:has(.mission) #watchStrip{display:none!important}
 .ms-verify p{margin:6px 0}.ms-verify>div{max-height:15vh;overflow:auto}.ms-verify table{width:100%;font-variant-numeric:tabular-nums}.ms-verify th,.ms-verify td{padding:4px 8px;text-align:right}.ms-verify small{display:block;margin:7px 0;color:var(--muted)}.pi-approve:has(.ms-verify){max-height:52%}
 .mission .ms-sticks.wide .ms-stick-head button{min-height:50px;min-width:60px}.ms-sticks.wide .ms-stick-head button[data-exit]{min-width:100px}
 .ms-sticks.wide .ms-feedback{display:flex;gap:14px;justify-content:center;align-items:center;font-size:14px;flex-wrap:wrap;color:var(--muted)}.ms-feedback{display:none}.ms-feedback b{color:var(--text);font:600 16px var(--mono)}
-@media (max-height:490px){.ms-sticks.wide .ms-feedback{font-size:12px;gap:6px}.ms-sticks.wide .ms-feedback b{font-size:13px}.ms-sticks.wide .ms-dial{width:min(38vw,42dvh)}}
+@media (max-height:490px),(max-width:500px){.ms-sticks.wide .ms-feedback{font-size:12px;gap:6px}.ms-sticks.wide .ms-feedback b{font-size:13px}}
 
 /* 起飞点信息与返航操作紧邻。移动端保留退出入口，按钮不跟随距离读数移动。 */
 .ms-home{margin-top:10px;padding:9px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--line-2)}
@@ -86,12 +89,25 @@ body:has(.mission) #watchStrip{display:none!important}
 .ms-home button,.ms-stick-head [data-return]{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 50%,var(--line));background:var(--msoft)}
 .ms-home.returning{border-color:var(--cyan);background:var(--msoft)}.ms-home.returning [data-m=range]{color:var(--cyan)}
 @media(pointer:coarse){.ms-home label,.ms-home button{min-height:44px}}
-@media(max-width:500px){.ms-home{padding:7px 9px}.ms-home-tools label{font-size:12px}.ms-sticks.wide .ms-stick-head strong{width:100%}.ms-sticks.wide .ms-stick-head button{min-width:auto;min-height:44px;padding:5px 7px}}
+@media(max-width:500px){.ms-home{padding:7px 9px}.ms-home-tools label{font-size:12px}}
 
 .ms-bearing{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12px;padding:8px 0 0}
 .ms-bearing b{color:var(--cyan);font:600 14px var(--mono)}.ms-sticks.wide .ms-bearing{justify-content:center;gap:14px}
 @media(max-height:490px){.ms-sticks.wide .ms-bearing{padding:0}.ms-sticks.wide .ms-bearing span+span{display:none}.ms-sticks.wide .ms-dials{padding:4px 0}}
 
+@media(max-width:500px){
+  .mission .ms-sticks.wide .ms-stick-head{display:grid;grid-template-columns:1.2fr 1fr 1fr 1.35fr;gap:5px}
+  .ms-sticks.wide .ms-stick-head strong{grid-column:1/-1}
+  .mission .ms-sticks.wide .ms-stick-head button{min-width:0;min-height:44px;padding:5px 2px;font-size:13px;white-space:nowrap}
+  .ms-stick-bottom>span:first-child span{display:none}
+  .ms-sticks.wide .ms-feedback span:last-child{display:none}
+  .ms-sticks.wide .ms-dials{padding:6px 0}
+}
+@media(max-height:490px) and (max-width:740px){
+  .ms-sticks.wide .ms-stick-head strong{font-size:13px}
+  .mission .ms-sticks.wide .ms-stick-head{gap:5px}
+  .mission .ms-sticks.wide .ms-stick-head button{min-width:48px;min-height:44px;padding:5px 7px;font-size:13px}
+}
 .ms-sim-yaw{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0 0;color:var(--muted);font-size:13px}
 .ms-sim-yaw select{width:auto;min-width:104px;min-height:34px;font:500 13px var(--mono);color:var(--text)}
 .ms-sim-yaw span{margin-left:auto;font-size:12px}

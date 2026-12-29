@@ -13,19 +13,23 @@ export function controls(root,onChange,onExit){
   area.innerHTML=`<div class="ms-stick-head"><strong data-link>等待授权</strong><button data-scale>精细 ×0.4</button>
     <button data-wide>大屏操控</button><button data-return disabled>返航</button><button class="ms-danger" data-exit>退出任务</button></div>
     <div class="ms-bearing"><span>机头航向 <b data-yaw>—</b></span><span>向前跟随机头 · 向右侧移</span></div>
-    <div class="ms-feedback"><span>北 <b>—</b></span><span>东 <b>—</b></span><span>上 <b>—</b></span><span>反馈 m</span><span>往返 <b>—</b> ms</span></div>
+    <div class="ms-feedback"><span>地图位置 m</span><span>北 <b>—</b></span><span>东 <b>—</b></span><span>上 <b>—</b></span><span>往返 <b>—</b> ms</span></div>
     <div class="ms-dials">${pad('lift','升降',['升','','降',''])}${pad('horizontal','机身平移',['前','右','后','左'])}</div>
-    <div class="ms-stick-bottom"><span>松手停移 · 双指可同时操作</span><output data-axes>前 0　右 0　上 0</output></div>`;
+    <div class="ms-stick-bottom"><span>松手停移<span> · 双指可同时操作</span></span><span>杆量 ‰　<output data-axes>前 0　右 0　上 0</output></span></div>`;
   const pads=[...area.querySelectorAll('[data-stick]')],thumbs=pads.map(el=>el.querySelector('.ms-thumb'));
   const ids=[null,null];let vector=[0,0,0],available=false,fine=true,scale=0.4;
   const wide=area.querySelector('[data-wide]'),gain=area.querySelector('[data-scale]'),exit=area.querySelector('[data-exit]');
+  const axes=area.querySelector('[data-axes]'),bearing=area.querySelector('[data-yaw]');
+  const metrics=area.querySelectorAll('.ms-feedback b');
+  const axisText=(value,positive,negative)=>(value<0?negative:positive)+' '+Math.abs(value);
   function size(value){
     area.classList.toggle('wide',value);wide.textContent=value?'收起':'大屏操控';
     if(value)area.parentElement.open=true;
   }
   function paint(){
     const [forward,right,u]=vector;
-    area.querySelector('[data-axes]').textContent=`前 ${forward}　右 ${right}　上 ${u}`;
+    // 指令保持有符号的前、右、上，显示时直接写出相反方向，避免飞手心算负号。
+    axes.textContent=[axisText(forward,'前','后'),axisText(right,'右','左'),axisText(u,'上','下')].join('　');
     pads[0].nextElementSibling.textContent=(u*.0003).toFixed(2)+' m/s';
     pads[1].nextElementSibling.textContent=(Math.hypot(forward,right)*.0005).toFixed(2)+' m/s';
     gain.disabled=wide.disabled=ids.some(x=>x!==null);
@@ -76,8 +80,7 @@ export function controls(root,onChange,onExit){
     paint(on,source,canStop,position,delay,heading){
       const compass=['北','东北','东','东南','南','西南','西','西北'];
       const valid=Number.isFinite(heading);
-      area.querySelector('[data-yaw]').textContent=valid?`${String(Math.round(heading)%360).padStart(3,'0')}° ${compass[Math.round(heading/45)%8]}`:'—';
-      const metrics=area.querySelectorAll('.ms-feedback b');
+      bearing.textContent=valid?`${String(Math.round(heading)%360).padStart(3,'0')}° ${compass[Math.round(heading/45)%8]}`:'—';
       metrics.forEach((b,i)=>{const v=i<3?position?.[i]:delay; b.textContent=Number.isFinite(v)?v.toFixed(i<3?2:0):'—';});
       available=on;exit.disabled=!canStop;area.querySelector('[data-link]').textContent=source;
       area.classList.toggle('enabled',on);if(!on){reset();if(!canStop)size(false);}
