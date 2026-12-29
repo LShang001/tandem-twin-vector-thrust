@@ -1,5 +1,5 @@
 """@file analysis.py
-@module LinkHub/Pi 数据分析
+@module LinkHub/天枢 数据分析
 @brief 用本地数据与现有统计、频谱、阶跃算法生成可复查的量化结果。
 @details 本机按授权的文件别名读取，模型只能请求汇总，波形预览留在浏览器。
 @frame 固件存档系及北东升显示约定，见 MOD-002 §0 @units 时间 s、频率 Hz
@@ -39,7 +39,16 @@ def _open(path):
 
 
 def _file_series(ctx, source, names, start, end, list_only=False):
-    path=ctx.file(source)
+    if source in ('A','B','C','D'):
+        path=ctx.file(source)
+    else:
+        if 'library' not in ctx.groups:
+            raise ValueError('读取未附加的本机记录库文件需要勾选「读取本机记录库」权限')
+        if 'record' not in ctx.core.modules:
+            raise ValueError('记录模块未启用')
+        name=source
+        path=selected_file(ctx.host.OUTPUT_DIR, name)[0]
+        st_before=(path.stat().st_size, path.stat().st_mtime_ns)
     if ctx.core.record_state()['on'] and Path(ctx.core.record_state()['file'] or '').name==path.name:
         raise ValueError('文件正在录制，使用当前缓冲分析')
     data={key:[] for key in names}
@@ -75,7 +84,13 @@ def _file_series(ctx, source, names, start, end, list_only=False):
                         raise ValueError('区间超过 25 万点，请选择更短的时间段')
     finally:
         stream.close()
-    ctx.file(source)
+    if source in ('A','B','C','D'):
+        ctx.file(source)
+    else:
+        path_now=Path(ctx.host.OUTPUT_DIR)/source
+        st_now=(path_now.stat().st_size, path_now.stat().st_mtime_ns) if path_now.is_file() else None
+        if st_now!=st_before:
+            raise ValueError('文件在分析期间发生变化，结果作废')
     return data
 
 
@@ -85,6 +100,8 @@ def _series(ctx, names, source='current', start=0, end=None):
     if end is not None and end<=start:
         raise ValueError('结束时刻须大于起点')
     if source != 'current':
+        if source not in ('A','B','C','D') and 'library' not in ctx.groups:
+            raise ValueError('未授权读取未附加的本机记录库文件')
         data=_file_series(ctx,source,names,start,end)
     else:
         core=ctx.core
@@ -183,3 +200,28 @@ def register(reg):
         pts={k:_series(ctx,[channel],k,start,end)[channel] for k in (left,right)}
         ctx.plot({k+' · '+channel:v for k,v in pts.items()})
         return dict(channel=channel,alignment='各自记录起点',records={k:_summary(v) for k,v in pts.items()})
+
+    @reg.tool('library','record','本机记录库日志分析',
+              '直接按本机记录库中的精确文件名分析未附加的 ULog/CSV/tlog：quality 查日志质量，channels 列通道，stats 统计通道（最多 6 个）。需要用户开启「读取本机记录库」权限。',
+              action=choice('quality','channels','stats'), filename=string('精确文件名，如 flight_10_xxx.ulg', 240),
+              names=dict(type='array',items=CHANNEL,maxItems=6),
+              start=number(0,8640000),end=number(0,8640000),required=['action','filename'])
+    def library_log(ctx,action,filename,names=None,start=0,end=None):
+        path=selected_file(ctx.host.OUTPUT_DIR,filename)[0]
+        if ctx.core.record_state()['on'] and Path(ctx.core.record_state()['file'] or '').name==filename:
+            raise ValueError('该文件正在录制，请选择已完成的记录')
+        if action=='quality':
+            if path.suffix.lower()!='.ulg':
+                raise ValueError('quality 仅支持 .ulg；CSV/tlog 请用 stats')
+            from flight_ulog import inspect_ulog
+            result=inspect_ulog(path)
+            result['topics']=result['topics'][:25]
+            return dict(source='library_file',file=filename,kind='quality',**result)
+        if action=='channels':
+            counts=_file_series(ctx,filename,[],0,None,True)
+            return dict(source='library_file',file=filename,kind='channels',channels=dict(list(counts.items())[:160]))
+        if not names:
+            raise ValueError('stats 模式请提供 names 列表（最多 6 个通道）')
+        data=_series(ctx,list(dict.fromkeys(names)),filename,start,end)
+        ctx.plot(data)
+        return dict(source='library_file',file=filename,kind='stats',channels={k:_summary(v) for k,v in data.items()},start=start,end=end)

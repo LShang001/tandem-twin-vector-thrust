@@ -49,10 +49,56 @@ def disarmed_info(core):
     return True, ''
 
 
-def require_disarmed(core):
-    ok, reason = disarmed_info(core)
-    if not ok:
-        raise ParamError(reason, 409, code='not_disarmed')
+def ensure_disarmed_via_dbg(core, session_factory=None, cache_s=2.0):
+    """纯 USB 调试口（无 0x06 连续遥测）的上锁确认：进 DBG 读 health 的 unlock=0，再退出。
+
+    安全性依据：固件在 g_is_unlocked 时拒绝进入 DBG（communication.cpp 三处入口门控），
+    且一旦解锁立即自动退出 DBG。确认结果缓存 cache_s 秒，避免连续读参数时频繁进出 DBG。
+    """
+    now = time.monotonic()
+    cache = getattr(core, '_disarmed_proof', None)
+    if cache and cache[0] == id(core._ser) and now - cache[1] < cache_s:
+        return True
+
+    from .board_logs import session, drain_command
+    opener = session_factory if session_factory is not None else session
+    with opener(core) as port:
+        port.timeout = min(getattr(port, 'timeout', 4.0), 3.0)
+        r1 = drain_command(port, 'DBG', timeout=2.0, quiet_s=0.18)
+        if b'Debug mode ON' not in r1:
+            raise ParamError('发送 DBG 后未收到进入调试模式确认（串口未就绪或仍占用）', 409)
+        drain_command(port, 'health', timeout=2.5, quiet_s=0.25)
+        health = drain_command(port, 'health', timeout=2.5, quiet_s=0.25)
+        if b'unlock=0' not in health:
+            raise ParamError('进入 DBG 后健康状态未确认上锁（unlock!=0），已退出', 409, code='not_disarmed')
+    core._disarmed_proof = (id(core._ser), time.monotonic())
+    return True
+
+
+def ensure_disarmed(core, session_factory=None):
+    """双模上锁核验：优先 2 秒内的 0x06 遥测；无遥测帧时按纯 USB 口走 DBG health 核验。
+
+    注意：若已经收到 0x06 且显示解锁（unlocked=True），一律硬拒绝并绝不回退进 DBG，
+    防止飞行中尝试进入 DBG。
+    """
+    with core._lock:
+        mode = core._latest.get(int(anocom.FUNC_FLIGHT_MODE))
+        stamp = core._func_rx.get(int(anocom.FUNC_FLIGHT_MODE), 0.0)
+    age = (time.time() - stamp) if stamp else None
+    if mode is not None and stamp:
+        if mode.get('unlocked') is True or age is None or not (0.0 <= age < 2.0):
+            if mode.get('unlocked') is True:
+                raise ParamError('飞控当前已解锁，禁止写入参数、恢复默认或保存 Flash', 409, code='not_disarmed')
+            raise ParamError(f'飞控 0x06 状态帧已过期（{age:.1f}s 前），链路可能中断，拒绝参数操作', 409, code='stale_state')
+        return True
+    # 纯 USB 调试口（从未收到 0x06 下行遥测，仅响应 AnoCom 请求帧）：通过进 DBG 读 health 核验上锁
+    if not core.running or core.protocol != 'anocom' or core.mode != 'telemetry':
+        raise ParamError('链路未连接或当前不在 AnoCom 遥测态，无法核验上锁', 409, code='not_disarmed')
+    return ensure_disarmed_via_dbg(core, session_factory)
+
+
+def require_disarmed(core, session_factory=None):
+    ensure_disarmed(core, session_factory)
 
 
 def param_meta(core, pid):
@@ -176,7 +222,7 @@ def scan(core, start=0, end=-1, batch=24):
     return items
 
 
-def set_param(core, pid, value, is_float_arg=None, *, enforce_disarmed=True):
+def set_param(core, pid, value, is_float_arg=None, *, enforce_disarmed=True, session_factory=None):
     """安全写入单个参数：上锁核对 → E2 身份核对 → 0xE1 写入 → 独立 0x02 读回。
 
     返回可 JSON 序列化 dict（含 ok / code / verified），不会把失败吞成 `value: None` 的误报。
@@ -184,10 +230,10 @@ def set_param(core, pid, value, is_float_arg=None, *, enforce_disarmed=True):
     name, meta, is_float = param_meta(core, pid)
     target = validate_value(name, meta, is_float, value, is_float_arg)
     if enforce_disarmed:
-        require_disarmed(core)
+        ensure_disarmed(core, session_factory)
     verify_identity(core, pid, name, is_float)
     if enforce_disarmed:
-        require_disarmed(core)
+        ensure_disarmed(core, session_factory)
 
     before = read_one(core, pid)
     frame = anocom.cmd_write_param(pid, target, is_float)
@@ -215,7 +261,7 @@ def set_param(core, pid, value, is_float_arg=None, *, enforce_disarmed=True):
             # 首次写帧可能丢包（未收到 0x00 校验），仅当仍上锁时补发一次写帧
             if enforce_disarmed:
                 try:
-                    require_disarmed(core)
+                    ensure_disarmed(core, session_factory)
                 except ParamError:
                     break
                 core.send_raw(frame)
@@ -233,9 +279,9 @@ def set_param(core, pid, value, is_float_arg=None, *, enforce_disarmed=True):
     }
 
 
-def restore_defaults(core):
+def restore_defaults(core, session_factory=None):
     """恢复出厂默认（仅 RAM）并抽样读回验证。"""
-    require_disarmed(core)
+    ensure_disarmed(core, session_factory)
     frame = anocom.cmd_param_restore_defaults()
     body = frame[:-2]
     exp_sc, exp_ac = anocom.sum_check(body), anocom.add_check(body)
@@ -250,7 +296,7 @@ def restore_defaults(core):
         val = read_one(core, pid, timeout=0.8)
         if val is not None:
             changed.append({'id': pid, 'name': pm.expected_names()[pid], 'value': val})
-    require_disarmed(core)
+    ensure_disarmed(core, session_factory)
     return {
         'ok': True, 'acked': acked, 'verified': bool(changed), 'persisted': False,
         'sampled': changed,
@@ -263,36 +309,19 @@ def save_flash(core, session_factory=None):
 
     内部 Flash 扇区擦写可能耗时 1–4 秒，但只在已确认上锁的地面状态执行。
     """
-    from .board_logs import session
-    from nand_log import request
-    require_disarmed(core)
+    from .board_logs import session, drain_command
+    ensure_disarmed(core, session_factory)
     opener = session_factory if session_factory is not None else session
     with opener(core) as port:
-        port.timeout = min(getattr(port, 'timeout', 4.0), 4.0)
-        port.reset_input_buffer()
-        request(port, 'DBG', b'Debug mode ON')
-        health = request(port, 'health', b' uptime_s=')
+        port.timeout = 5.0
+        r1 = drain_command(port, 'DBG', timeout=2.0, quiet_s=0.18)
+        if b'Debug mode ON' not in r1:
+            raise ParamError('发送 DBG 后未收到进入调试模式确认', 409)
+        health = drain_command(port, 'health', timeout=2.5, quiet_s=0.25)
         if b'unlock=0' not in health:
             raise ParamError('进入 DBG 后健康状态非上锁，已退出', 409)
-        port.reset_input_buffer()
-        port.write(b'param save\n')
-        try:
-            data = port.read_until(b'param save:', 16384)
-        except RuntimeError:
-            raise ParamError('发送 param save 后未收到固件响应，参数未确认写入 Flash', 504)
-        deadline = time.monotonic() + 2.0
-        tail = bytearray()
-        while time.monotonic() < deadline and b'\n' not in tail:
-            if getattr(port, 'cancel', None) is not None and port.cancel.is_set():
-                raise ParamError('保存已被取消', 409)
-            try:
-                chunk = port.chunks.get(timeout=0.2)
-                tail.extend(chunk)
-            except Exception:
-                break
-        text = (data + bytes(tail)).decode('utf-8', 'replace')
+        text = drain_command(port, 'param save', timeout=8.0, quiet_s=0.6).decode('utf-8', 'replace')
         ok = 'param save: OK' in text
-        failed = 'param save: FAILED' in text or '超出存储上限' in text
         return {
             'ok': ok,
             'persisted': ok,

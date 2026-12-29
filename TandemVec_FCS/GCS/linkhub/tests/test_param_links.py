@@ -1,4 +1,10 @@
-# -*- coding: utf-8 -*-
+"""@file test_param_links.py
+@module LinkHub/参数链路测试
+@brief 验证参数独立读回、E2 身份核对、上锁门禁和纯 USB 调试口参数访问行为。
+@frame N/A
+@units 无
+"""
+
 """LinkHub 参数链路与飞控参数安全契约测试。
 
 复现并锁定以下缺陷：

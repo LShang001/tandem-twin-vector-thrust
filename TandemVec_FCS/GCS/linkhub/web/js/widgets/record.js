@@ -26,7 +26,7 @@ export default {
         <button class="ghost" data-act="replay">回放所选</button>
         <button class="ghost" data-act="rstop">停止回放</button>
         <button class="ghost" data-act="quality" title="检查选中 ULog 的完整性、时标与缺帧">日志质量</button>
-        <button class="ghost" data-act="pi" hidden>交给 Pi 分析</button>
+        <button class="ghost" data-act="pi" hidden>交给天枢分析</button>
       </div>
       <div class="table-wrap" style="max-height:calc(100% - 96px)">
         <table><thead><tr><th scope="col"><span class="sr-only">选择</span></th><th>文件</th><th>大小</th><th>操作</th></tr></thead>

@@ -4,6 +4,14 @@
 > 控制分配/差速调度/滤波/通信链路（GCS/AnoCom/黑匣子）/GNSS/构建/灯效。
 > 2026-08-10 从 AGENTS.md 外移（上下文膨胀修复，AGENTS.md 保留 5 条最高频）。
 
+---
+
+### 2026-12-29：DBG 命令枚举漏掉子模块与字符下标分支 / 纯 USB 口无 `0x06` 导致参数误锁
+
+- **现象**：只正则搜 `communication.cpp` 的 `strcmp(line, "rc")` 就断言固件没有 `rc` 命令；纯 USB 线插 COM3 时 LinkHub 因收不到 2 秒内 `0x06` 帧而拒绝读写参数；DBG 会话退出后紧接下一次进 DBG 超时或只读到上一条回复残留。
+- **根因**：① `handleDebugConsole` 末尾由 `handleRcDebugCommand`（`src/rc_receiver.cpp`）处理 `rc`（`line[0]=='r' && line[1]=='c'`）、`rcbaud`、`rcproto`；② 固件 USB 调试口（Serial8）设计上不发连续下行遥测，只响应请求帧与 DBG；③ `request(port, "health", b" uptime_s=")` 在标记处提前截断，剩余文本在 `exit` 后仍投递给端口队列，污染下一次会话；④ `0x00` 校验帧在 `onAnoRxFrame` 业务执行前发出，收到它不代表参数写入生效。
+- **规则**：枚举固件能力必须合并主控制台与所有子模块处理器（含字符下标判断）并用真板验证；写参数必须走 E2 核对 + 0xE1 + 0xE0/0x02 独立读回；纯 USB 上锁核验走 DBG `health` 且 `0x06` 过期/解锁时硬拒；DBG 命令统一用 `board_logs.drain_command` 安静期收全，退出 DBG 在写锁内排空在途字节。详见 `docs/memory/2026-12-29-天枢智能助手与参数链路真板验收.md`。
+
 - **heredoc 里 Python 断言失败 ≠ 命令链停下，会造出「假提交」（2026-11-08）**：
   写法 `py -3.12 - <<'PY' ... assert old in t ... PY && git add ... && git commit ...`
   里，Python 抛 `AssertionError` 只打 traceback（退出码非 0），但**后面的

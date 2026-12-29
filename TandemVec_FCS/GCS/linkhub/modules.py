@@ -98,8 +98,8 @@ MODULES: dict[str, dict] = {
         'cost': '低',
     },
     'agent': {
-        'name': 'Pi 飞控助手',
-        'desc': '本机使用可配置模型，按授权调用日志、遥测、参数和诊断工具。仅在发送提问时启动。',
+        'name': '天枢智能助手',
+        'desc': '天枢智能助手（底层基于官方 Pi Agent SDK）：本机使用可配置模型，按授权调用日志、遥测、参数和诊断工具。仅在发送提问时启动。',
         'required': False,
         'default': True,
         'cost': '按需运行，模型服务可能计费',

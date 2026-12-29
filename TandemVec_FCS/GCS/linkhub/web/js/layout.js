@@ -22,6 +22,7 @@ import { widgetDef, loadWidget, groupedWidgets } from './registry.js';
 import { packCards } from './auto-layout.js';
 import { openWorkspaces } from './workspaces.js';
 import { screenPlan } from './screen-layout.js';
+import { askPiForWidget } from './assistant/panel-bridge.js';
 
 const BASE = 12;          // 宽度基准：12 = 整行
 const BASE_ROW = 132;     // 高度基准：1 = 132px
@@ -632,9 +633,28 @@ export async function renderWorkbench(container, page, opts = {}) {
     relayout();
   };
   const areaObserver=new ResizeObserver(onWinResize);
+  const onRevealWidget = async (ev) => {
+    const detail = ev.detail || {};
+    if (done || detail.page !== page || !detail.widget) return;
+    const wanted = String(detail.widget);
+    let card = container.querySelector(`:scope > .widget[data-id="${CSS.escape(wanted)}"]`);
+    if (!card && !done) {
+      const def = widgetDef(wanted);
+      if (def && (!def.need || state.modules.includes(def.need)) && !items.some(it => it.id === wanted)) {
+        await addItem(container, page, items, { id: wanted, w: displayProfile() === 'phone' ? BASE : def.w, h: def.h });
+        card = container.querySelector(`:scope > .widget[data-id="${CSS.escape(wanted)}"]`);
+      }
+    }
+    if (!card) return;
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    card.classList.add('pi-spotlight');
+    setTimeout(() => card.classList.remove('pi-spotlight'), 2200);
+  };
+  window.addEventListener('linkhub:reveal-widget', onRevealWidget);
   const cleanup = () => {
     if (done) return;
     done = true;
+    window.removeEventListener('linkhub:reveal-widget', onRevealWidget);
     active.delete(container);
     tools.removeEventListener('click', onToolClick);
     workspaceButton?.removeEventListener('click', showWorkspaces);
@@ -725,6 +745,7 @@ async function mountItem(container, page, items, item) {
         <span class="grip" title="拖动移动">⠿</span>
         <h3>${esc(def.name)}</h3>
         <div class="spacer"></div>
+        <button class="mini pi-panel-btn" data-pi-widget="${esc(item.id)}" aria-label="让天枢分析${esc(def.name)}" title="让天枢分析此面板">✦</button>
         <button class="mini fs-toggle" data-fullscreen="${esc(def.name)}"
           aria-label="全屏显示${esc(def.name)}" aria-pressed="false" title="全屏显示${esc(def.name)}"></button>
         <button class="mini" data-act="pop" title="弹出独立窗口">⧉</button>
@@ -782,6 +803,10 @@ async function mountItem(container, page, items, item) {
     fit();
   }
 
+  card.querySelector('[data-pi-widget]').addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    askPiForWidget(page, item.id, def.name, card);
+  });
   // 弹出独立窗口
   card.querySelector('[data-act=pop]').addEventListener('click', () => {
     const url = `widget.html?w=${encodeURIComponent(item.id)}`;

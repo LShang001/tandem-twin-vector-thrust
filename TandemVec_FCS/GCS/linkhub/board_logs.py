@@ -87,10 +87,46 @@ def session(core):
             try:
                 if core._ser is port.serial and port.serial.is_open:
                     port.serial.write(b'exit\n')
+                    # 等待固件把 DBG 文本尾包和 Debug mode OFF 发出来再交还协议解析器。
+                    # 否则在途文本会被切帧器当坏帧，或污染紧接着的下一次 DBG 会话。
+                    deadline = time.monotonic() + 0.25
+                    while time.monotonic() < deadline:
+                        try:
+                            port.chunks.get(timeout=0.03)
+                        except queue.Empty:
+                            if time.monotonic() > deadline - 0.15:
+                                break
             finally:
                 core._board_port = None
                 core._mode = 'telemetry'
                 port.done.set()
+
+
+def drain_command(port, command, timeout=3.0, quiet_s=0.2, max_bytes=65536):
+    """发送一条文本命令并按「安静期」收全完整回复。
+
+    不用固定结束子串截断，避免如 health 的 `uptime_s=` 后还跟着多行数据而把剩余字节
+    留给下一条命令。先清掉本端口残留缓冲再发送，直到连续 quiet_s 秒无新字节或超时。
+    """
+    port.reset_input_buffer()
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    last_rx = None
+    port.write(command.encode('ascii') + b'\n')
+    while time.monotonic() < deadline and len(data) < max_bytes:
+        if getattr(port, 'cancel', None) is not None and port.cancel.is_set():
+            raise RuntimeError('命令已被取消')
+        try:
+            chunk = port.chunks.get(timeout=0.05)
+            data.extend(chunk)
+            last_rx = time.monotonic()
+        except queue.Empty:
+            if last_rx is not None and time.monotonic() - last_rx >= quiet_s:
+                break
+            if last_rx is None and len(data) == 0 and time.monotonic() > deadline - 0.3:
+                # 一直无响应时按完整超时返回空
+                pass
+    return bytes(data)
 
 
 def fetch(core, directory: Path, selection=None):

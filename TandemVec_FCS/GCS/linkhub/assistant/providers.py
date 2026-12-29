@@ -1,5 +1,5 @@
 """@file providers.py
-@module LinkHub/Pi 供应商
+@module LinkHub/天枢 供应商
 @brief 多供应商配置、模型发现及仅供本机进程使用的密钥。
 @details 官方环境变量仅对固定地址生效。Windows 用当前用户 DPAPI，其他系统仅在内存保留手填密钥。
 @frame N/A @units 超时 s、上下文与生成上限 tokens
@@ -204,6 +204,19 @@ class Providers:
                        contextWindow=context, maxTokens=_number(body.get('maxTokens',4096), 128, min(context//2,65536)))
             if cfg['thinking'] not in LEVELS:
                 raise ValueError('不支持的思考级别')
+            cfg['vision'] = body.get('vision', old.get('vision', False) if old else False) is True
+            steering = body.get('steeringMode', old.get('steeringMode', 'all') if old else 'all')
+            if steering not in ('all', 'one-at-a-time'):
+                raise ValueError('补充消息模式须为 all 或 one-at-a-time')
+            cfg['steeringMode'] = steering
+            raw_budgets = body.get('thinkingBudgets')
+            if isinstance(raw_budgets, dict):
+                budgets = {}
+                for k, lo, hi in (('low', 256, 8192), ('medium', 1024, 32768), ('high', 4096, 65536)):
+                    if k in raw_budgets and raw_budgets[k] not in (None, ''):
+                        budgets[k] = _number(raw_budgets[k], lo, hi)
+                if budgets:
+                    cfg['thinkingBudgets'] = budgets
             method = body.get('auth', 'keep' if old else 'env' if env else 'none' if local else 'key')
             key = None
             if method == 'keep':

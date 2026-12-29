@@ -1,6 +1,6 @@
 """@file registry.py
-@module LinkHub/Pi 工具注册
-@brief 以受控工具表连接 Pi 和现有功能模块。
+@module LinkHub/天枢 工具注册
+@brief 以受控工具表连接天枢 和现有功能模块。
 @details 模型只看到用户开放的数据域，每次调用都在宿主重新验证参数和模块状态。
 @frame N/A @units 由工具参数描述
 """
@@ -16,6 +16,7 @@ GROUPS = {
     'workspace': '工作台与使用说明', 'monitor': '遥测与告警', 'records': '所选记录',
     'analysis': '波形与频域', 'params': '参数目录', 'diagnostics': '诊断与校准',
     'actions': '申请本机操作', 'device': '申请飞控操作',
+    'library': '读取本机记录库（按文件名自主选日志）',
 }
 
 
@@ -73,7 +74,14 @@ class Registry:
                 raise ValueError('无效或重复的工具注册')
             if not set(required) <= fields.keys():
                 raise ValueError('必填参数未定义')
-            schema = dict(type='object', properties=fields, required=list(required), additionalProperties=False)
+            props = {}
+            for k, spec in fields.items():
+                spec = dict(spec)
+                if k not in required and spec.get('type') == 'string':
+                    spec['minLength'] = 0
+                props[k] = spec
+            # 若工具没有任何参数，避免附加参数被模型伪造：保留 additionalProperties=False
+            schema = dict(type='object', properties=props, required=list(required), additionalProperties=False)
             self.tools[name] = Tool(name, title, group, module, description, schema, fn)
             return fn
         return register
@@ -99,8 +107,8 @@ class Registry:
 
 
 def create_registry():
-    from . import analysis, observations, operations
+    from . import analysis, management, observations, operations
     registry = Registry()
-    for module in (observations, analysis, operations):
+    for module in (observations, analysis, operations, management):
         module.register(registry)
     return registry

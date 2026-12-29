@@ -1,4 +1,4 @@
-/* LinkHub · Pi 飞控助手。只影响本页和本页的原生对话框。 */
+/* LinkHub · 天枢智能助手（底层基于 Pi Agent SDK）。只影响本页和本页的原生对话框。 */
 .content.pi-host{display:flex;flex-direction:column;min-height:0;overflow:hidden;align-items:stretch;padding:12px}
 .pi-shell,.pi-modal{font-size:14px;line-height:1.55;--pi-accent:color-mix(in srgb,var(--cyan) 10%,var(--card))}
 .pi-shell{display:flex;flex-direction:column;flex:1;min-height:0;width:100%;background:var(--card);border:1px solid var(--line-2);border-radius:14px;overflow:hidden;container:pi / inline-size}
@@ -56,3 +56,12 @@
 @container pi (width<540px){.pi-logo{width:30px;height:30px;font-size:20px}.pi-header{gap:7px}.pi-head-actions{gap:5px;width:100%}.pi-head-actions select{max-width:none;min-width:78px;flex:1}.pi-head-actions button,.pi-head-actions select{font-size:12px;padding:6px 7px}.pi-templates{gap:6px}.pi-templates button{padding:8px;font-size:13px}.pi-empty p{font-size:13px}.pi-compose{margin:0 7px 8px;padding:8px}.pi-compose .pi-action-row{gap:5px}.pi-compose [data-meter]{font-size:11px}.pi-compose textarea{height:62px;font-size:14px}.pi-compose-foot{flex-wrap:wrap}.pi-compose-foot .pi-inline{margin-left:auto}.pi-compose-foot small{font-size:11px}.pi-title{gap:6px}.pi-title>div{display:flex;gap:9px;align-items:center}.pi-title h1{font-size:15px;white-space:nowrap}.pi-message.pi-user{margin-left:0}.pi-text{font-size:14px}}
 @media (pointer:coarse){.pi-shell :is(button,select),.pi-modal :is(button,select){min-height:38px}}
 @media (max-height:540px){.content.pi-host{overflow:auto}.pi-shell{min-height:540px}.pi-empty{padding-top:0}}
+
+/* 工作台跨面板融合：面板标题栏天枢 ✦ 入口、定位高亮与跨供应商会话提示 */
+.pi-panel-btn{color:var(--cyan)!important;font-weight:700}
+.pi-panel-btn:hover{border-color:var(--cyan)!important;background:var(--pi-accent)!important}
+.widget.pi-spotlight>.card{border-color:var(--cyan)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--cyan) 38%,transparent),0 8px 28px #0004!important;transition:border-color .25s,box-shadow .25s}
+.pi-mismatch{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 10px;margin-bottom:8px;border:1px solid var(--warn);border-radius:8px;font-size:12px;color:var(--warn);background:var(--card-2)}
+.pi-inline-opt{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;padding:0 4px}
+.pi-inline-opt input[type=checkbox]{width:14px;height:14px;margin:0;accent-color:var(--cyan)}
+.pi-templates button{font-size:13px}

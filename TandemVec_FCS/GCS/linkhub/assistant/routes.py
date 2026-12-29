@@ -1,5 +1,5 @@
 """@file routes.py
-@module LinkHub/Pi 本机接口
+@module LinkHub/天枢 本机接口
 @brief 按模块与客户端来源开放会话、供应商及运行控制。
 @details Agent 与普通遥测共享同源检查，本机凭据、会话与操作确认不随广播分发。
 @frame N/A @units 进度游标为事件编号
@@ -18,9 +18,9 @@ def install(host):
 
     def check(request:Request):
         if not host._is_loopback(request):
-            raise HTTPException(403,'Pi 助手仅向 LinkHub 所在电脑开放')
+            raise HTTPException(403,'天枢助手仅向 LinkHub 所在电脑开放')
         if not hub.enabled():
-            raise HTTPException(403,'请在设置中启用 Pi 助手')
+            raise HTTPException(403,'请在设置中启用天枢智能助手')
 
     router=APIRouter(prefix='/api/agent',dependencies=[Depends(check)])
 
@@ -57,6 +57,15 @@ def install(host):
             if action in ('select','delete'):
                 return safe(hub.providers.select,body.get('id'),action=='delete')
             return host._err('未知配置操作')
+
+    @router.get('/preferences')
+    def preferences():
+        return dict(ok=True, **hub.preferences())
+
+    @router.post('/preferences')
+    def save_preferences(body:dict):
+        with hub.lock:
+            return safe(hub.save_preferences, body)
 
     @router.get('/sessions')
     def sessions():
@@ -97,6 +106,8 @@ def install(host):
                     active.cancel()
                 elif action in ('steer','followUp'):
                     active.enqueue(action,body.get('text'))
+                elif action == 'mode':
+                    active.set_mode(body.get('steeringMode'))
                 else:
                     return host._err('未知操作')
             except (ValueError,OSError) as exc:

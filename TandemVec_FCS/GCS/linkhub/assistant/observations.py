@@ -1,5 +1,5 @@
 """@file observations.py
-@module LinkHub/Pi 只读工具
+@module LinkHub/天枢 只读工具
 @brief 提供带来源与时效的遥测、设备状态、参数定义和诊断记录。
 @details 不向模型暴露配置原文、原始端口路径、插件代码、访问凭据或精确定位。
 @frame 遥测字段约定见 MOD-002 §0 @units 年龄 ms，通道随键名
@@ -11,7 +11,7 @@ import time
 from .registry import choice, number, string
 
 # 飞行数据可包含任意扩展字段。只发送数值，不发送经纬度、用户标识或自由文本。
-SENSITIVE = re.compile(r'lat(itude)?|lon(gitude)?|(?:^|_)(?:lng|id|serial|uuid|key|token)(?:_|$)', re.I)
+SENSITIVE = re.compile(r'(?:^|_)(?:lat|lat_d|latitude|lon|lng|longitude|id|serial|uuid|key|token)(?:_|$)|(?:^|_)(?:gps|nmea|ubx)(?:_lat|_lon)', re.I)
 VIEWS = {'overview':'总览、主飞行显示、地图与轨迹', 'telemetry':'波形、IMU、执行器、遥控',
          'analysis':'频谱、统计、阶跃响应', 'params':'按名称查看和核对参数', 'calib':'人工传感器校准',
          'record':'录制、上传、回放、板载架次和日志质量', 'diag':'诊断台、设备和原始字节监听',
@@ -29,10 +29,11 @@ def register(reg):
         return dict(modules=sorted(ctx.core.modules), groups=sorted(ctx.groups), views=VIEWS,
                     files=list(ctx.files), tools=[t.name for t in reg.enabled(ctx.groups,ctx.core.modules)])
 
-    @reg.tool('workspace','','面板入口','为用户提供打开指定工作区的按钮，不直接操作设备。',
-              required=['view'], view=choice(*VIEWS))
-    def open_panel(ctx,view):
-        return dict(view=view, title=VIEWS[view], status='已生成本机入口，等待用户点击')
+    @reg.tool('workspace','','面板入口','为用户提供打开指定工作区（可选定位到具体面板）的按钮，不直接操作设备。',
+              view=choice(*VIEWS), widget=string('面板英文 id，如 params、spectrum、flash、hex、mavlink', 32), required=['view'])
+    def open_panel(ctx,view,widget=''):
+        return dict(view=view, widget=widget, title=VIEWS[view], action='open_widget' if widget else 'open_view',
+                    status='已生成本机入口，等待用户点击')
 
     @reg.tool('monitor','monitor','连接状态','查询串口是否连接、协议、回放与录制状态、帧率、坏帧和掉线，不扫描串口。')
     def link_status(ctx):

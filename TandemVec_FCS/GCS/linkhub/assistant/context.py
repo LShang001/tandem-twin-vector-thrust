@@ -1,5 +1,5 @@
 """@file context.py
-@module LinkHub/Pi 单次运行上下文
+@module LinkHub/天枢 单次运行上下文
 @brief 划分会话的数据范围，捕获用户选定的文件身份，生成仅在本机可见的图表。
 @details 每个任务固定使用同一 LinkCore 及连接代次，工具按实际状态读取。
 @frame 同源数据 @units 时间 s，幅值同字段

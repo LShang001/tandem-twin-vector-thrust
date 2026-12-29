@@ -1,14 +1,14 @@
-/** @file agent.js @module LinkHub/Pi 工作台
+/** @file agent.js @module LinkHub/天枢 工作台
  * @brief 多模型对话、工具证据、日志选择及待确认操作。
  * @details 可在其他模块继续发问，切页后按服务端游标恢复任务。仅用户主动操作才请求模型。
  * @frame N/A @units s、tokens */
-import {api,esc,toast,state,showView} from '../core.js';
+import {api,askConfirm,askPrompt,esc,toast,state,showView} from '../core.js';
 import {providerDialog} from '../assistant/providers.js';
 import {addMessage,updateMessage,saveReport} from '../assistant/messages.js';
 import {takeDraft} from '../assistant/launch.js';
 
 const call=(path,body)=>api('/api/agent/'+path,body===undefined?{}:{method:'POST',body});
-const template=[
+const builtinTemplate=[
   ['飞控在线检查','检查当前连接、关键帧数据年龄与告警，区分实时数据和回放，列出还缺少的证据。',['monitor']],
   ['复盘这次记录','检查 A 的日志质量，查看可用通道，统计姿态与原始 PWM，解释无法从日志判断的部分。',['analysis','records']],
   ['比较两次试验','对比 A 与 B 的采样质量、姿态波动与三轴角速度。说明数据窗口、样本量与差异。',['analysis','records']],
@@ -17,23 +17,24 @@ const template=[
   ['参数与包线','列出姿态和角速度环参数的 ID、单位及允许范围，区分本地定义和设备读回。',['params']],
   ['诊断已有记录','梳理已有诊断任务时序、IMU 队列和导航健康标记，指出需实机复测的项目。',['diagnostics']],
   ['了解可用功能','说明当前启用模块与我可以让你执行的任务，并给出操作入口。',['workspace']],
+  ['全功能覆盖盘点','调用 coverage_matrix 列出飞控与 LinkHub 哪些功能你能直接查、哪些需要我确认、哪些必须给人工面板入口，挑出最常用的给按钮。',['workspace','monitor']],
 ];
-const phases={starting:'启动 Pi',running:'等待模型',tool:'调用工具',thinking:'分析中',writing:'正在回答',confirm:'等待你确认',done:'已结束'};
+const phases={starting:'启动天枢',running:'等待模型',tool:'调用工具',thinking:'分析中',writing:'正在回答',confirm:'等待你确认',done:'已结束'};
 const sidKey='linkhub.pi.current';
 
 export async function render(container){
   container.classList.add('pi-host');
   const el=document.createElement('div');el.className='pi-shell';container.append(el);
   el.innerHTML=`<div class="pi-header">
-    <div class="pi-title"><span class="pi-logo">π</span><div><h1>飞控助手</h1><small data-status>准备本机工具…</small></div></div>
+    <div class="pi-title"><span class="pi-logo">✦</span><div><h1>天枢智能助手</h1><small data-status>准备本机工具…</small></div></div>
     <div class="pi-head-actions"><select aria-label="选择模型配置" data-profile></select>
-      <button data-settings>模型设置</button><button data-history>会话</button><button class="primary" data-new>＋ 新建</button></div></div>
+      <button data-prefs>偏好与模板</button><button data-settings>模型设置</button><button data-history>会话</button><button class="primary" data-new>＋ 新建</button></div></div>
     <div class="pi-body">
       <section class="pi-dialogue">
         <div class="pi-scroll" data-scroll>
-          <div class="pi-empty"><span class="pi-tag">LINKHUB / PI AGENT</span>
+          <div class="pi-empty"><span class="pi-tag">UNIGNC LINKHUB · TIANSHU</span>
             <h2>这次想检查什么？</h2><p>选一份日志，或从当前遥测开始。计算在本机完成，你可以逐项查看工具依据。</p>
-            <div class="pi-templates">${template.map(([name],i)=>`<button data-prompt="${i}">${esc(name)}<span>↗</span></button>`).join('')}</div>
+            <div class="pi-templates" data-templates></div>
           </div>
           <div class="pi-messages" data-chat></div>
           <div class="pi-working" data-progress hidden></div>
@@ -41,9 +42,11 @@ export async function render(container){
         <div data-approval hidden class="pi-approve"></div>
         <div class="pi-compose">
           <div class="pi-action-row"><button class="mini" data-sources>数据与工具</button><button class="mini" data-attach>＋ 附加记录</button>
-            <button class="mini" data-export>导出报告</button><small data-meter></small></div>
+            <button class="mini" data-export>导出报告</button>
+            <label class="pi-check pi-inline-opt" title="开启后并行发起只读查询，写操作仍严格串行"><input type="checkbox" data-parallel> 并行只读加速</label>
+            <small data-meter></small></div>
           <div data-selected class="pi-action-row"></div>
-          <textarea rows="3" maxlength="12000" aria-label="发送给 Pi" placeholder="输入问题。Enter 发送，Shift + Enter 换行"></textarea>
+          <textarea rows="3" maxlength="12000" aria-label="发送给天枢" placeholder="向天枢提问。Enter 发送，Shift + Enter 换行"></textarea>
           <div class="pi-compose-foot"><small data-privacy></small><div class="pi-inline">
             <button data-stop class="ghost" hidden>停止</button><button data-follow hidden>排队</button><button data-send class="primary" disabled>发送 ↑</button></div></div>
         </div>
@@ -56,7 +59,8 @@ export async function render(container){
       </aside>
     </div>`;
   const q=s=>el.querySelector(s), text=q('textarea'),chat=q('[data-chat]'),scroll=q('[data-scroll]');
-  const draft=takeDraft();let live=true,config,profiles,session='',history=[],messages=[],files=[],attached=[],run='',cursor=0,timer=0,approval='',pending=false,dialog=null;
+  const draft=takeDraft();let live=true,config,profiles,session='',history=[],messages=[],files=[],attached=[],run='',cursor=0,timer=0,approval='',pending=false,dialog=null,prefs={instructions:'',templates:[],defaultParallel:false};
+  let customTemplates=[];let sessionProviderMismatch=false;
   const groups=new Set(['workspace',...(draft?.groups||[])]);
   const fail=e=>{if(live)toast(e.message||String(e),'err');};
   const active=()=>profiles?.profiles.find(p=>p.id===profiles.active);
@@ -65,7 +69,20 @@ export async function render(container){
   const note=s=>q('[data-progress]').textContent=s;
   const pin=()=>{scroll.scrollTop=scroll.scrollHeight;};
   const remember=()=>{try{sessionStorage.setItem(sidKey,session);}catch{}};
-  function idle(){phase(config?.runtimeError||(active()?.ready?'就绪 · '+active().model:'请配置供应商凭据'));}
+  function idle(){phase(config?.runtimeError||(active()?.ready?'就绪 · '+active().model:'请配置供应商凭据'));updateMismatch();}
+  function escProviderName(pid){return profiles?.profiles.find(p=>p.id===pid)?.name||pid;}
+  function updateMismatch(){
+    const sendBtn=q('[data-send]');
+    if(sessionProviderMismatch && session){sendBtn.disabled=true;return;}
+  }
+  function renderProviderBanner(){
+    let banner=q('[data-mismatch-banner]');
+    if(sessionProviderMismatch && session){
+      if(!banner){banner=document.createElement('div');banner.className='pi-mismatch';banner.setAttribute('data-mismatch-banner','');q('.pi-compose').prepend(banner);}
+      banner.innerHTML=`<span>当前会话属于另一模型配置，为避免把上下文发给错误供应商已暂停发送。</span><button class="mini" data-fork-here>以此对话新建分支</button>`;
+      banner.querySelector('button').onclick=async()=>{const d=await call('sessions/'+session+'/fork');clear();await open(d.id);};
+    } else if(banner)banner.remove();
+  }
   function refreshPermission(){
     q('[data-permissions]').innerHTML=Object.entries(config.groups).map(([k,name])=>{
       const count=config.tools.filter(t=>t.enabled&&t.group===k).length;
@@ -76,6 +93,11 @@ export async function render(container){
     q('[data-sources]').textContent='数据与工具 · '+available.length;
     q('[data-privacy]').textContent=`提问、会话文字及授权工具摘要将发至 ${active()?.name||'所选服务'}。${groups.has('device')?'已开放设备请求，写入需确认。':''}`;
     q('[data-selected]').innerHTML=attached.map((n,i)=>`<button class="mini" data-remove="${i}" ${run?'disabled':''}>${'ABCD'[i]} · ${esc(n)} ×</button>`).join('');
+  }
+  function renderTemplates(){
+    const all=[...builtinTemplate.map((t,i)=>({name:t[0],prompt:t[1],groups:t[2],builtin:i})),...customTemplates.map((t,i)=>({...t,custom:i}))];
+    q('[data-templates]').innerHTML=all.map((t,i)=>`<button data-tpl="${i}" title="${esc(t.prompt.slice(0,90))}">${esc(t.name)}<span>↗</span></button>`).join('');
+    q('[data-templates]')._items=all;
   }
   function renderFiles(){
     const filter=q('[data-search]').value.trim().toLowerCase();
@@ -94,7 +116,7 @@ export async function render(container){
     refreshPermission();idle();
     q('[data-send]').disabled=!!config.runtimeError||!active()?.ready;
   }
-  function clear(){session='';remember();attached=[];messages=[];chat.replaceChildren();q('.pi-empty').hidden=false;
+  function clear(){session='';sessionProviderMismatch=false;renderProviderBanner();remember();attached=[];messages=[];chat.replaceChildren();q('.pi-empty').hidden=false;
     q('[data-meter]').textContent='';groups.clear();groups.add('workspace');text.value='';refreshPermission();renderFiles();idle();}
   function replace(items){
     messages=items;chat.replaceChildren();q('.pi-empty').hidden=!!messages.length;
@@ -104,8 +126,47 @@ export async function render(container){
     const doc=await call('sessions/'+sid);
     if(!live)return;
     session=sid;remember();replace(doc.messages);phase(doc.title);
-    if(profiles.active!==doc.profile)phase('历史会话 · 需切回原供应商或新建会话');
+    sessionProviderMismatch = profiles.active !== doc.profile;
+    if(sessionProviderMismatch)phase(`历史会话来自「${escProviderName(doc.profile)}」· 切换供应商后才能继续追问（也可点“新”分支）`);
+    q('[data-send]').disabled=sessionProviderMismatch||!!config.runtimeError||!active()?.ready;
+    renderProviderBanner();
   }
+  async function prefsDialog(){
+    prefs=await call('preferences');
+    if(!live)return;
+    dialog=document.createElement('dialog');dialog.className='confirm-dialog pi-modal';
+    dialog.innerHTML=`<section class="pi-form">
+      <div class="pi-head"><h2>个人分析偏好与自定义模板</h2><button data-close>关闭</button></div>
+      <label>个人分析偏好（拼入系统提示的偏好区，不覆盖安全规则）<textarea rows="4" maxlength="2000" data-inst placeholder="例如：我主要关注航向收敛与 GPS 融合质量，报告用对比表格，参数给出单位。">${esc(prefs.instructions||'')}</textarea></label>
+      <label class="pi-check"><input type="checkbox" data-defpar ${prefs.defaultParallel?'checked':''}> 默认开启并行只读加速</label>
+      <div><b>自定义快捷模板</b><small class="pi-note">（显示在新会话的快捷卡片中）</small></div>
+      <div data-tpl-list></div>
+      <button class="mini" data-add-tpl type="button">＋ 添加模板</button>
+      <div class="pi-action-row"><span class="spacer"></span><button class="primary" data-save-prefs type="button">保存偏好</button></div>
+    </section>`;
+    const list=dialog.querySelector('[data-tpl-list]');
+    const rows=(prefs.templates||[]).map(t=>({...t}));
+    const draw=()=>{list.innerHTML=rows.map((t,i)=>`<div class="pi-pair" style="margin-top:6px;align-items:center">
+      <input type="text" maxlength="30" placeholder="模板名称" data-tn="${i}" value="${esc(t.name)}">
+      <input type="text" maxlength="1000" placeholder="提示词内容" data-tp="${i}" value="${esc(t.prompt)}">
+      <button type="button" class="mini ghost" data-del-tpl="${i}" style="grid-column:span 2;justify-self:end">删除此模板</button></div>`).join('')||'<p class="pi-note">暂无自定义模板</p>';};
+    draw();
+    list.oninput=e=>{if(e.target.dataset.tn!==undefined)rows[+e.target.dataset.tn].name=e.target.value; if(e.target.dataset.tp!==undefined)rows[+e.target.dataset.tp].prompt=e.target.value;};
+    dialog.onclick=async e=>{
+      if(e.target.closest('[data-close]')){dialog.close();return;}
+      const del=e.target.closest('[data-del-tpl]')?.dataset.delTpl;
+      if(del!==undefined){rows.splice(+del,1);draw();return;}
+      if(e.target.closest('[data-add-tpl]')){rows.push({name:'我的检查模板',prompt:'',groups:['monitor']});draw();return;}
+      if(e.target.closest('[data-save-prefs]')){
+        const saved=await call('preferences',{instructions:dialog.querySelector('[data-inst]').value,defaultParallel:dialog.querySelector('[data-defpar]').checked,
+          templates:rows.filter(r=>r.name.trim()&&r.prompt.trim()).map(r=>({name:r.name.trim(),prompt:r.prompt.trim(),groups:r.groups?.length?r.groups:['monitor']}))});
+        prefs=saved;customTemplates=saved.templates;renderTemplates();q('[data-parallel]').checked=saved.defaultParallel;
+        toast('偏好与模板已保存在本机');dialog.close();
+      }
+    };
+    document.body.append(dialog);dialog.onclose=()=>dialog?.remove();dialog.showModal();
+  }
+
   async function historyDialog(){
     history=(await call('sessions')).items;
     if(!live)return;
@@ -123,8 +184,8 @@ export async function render(container){
       if(!op||!sid)return;
       try {
         if(op==='open'){await open(sid);dialog.close();return;}
-        const title=op==='rename'?prompt('会话标题',history.find(h=>h.id===sid).title):'';
-        if(title===null||(op==='delete'&&!confirm('删除本机保存的这段会话？')))return;
+        const title=op==='rename'?await askPrompt('会话标题',history.find(h=>h.id===sid).title,{maxLength:80}):'';
+        if(title===null||(op==='delete'&&!await askConfirm('删除本机保存的这段会话？',{okText:'删除',danger:true})))return;
         const doc=await call('sessions/'+sid+'/'+op,{title});
         if(op==='fork'){await open(doc.id);dialog.close();return;}
         if(op==='delete'&&session===sid)clear();
@@ -179,7 +240,7 @@ export async function render(container){
     pending=true;
     try {
       if(run){await call('run/'+run+'/'+kind,{text:text.value});text.value='';return;}
-      const r=await call('run',{text:text.value,session,profile:profiles.active,groups:[...groups],files:attached,view:draft?.view||'agent'});
+      const r=await call('run',{text:text.value,session,profile:profiles.active,groups:[...groups],files:attached,view:draft?.view||'agent',parallelTools:q('[data-parallel]').checked});
       if(!live)return;
       text.value='';run=r.run;busy(true);consume(r);poll();
     }catch(e){fail(e);}finally{pending=false;}
@@ -188,7 +249,8 @@ export async function render(container){
     const b=e.target.closest('button');if(!b||!config)return;
     const has=k=>b.hasAttribute('data-'+k);
     try{
-      if(has('settings'))dialog=providerDialog(profiles,next=>{if(profiles.active!==next.active)clear();choose(next);});
+      if(has('prefs'))await prefsDialog();
+      if(has('settings'))dialog=providerDialog(profiles,next=>{if(profiles.active!==next.active){clear();}choose(next);renderProviderBanner();});
       if(has('history'))await historyDialog();
       if(has('new'))clear();
       if(has('send'))await send();
@@ -196,10 +258,10 @@ export async function render(container){
       if(has('stop'))await call('run/'+run+'/cancel',{});
       if(has('yes')||has('no'))await call('run/'+run+'/confirm',{allow:has('yes'),ground:!!q('[data-approval] input')?.checked,token:approval});
       if(has('reload'))await loadFiles();
-      if(has('export')&&messages.length)saveReport(history.find(h=>h.id===session)?.title||'Pi 飞控分析',messages);
+      if(has('export')&&messages.length)saveReport(history.find(h=>h.id===session)?.title||'天枢分析报告',messages);
       if(has('sources')||has('attach')){el.classList.remove('pi-compact');el.classList.add('pi-open');if(has('attach')){await loadFiles();q('[data-search]').focus();}}
       if(has('hide')){el.classList.add('pi-compact');el.classList.remove('pi-open');}
-      if(has('prompt')){const [,prompt,perms]=template[Number(b.dataset.prompt)];perms.forEach(k=>groups.add(k));refreshPermission();edit(prompt);}
+      if(b.dataset.tpl!==undefined){const item=q('[data-templates]')._items?.[Number(b.dataset.tpl)];if(item){(item.groups||[]).forEach(k=>groups.add(k));refreshPermission();edit(item.prompt);}}
       if(has('remove')){attached.splice(Number(b.dataset.remove),1);renderFiles();refreshPermission();}
     }catch(err){fail(err);}
   };
@@ -222,7 +284,9 @@ export async function render(container){
   text.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!q('[data-send]').disabled)send();}};
   try {
     config=await call('status');if(!live)return;
-    if(draft){attached=draft.files.slice(0,4);edit(draft.text);if(attached.length){groups.add('records');groups.add('analysis');}}
+    prefs=await call('preferences').catch(()=>({instructions:'',templates:[],defaultParallel:false}));
+    customTemplates=prefs.templates||[];q('[data-parallel]').checked=prefs.defaultParallel;renderTemplates();
+    if(draft){attached=draft.files.slice(0,4);edit(draft.text);if(attached.length){groups.add('records');groups.add('analysis');}(draft.groups||[]).forEach(g=>groups.add(g));}
     choose(config.providers);await loadFiles();if(!live)return;
     if(config.active){run=config.active.run;cursor=-1;busy(true);poll();}
     else if(!draft){const previous=sessionStorage.getItem(sidKey);if(previous)await open(previous);}

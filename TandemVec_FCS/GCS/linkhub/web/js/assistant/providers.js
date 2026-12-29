@@ -1,7 +1,7 @@
-/** @file providers.js @module LinkHub/Pi 模型设置
+/** @file providers.js @module LinkHub/天枢 模型设置
  * @brief 使用供应商模板或自定义接口。 @details 密钥只写，不在配置查询或浏览器存储中保留。
  * @frame N/A @units tokens */
-import { api, esc, toast } from '../core.js';
+import { api, askConfirm, esc, toast } from '../core.js';
 
 const post = (op, body) => api('/api/agent/providers/'+op,{method:'POST',body});
 const labels = {'openai-completions':'OpenAI 兼容 · Chat Completions','openai-responses':'OpenAI Responses',
@@ -28,6 +28,10 @@ export function providerDialog(data, updated) {
     <div class="pi-pair"><label>思考级别<select name="thinking">${options(data.thinking.map(k=>[k,level[k]]))}</select></label>
       <label>输出上限<input name="tokens" type="number" min="128" max="65536" required></label></div>
     <label>上下文窗口<input type="number" name="context" min="4096" max="2000000" required></label>
+    <div class="pi-pair">
+      <label>补充消息注入方式<select name="steeringMode"><option value="all">合并注入（all）</option><option value="one-at-a-time">逐条注入（one-at-a-time）</option></select></label>
+      <label class="pi-check" style="align-self:end"><input name="vision" type="checkbox"> 支持图像输入（仅视觉模型勾选）</label>
+    </div>
     <p class="pi-note" role="status"></p>
     <div class="pi-action-row"><button type="button" class="ghost" data-delete>删除配置</button><span class="spacer"></span>
       <button class="primary" type="submit">保存并使用</button></div></form>`;
@@ -61,6 +65,8 @@ export function providerDialog(data, updated) {
     f('api').value=c?.api||p.api;f('model').value=c?.model||p.model;
     f('context').value=c?.contextWindow||65536;f('tokens').value=c?.maxTokens||4096;
     f('thinking').value=c?.thinking||'off';
+    f('steeringMode').value=c?.steeringMode||'all';
+    f('vision').checked=c?.vision===true;
     f('url').readOnly=!['custom','local'].includes(p.provider);
     f('api').disabled=f('url').readOnly;
     q('[data-delete]').disabled=!current()||data.profiles.length===1;
@@ -86,14 +92,15 @@ export function providerDialog(data, updated) {
     }catch(e){tip.textContent=e.message;}
   };
   q('[data-delete]').onclick=async()=>{
-    if(!current()||!confirm('删除此模型配置及其凭据？历史会话保留。'))return;
+    if(!current()||!await askConfirm('删除此模型配置及其凭据？历史会话保留。',{okText:'删除',danger:true}))return;
     try {const res=await post('delete',{id:current().id});dialog.close();updated(res);}
     catch(e){tip.textContent=e.message;}
   };
   form.onsubmit=async e=>{
     e.preventDefault();const body={id:f('id').value,provider:f('provider').value,name:f('label').value,
       baseUrl:f('url').value.trim(),api:f('api').value,model:f('model').value.trim(),auth:f('auth').value,
-      maxTokens:Number(f('tokens').value),contextWindow:Number(f('context').value),thinking:f('thinking').value};
+      maxTokens:Number(f('tokens').value),contextWindow:Number(f('context').value),thinking:f('thinking').value,
+      steeringMode:f('steeringMode').value,vision:f('vision').checked};
     if(body.auth==='key'){body.key=f('key').value.trim();body.remember=f('remember').checked;}
     try {const res=await post('save',body);dialog.close();updated(res);toast('已保存模型配置');}
     catch(err){tip.textContent=err.message;}

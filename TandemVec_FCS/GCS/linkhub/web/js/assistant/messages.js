@@ -1,8 +1,8 @@
-/** @file messages.js @module LinkHub/Pi 对话展示
+/** @file messages.js @module LinkHub/天枢 对话展示
  * @brief 可核验的工具卡、波形和纯文本对话导出。
  * @details 只解析受限的行内强调，所有供应商文本和文件内容均先转义。
  * @frame 同数据源 @units 时间 s、幅值随字段 */
-import {esc,copyText,showView,toast,VIEWS,state} from '../core.js';
+import {esc,copyText,showView,openWidget,toast,VIEWS,state} from '../core.js';
 
 const inline=s=>esc(s).replace(/\u0060([^\u0060\n]+)\u0060/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
 // Markdown 表格与代码围栏都只产生本地节点，不执行 HTML 或加载远端资源。
@@ -47,7 +47,10 @@ export function addMessage(el,m,repeat) {
     const r=m.result||{};
     const dest=r.view||({log_quality:'record',parameter_catalog:'params',spectrum:'analysis',step_response:'analysis',
       channel_stats:'telemetry',telemetry:'overview',diagnostics:'diag',flight_diagnostic:'diag',calibration:'calib',
-      read_parameter:'params',change_parameter:'params',board_log:'record',recording:'record',playback:'record'})[m.tool];
+      calibration_step:'calib',read_parameter:'params',read_parameters:'params',change_parameter:'params',
+      parameter_snapshot:'params',save_parameters_flash:'params',restore_parameters:'params',
+      board_log:'record',board_log_progress:'record',recording:'record',playback:'record',
+      compare_spectra:'analysis',spectrogram_summary:'analysis',mavlink_status:'settings',restart_mavlink:'settings'})[m.tool];
     const view=VIEWS.find(v=>v.id===dest&&(!v.need||state.modules.includes(v.need)));
     const where=r.source||m.args?.source||'';
     item.innerHTML=`<div class="pi-tool-top"><i class="pi-dot ${m.error?'bad':''}"></i><b>${esc(m.text)}</b>
@@ -55,10 +58,13 @@ export function addMessage(el,m,repeat) {
       ${m.error?`<p class="pi-fail">${esc(m.error)}</p>`:''}
       ${(m.plots||[]).map(trace).join('')}
       <details><summary>${esc(m.tool)} · 查看参数与结果</summary><pre>${esc(JSON.stringify({args:m.args,result:m.result,error:m.error},null,2))}</pre></details>`;
-    if(view)item.querySelector('button').onclick=()=>showView(view.id);
+    if(view)item.querySelector('button').onclick=()=>{
+      const wid=r.widget || (r.action==='open_widget'?r.widget:'');
+      if(wid)openWidget(view.id,wid);else showView(view.id);
+    };
   } else if(m.role==='notice') item.textContent=m.text;
   else {
-    const who=m.role==='user'?'你':'Pi';
+    const who=m.role==='user'?'你':'天枢';
     item.innerHTML=`<header><b>${who}</b><small>${esc(m.model||'')} ${m.queue==='steer'?'补充指令':m.queue==='followUp'?'排队追问':''}</small>
       <button class="mini" data-copy>复制</button>${m.role==='user'?'<button class="mini" data-again>重用</button>':''}</header>
       <div class="pi-text">${format(m.text)}</div>
@@ -73,11 +79,11 @@ export function updateMessage(item,m){const text=item?.querySelector('.pi-text')
 export function saveReport(title, messages) {
   const lines=['# '+title,'','导出时间 '+new Date().toLocaleString(),''];
   for(const m of messages){
-    lines.push('## '+({user:'提问',assistant:'Pi 回答',tool:'工具 · '+m.text,notice:'提示'})[m.role],'');
+    lines.push('## '+({user:'提问',assistant:'天枢回答',tool:'工具 · '+m.text,notice:'提示'})[m.role],'');
     if(m.role==='tool')lines.push('~~~json',JSON.stringify({tool:m.tool,args:m.args,result:m.result,error:m.error},null,2),'~~~','');
     else lines.push(m.text,'');
     for(const [key,name] of Object.entries(m.attachments||{}))lines.push('- '+key+' · '+name);
   }
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/markdown;charset=utf-8'}));
-  a.download='LinkHub-Pi-'+Date.now()+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  a.download='LinkHub-天枢-'+Date.now()+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
