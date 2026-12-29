@@ -53,3 +53,7 @@ if (meter.identify(bus, maker, die) == uni226::Result::Ok &&
 ## 验证
 
 在库根目录执行 `g++ -std=c++11 -Wall -Wextra -Werror -pedantic -Isrc test/test_portable.cpp -o test226` 并运行产物。测试采用寄存器模型，覆盖所有公开时序组合、身份、读回、触发、异常、软硬件定标和告警。实物接入需先确认上拉电平、板卡版本和负载安全。数据依据 [TI INA226 SBOS547C](https://www.ti.com/lit/ds/symlink/ina226.pdf) §5.5、§6.5、§7。
+
+## 手册与资料
+
+- TI INA226 官方数据手册（SBOS547C）、MinerU 转换文本与 FlyingRC 原厂产品手册见 [`doc/`](doc/README.md)（含版本、SHA-256 与转换档位清单）。
