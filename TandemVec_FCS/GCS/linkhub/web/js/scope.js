@@ -1328,7 +1328,7 @@ export function mountScope(el, ctx) {
     const idx = clamp(best + direction * Math.max(1, Math.min(4, steps)), 0, VDIVS.length - 1);
     ch.vert = VDIVS[idx];
     // @formula 锚点值 = lo + 比例 × 量程。换档后反算中心，保持指针下的值不动。
-    // @ref rangeOf，纵轴从下到上取 0..1。
+    // @ref rangeOf 纵轴从下到上取 0..1。
     const anchor = range.lo + fraction * (range.hi - range.lo);
     ch.offset = anchor + (.5 - fraction) * ch.vert * 8;
   }
