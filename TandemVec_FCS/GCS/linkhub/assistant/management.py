@@ -71,14 +71,21 @@ def register(reg):
         http_counts = {}
         for policy, _ in a['http_policy'].values():
             http_counts[policy] = http_counts.get(policy, 0) + 1
+        dbg_n = a['firmware_dbg_token_count']
+        route_n = a['linkhub_routes_count']
+        rule_n = len(a['http_policy'])
         return {
             'complete': a['complete'],
-            'firmware_dbg_tokens': a['firmware_dbg_token_count'],
-            'linkhub_routes': a['linkhub_routes_count'],
+            'summary': f'矩阵完整={a["complete"]}：已覆盖 {route_n} 个运行时挂载路由点（对应 {rule_n} 条 HTTP 策略规则，其中部分前缀规则合并多个挂载点）以及 {dbg_n} 条固件 DBG 一级命令',
+            'linkhub_routes': route_n,
+            'linkhub_policy_rules': rule_n,
+            'firmware_dbg_tokens': dbg_n,
+            'audit_source': a.get('audit_source'),
+            'audit_warnings': a.get('audit_warnings', []),
             'http_policy_counts': http_counts,
             'http_policy': a['http_policy'],
             'dbg_policy': a['dbg_policy'],
-            'note': '标为 panel_action/blocked 的项目提供 open_human_action 直达按钮，由操作员接管。',
+            'note': '汇报数量时请直接引用 summary 与 linkhub_routes / firmware_dbg_tokens，不要把 http_policy 字典条数当运行时路由总数。标为 panel_action/blocked 的项目提供 open_human_action 直达按钮，由操作员接管。',
         }
 
     @reg.tool('workspace', '', '打开人工功能面板', '为不能由模型直接执行的功能生成一键直达按钮。用户点击后打开对应工作区并高亮面板。',
