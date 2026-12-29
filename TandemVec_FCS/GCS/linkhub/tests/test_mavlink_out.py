@@ -200,10 +200,10 @@ class EdgeCases(unittest.TestCase):
     """边界回归：断链不发假数据 / NaN 清洗 / 角度归一 / 端口顺延。"""
 
     @staticmethod
-    def _run(core, port, seconds=1.6):
+    def _run(core, seconds=1.6):
         cli = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         cli.bind(('127.0.0.1', 0))
-        out = MO.MavlinkOut(core, port=port, rate_hz=20.0)
+        out = MO.MavlinkOut(core, port=0, rate_hz=20.0)
         out.start()
         sink = io.BytesIO()
         hb = m2.MAVLink(sink)
@@ -229,7 +229,7 @@ class EdgeCases(unittest.TestCase):
             def telemetry(self):
                 return {}
 
-        got, st = self._run(DeadCore(), 14680)
+        got, st = self._run(DeadCore())
         self.assertIn('HEARTBEAT', got)
         self.assertNotIn('ATTITUDE', got, f'断链却发了姿态：{sorted(got)}')
         self.assertNotIn('RAW_IMU', got)
@@ -246,7 +246,7 @@ class EdgeCases(unittest.TestCase):
                               'heading_deg': 999.0},
                         '1': {'acc_x_ms2': float('nan'), 'gyro_y_dps': 1e9}}
 
-        got, st = self._run(BadCore(), 14681)
+        got, st = self._run(BadCore())
         att = got.get('ATTITUDE')
         self.assertIsNotNone(att, '未收到 ATTITUDE')
         self.assertEqual(att.roll, 0.0)
@@ -271,25 +271,29 @@ class EdgeCases(unittest.TestCase):
             def func_age_ms(self, func):
                 return 5000.0 if func == 3 else 10.0
 
-        got, _ = self._run(PartialCore(), 14683)
+        got, _ = self._run(PartialCore())
         self.assertNotIn('ATTITUDE', got, '姿态帧已过期却仍在发')
         self.assertIn('RAW_IMU', got)
         self.assertIn('HEARTBEAT', got)
 
     def test_port_taken_falls_back(self):
         """端口被占必须真顺延（不靠 SO_REUSEADDR 假绑定）。"""
-        blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        blocker.bind(('0.0.0.0', 14682))
-        try:
-            out = MO.MavlinkOut(FakeCore(TELE), port=14682, rate_hz=20.0)
-            out.start()
-            try:
-                self.assertNotEqual(out.port, 14682, '端口被占却没顺延')
-                self.assertGreater(out.port, 14682)
-            finally:
-                out.stop()
-        finally:
-            blocker.close()
+        # 让系统分配占用端口，留出顺延空间。两个独立回归进程不争抢同一编号。
+        for _ in range(10):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as blocker:
+                blocker.bind(('0.0.0.0', 0))
+                port = blocker.getsockname()[1]
+                if port > 65526:
+                    continue
+                out = MO.MavlinkOut(FakeCore(TELE), port=port, rate_hz=20.0)
+                out.start()
+                try:
+                    self.assertGreater(out.port, port, '端口被占却没顺延')
+                    self.assertLessEqual(out.port, port + 9)
+                finally:
+                    out.stop()
+                return
+        self.fail('没有找到可用的 UDP 测试起始端口')
 
 
 class FakeSock:
