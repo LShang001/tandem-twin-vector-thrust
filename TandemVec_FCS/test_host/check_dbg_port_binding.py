@@ -3,9 +3,8 @@
 @brief 静态检查 communication.cpp 的 DBG 入口与退出均同步绑定串口指针并自注入验证防回归。
 @frame N/A
 @units 无
-"""
 
-"""守护固件 DBG 控制台端口绑定不变量（防止 USB / 数传跨口假死回归）。
+守护固件 DBG 控制台端口绑定不变量（防止 USB / 数传跨口假死回归）。
 
 复现原缺陷：
 1. 从 USB (Serial8) 进入 DBG 把 s_dbg_port 指向 Serial8；
@@ -17,6 +16,7 @@
 - 所有 `s_dbg_mode = true` 的赋值语句之后 4 行内必须显式设置对应的 `s_dbg_port`；
 - 所有非 HIL/解锁强退的 DBG 关闭路径（exit 子命令）必须重置 `s_dbg_port = &Serial6`。
 """
+
 from pathlib import Path
 import re
 import sys
@@ -40,6 +40,15 @@ def check_source(text: str):
     elif 's_dbg_port = &Serial6' not in em.group(1).split('else if')[0]:
         errors.append('DBG exit 分支未将 s_dbg_port 恢复为 &Serial6')
 
+    # 残帧自愈仲裁必须在 DBG 文本扫描之前，且在同一拍生效
+    fn_start = text.find("void handleAnoCom()")
+    fn_text = text[fn_start:] if fn_start >= 0 else ""
+    arb_pos = fn_text.find("bfs::comm::arbitrateAnoRxStall(")
+    scan_pos = fn_text.find("if (dbg_scan_decision.run_dbg_scan")
+    recv_pos = fn_text.find("AnoCom.receiveData();")
+    if arb_pos < 0 or scan_pos < 0 or not (arb_pos < scan_pos < recv_pos):
+        errors.append("残帧自愈仲裁未在 DBG 扫描与 AnoCom.receiveData() 之前执行")
+
     return errors
 
 
@@ -57,7 +66,7 @@ def main():
         for e in errors:
             print('  -', e)
         return 1
-    print(f'[PASS] DBG 端口绑定守卫通过（自检注入 2 处缺陷全部被拦截）')
+    print(f'[PASS] DBG 端口绑定守卫通过（自检注入 3 处缺陷全部被拦截）')
     return 0
 
 

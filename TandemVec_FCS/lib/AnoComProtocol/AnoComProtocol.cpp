@@ -181,6 +181,14 @@ void AnoComProtocol::receiveData()
 
         _rxBuffer[_rxIndex++] = data;
 
+        // 2026-12-29：长度高字节到达时立即校验上限。若电台干扰把长度字节冲成 >256，
+        // 原实现会卡在残帧里等满 264B 或 100ms 断流超时，期间吞掉所有 DBG 文本命令。
+        if (_rxIndex == 6 && (data & 0xFF) > 1 && (_rxBuffer[4] + (_rxBuffer[5] << 8)) > ANO_MAX_DATA_LEN)
+        {
+            _rxIndex = 0;
+            continue;
+        }
+
         if (_rxIndex >= 8 && _rxIndex == (_rxBuffer[4] + (_rxBuffer[5] << 8)) + 8)
         {
             // 数据接收完成
