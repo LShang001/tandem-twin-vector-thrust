@@ -5,6 +5,7 @@
 @units m、m/s²、rad、s
 @ref VER-014、PROTOCOL-001
 """
+import csv
 import math
 from pathlib import Path
 import shutil
@@ -65,6 +66,49 @@ class BenchContracts(unittest.TestCase):
                          [*route,row(8,7,5,reason=reason,gnss_age_s=.5)],
                          [*route,row(10,7,5,reason=7,gnss_age_s=.5)]):
                 with self.assertRaises(RuntimeError):bench.verify_return(test,'gnss',7.5)
+
+    def test_body_motion_is_independent_of_return_and_estimated_heading(self):
+        # 机头向东前推，途中转向南，随后回到起飞点。两段都要沿各自机头。
+        def trace(points):
+            rows=[]
+            for i,(phase,rtl,n,e,yaw) in enumerate(points):
+                values=dict(wall_s=.005*i,board_us=(2**32-7500+i*5000)%2**32,phase=phase,rtl=rtl,
+                            true_n_m=n,true_e_m=e,true_yaw=math.radians(yaw),yaw_rad=0)
+                rows.append([values.get(key,0) for key in bench.HEADER])
+            return rows
+        east=[(1,0,0,0,90),(5,0,0,0,90),(5,0,0,.6,90)]
+        end=[(2,2,-.6,.6,180),(2,3,-.6,.5,180),(6,4,0,0,180)]
+        good=trace(east+[(5,0,0,.6,180),(5,0,-.6,.6,180)]+end)
+        result=bench.verify_return(good,expect_body='forward')
+        self.assertAlmostEqual(result['along_body_m'],1.2)
+        self.assertAlmostEqual(result['across_body_m'],0.)
+        # 返航终态完全相同，错误的北向、反向、无移动、无独立微调段均不得通过。
+        wrong=trace([east[0],east[1],(5,0,.6,0,90)]+end)
+        self.assertEqual(bench.verify_return(wrong)['arrival_error_m'],0.)
+        for invalid in [wrong,trace(east[:2]+[(5,0,0,-.6,90)]+end),trace(east[:2]+[east[1]]+end),
+                        trace([east[0]]+end),trace(east+[(1,0,0,0,90)]+end)]:
+            with self.assertRaises(RuntimeError):bench.verify_return(invalid,expect_body='forward')
+        for direction,n,e in [('right',-.6,0),('left',.6,0),('backward',0,-.6)]:
+            rows=trace(east[:2]+[(5,0,n,e,90)]+end)
+            result=bench.verify_return(rows,expect_body=direction)
+            self.assertAlmostEqual(result['along_body_m'],.6)
+        south=trace([east[0],(5,0,0,0,179),(5,0,-.9,0,-179)]+end)
+        self.assertAlmostEqual(bench.verify_return(south,expect_body='forward')['along_body_m'],.9)
+        for name,value in [('true_yaw',math.nan),('true_n_m',math.inf),('board_us',12345678),('rx_drop',1)]:
+            broken=[row.copy() for row in good]
+            broken[2][bench.HEADER.index(name)]=value
+            with self.assertRaises(RuntimeError):bench.verify_return(broken,expect_body='forward')
+        (ROOT/'tmp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
+            path=Path(folder)/'trace.csv'
+            with path.open('w',newline='',encoding='utf8') as out:
+                csv.writer(out).writerows([bench.HEADER,*good])
+            self.assertEqual(bench.read_trace(path),good)
+            with path.open('a',newline='',encoding='utf8') as out:
+                csv.writer(out).writerow(good[0])
+            with self.assertRaises(ValueError):bench.read_trace(path)
+            path.write_text('wall_s,phase\n1,1\n',encoding='utf8')
+            with self.assertRaises(ValueError):bench.read_trace(path)
 
     def test_rk4_stationary_and_hover(self):
         compiler=shutil.which('g++')

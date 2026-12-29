@@ -163,14 +163,67 @@ def channels(armed=False, throttle=1500, position=False, permission=False):
             1800 if armed else 988,1700 if position else 1500,988,988,1900 if permission else 988]+[988]*6
 
 
-def verify_return(rows, fault='', fault_at=0.):
+BODY_AXES={'forward':0.,'right':math.pi/2,'backward':math.pi,'left':-math.pi/2}
+
+
+def read_trace(path):
+    """只接收本台架的原始轨迹，禁止把地面降频记录或重排的列当作模型真值。"""
+    rows=[]
+    with path.open(encoding='utf-8-sig',newline='') as source:
+        reader=csv.reader(source)
+        if next(reader,None)!=HEADER:raise ValueError('台架轨迹表头不匹配')
+        for fields in reader:
+            if len(fields)!=len(HEADER):raise ValueError('轨迹字段缺失或多出')
+            row=[int(v) if i in (1,2,3,4,5,6,20) else float(v) for i,v in enumerate(fields)]
+            if not all(map(math.isfinite,row)) or (rows and row[0]<rows[-1][0]):
+                raise ValueError('轨迹数值无效或时间回退')
+            rows.append(row)
+    return rows
+
+
+def _body_progress(samples, direction):
+    """单一持续推杆试验。只用虚拟机体的实际运动，地面指令和板端航向估计不充当真值。"""
+    if direction not in BODY_AXES or len(samples)<2:
+        raise RuntimeError('缺少指定的连续手动平移段')
+    along=across=0.
+    for a,b in zip(samples,samples[1:]):
+        # @formula [纵向,横向]ᵀ = Σ R(−ψ真−杆向) [ΔN,ΔE]ᵀ。角差取短弧，允许跨过 ±π。
+        # @ref MOD-002 §2、VER-014。每个区间投影到当时的机头，不能用结束航向旋转整段位移。
+        if not all(math.isfinite(r[i]) for r in (a,b) for i in (21,22,29)):
+            raise RuntimeError('手动平移的模型真值无效')
+        yaw=a[29]+.5*math.remainder(b[29]-a[29],2*math.pi)+BODY_AXES[direction]
+        n,e=b[21]-a[21],b[22]-a[22]
+        along+=n*math.cos(yaw)+e*math.sin(yaw)
+        across+=e*math.cos(yaw)-n*math.sin(yaw)
+    # 专项识别方向的门限，不改变机上控制或返航包线。
+    if not (math.isfinite(along) and .5<=along and abs(across)<=along*math.tan(math.radians(15))):
+        raise RuntimeError(f'手动方向与模型真值不符，沿杆 {along:.3f} m，横偏 {across:.3f} m')
+    return {'along_body_m':round(along,4),'across_body_m':round(across,4)}
+
+
+def verify_return(rows, fault='', fault_at=0., *, expect_body=''):
     """只认本次从就绪到执行的完整证据。失效要有真实停发时刻、板端原因及关键观测。"""
     ready=active=terminal=None
     inbound=[]
+    manual=[]
+    last_tick=None
+    previous_phase=None
     for row in rows:
         t,phase,rtl=row[0],row[3],row[4]
+        if row[20]:raise RuntimeError('轨迹含注入丢弃，不能判定通过')
         if phase==1 and ready is None:ready=t
         if ready is None:continue
+        if expect_body:
+            if last_tick is not None and not 0<(row[1]-last_tick)%2**32<=25000:
+                raise RuntimeError('板端时间不连续，无法判断手动方向')
+            last_tick=row[1]
+            if phase==5:
+                if rtl or previous_phase not in (1,5):
+                    raise RuntimeError('手动平移段必须从就绪开始且保持连续')
+                manual.append(row)
+            elif phase in (0,1) and active is not None:
+                raise RuntimeError('手动试验跨越控制会话')
+            previous_phase=phase
         if phase in (2,3,4,5) and active is None:active=t
         if active is None:continue
         if rtl==3:inbound.append(row)
@@ -179,6 +232,7 @@ def verify_return(rows, fault='', fault_at=0.):
             break
     if terminal is None or not inbound:
         raise RuntimeError('未收到本次授权、实际返程和终态的连续记录')
+    progress=_body_progress(manual,expect_body) if expect_body else {}
     t,_,flags,phase,rtl,reason=terminal[:6]
     if fault:
         # GNSS 收帧时标与导航融合年龄分别计时。两个门先后相差至多一个导航周期。
@@ -188,15 +242,15 @@ def verify_return(rows, fault='', fault_at=0.):
                 (fault=='gnss' and terminal[17]<.44) or (fault=='rc' and flags&32) or
                 (fault=='imu' and terminal[19]<=0)):
             raise RuntimeError('退出时刻、观测或原因与指定故障不一致')
-        return {'exit':reason,'after_fault_s':round(t-active-fault_at,4)}
+        return {**progress,'exit':reason,'after_fault_s':round(t-active-fault_at,4)}
     if phase!=6 or rtl!=4 or reason!=0:
         raise RuntimeError('未正常完成返航')
     # 终态的虚拟机体位置独立于导航回执，不能用相对授权点的位移作返航真值。
     error=math.hypot(terminal[21],terminal[22])
     change=max(abs(row[23]-inbound[0][23]) for row in [*inbound,terminal])
-    if error>1.6 or change>.5 or math.hypot(terminal[11],terminal[12])>.61:
+    if not (error<=1.6 and change<=.5 and math.hypot(terminal[11],terminal[12])<=.61):
         raise RuntimeError('返航真值或板端导航误差超出台架验收范围')
-    return {'arrival_error_m':round(error,4),'height_change_m':round(change,4),
+    return {**progress,'arrival_error_m':round(error,4),'height_change_m':round(change,4),
             'inbound_s':round(t-inbound[0][0],4)}
 
 
@@ -295,14 +349,16 @@ def run(args):
     if parser.bad or not rows or rows[-1][20]:
         raise RuntimeError('HIL 串口出现坏帧或上行丢弃，保留轨迹待复测')
     if args.closed:
-        print('VERDICT',verify_return(rows,args.fault,args.fault_at),flush=True)
+        print('VERDICT',verify_return(rows,args.fault,args.fault_at,expect_body=args.expect_body),flush=True)
 
 
 def main():
     ap=argparse.ArgumentParser(description='共轴无输出固件 HIL，另用 UART6 运行任务')
     ap.add_argument('--plant',type=Path,default=Path(__file__).with_name('coaxial_plant.dll'))
-    ap.add_argument('--port',required=True);ap.add_argument('--serial',required=True)
-    ap.add_argument('--output',type=Path,required=True);ap.add_argument('--seconds',type=float,default=90.)
+    ap.add_argument('--port');ap.add_argument('--serial')
+    ap.add_argument('--output',type=Path);ap.add_argument('--seconds',type=float,default=90.)
+    ap.add_argument('--replay-csv',type=Path,help='只读取已有台架 CSV，不加载动力学库或打开串口')
+    ap.add_argument('--expect-body',choices=BODY_AXES,default='',help='检验单方向手动平移，再检验返航')
     ap.add_argument('--yaw-deg',type=float,default=0.,help='虚拟机体初始航向，北 0°、东 90°，姿态只经传感器传给飞控')
     ap.add_argument('--seed',type=int,default=1);ap.add_argument('--noisy',action='store_true')
     ap.add_argument('--fault',choices=['imu','rc','baro','gnss','mag','stick','heartbeat'],default='',
@@ -311,6 +367,13 @@ def main():
     ap.add_argument('--closed',action='store_true',help='仅在确认专用硬件隔离标识、健康和断动力后模拟遥控')
     args=ap.parse_args()
     if not 1<=args.seconds<=900 or not 0<=args.fault_at<=args.seconds:ap.error('时间参数无效')
+    if args.replay_csv:
+        if args.closed or args.port or args.serial or args.output:ap.error('离线复核不接受上板与输出选项')
+        rows=read_trace(args.replay_csv)
+        print('TRACE',verify_return(rows,args.fault,args.fault_at,expect_body=args.expect_body))
+        return
+    if not (args.port and args.serial and args.output):ap.error('台架需要端口、设备序号和新输出路径')
+    if args.expect_body and not args.closed:ap.error('手动平移验收仅用于闭环或离线轨迹')
     run(args)
 
 
