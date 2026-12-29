@@ -81,6 +81,10 @@ def split_frames(buf: bytes):
     return out, bad, i
 
 
+# 不同串口实例以及同实例换源均分配新代号，防止一次重连后序号从头开始时拼入旧样本。
+_wave_generations = itertools.count(1)
+
+
 class LinkCore:
     """链路中枢：串口 -> 解析 -> 多路 UDP；UDP 命令 -> 串口。"""
 
@@ -150,6 +154,11 @@ class LinkCore:
         # 容量 20000：实时 50Hz 下约 400 s，回放灌数据时能装下一次完整飞行。
         self._hist: dict[str, deque] = {}
         self._hist_maxlen = 20000
+        # 只为有订阅的窗口保留短增量。慢客户端从 _hist 补历史，收串口的线程不做序列化。
+        self._wave_ring: deque = deque(maxlen=1024)
+        self._wave_seq = 0
+        self._wave_gen = next(_wave_generations)
+        self._wave_wake = None
 
         # 运行模式：telemetry（AnoCom 帧）| dbg（固件文本台，二者互斥）
         self._mode = 'telemetry'
@@ -673,27 +682,76 @@ class LinkCore:
                     w['event'].set()
         if dec:
             if 'monitor' in self.modules and self._replay is None:
-                self._record_hist(dec, ts=now)
+                self._record_hist(dec, ts=now, func=f.func)
             if 'record' in self.modules:
                 self._write_record(now)
 
     # ---------- 时序缓冲 ----------
-    def _record_hist(self, dec: dict, ts: float | None = None) -> None:
-        """@brief 把一份解码结果里的数值字段写进时序缓冲
-
-        @param ts 采样时间（Unix 秒）；回放时必须传记录里的原始时间戳，
-                  否则算出来的采样率是墙钟假值，频域分析全错。
-        """
+    def _record_hist(self, dec: dict, ts: float | None = None, func: int = 0,
+                     *, replay_source=None) -> None:
+        """@brief 实时和回放分别按接收时间和日志原始时间入库，单位为秒。"""
         now = time.time() if ts is None else float(ts)
+        pairs = [(k, float(v)) for k, v in dec.items()
+                 if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)]
+        if not pairs or not math.isfinite(now):
+            return
         with self._lock:
-            for k, v in dec.items():
-                if isinstance(v, bool) or not isinstance(v, (int, float)):
-                    continue
+            # 入锁前可能刚发生切源或旧回放线程才结束等待。
+            if self._replay is not replay_source:
+                return
+            for k, val in pairs:
                 dq = self._hist.get(k)
                 if dq is None:
                     dq = deque(maxlen=self._hist_maxlen)
                     self._hist[k] = dq
-                dq.append((now, float(v)))
+                dq.append((now, val))
+            wake = self._wave_wake
+            if wake is None:
+                return
+            self._wave_seq += 1
+            self._wave_ring.append((now, func, pairs))
+        wake()
+
+    def _reset_wave_locked(self) -> None:
+        self._wave_ring.clear()
+        self._wave_gen = next(_wave_generations)
+        self._wave_seq = 0
+
+    def set_wave_wake(self, callback) -> None:
+        """@brief 首个波形窗口启用通知，最后一个离开时释放增量缓冲。"""
+        with self._lock:
+            self._wave_wake = callback
+            if callback is None:
+                self._wave_ring.clear()
+
+    def wave_cursor(self) -> tuple[int, int]:
+        with self._lock:
+            return self._wave_gen, self._wave_seq
+
+    def wave_delta(self, gen: int, after_seq: int, max_items: int = 512,
+                   channels: set[str] | None = None) -> dict:
+        """@brief 从队尾反向取增量，持锁时间只与新行数有关。每个连接单独推进游标。"""
+        with self._lock:
+            current, seq = self._wave_gen, self._wave_seq
+            replay = self._replay is not None
+            count = seq - after_seq
+            reset = gen != current or not 0 <= count <= min(len(self._wave_ring), max_items)
+            # 超过单包预算时及时发送最新一小段，缺失区间由历史接口补齐。
+            take = min(seq, len(self._wave_ring), max(1, max_items), 32) if reset else count
+            rows = list(itertools.islice(reversed(self._wave_ring), take))
+        groups = []
+        for stamp, func, pairs in reversed(rows):
+            # 只合并相邻同构帧。多主题 ULog 会在同一功能码下交错出现不同的列。
+            if channels is not None:
+                pairs = [(k, v) for k, v in pairs if k in channels]
+                if not pairs:
+                    continue
+            keys = [k for k, _ in pairs]
+            if not groups or groups[-1]['func'] != func or groups[-1]['k'] != keys:
+                groups.append({'func': func, 'k': keys, 'r': []})
+            groups[-1]['r'].append([stamp, *(v for _, v in pairs)])
+        return {'type': 'wave', 'gen': current, 'seq': seq, 'reset': reset,
+                'replay': replay, 'f': groups}
 
     def hist_series(self, channels: list[str], n: int = 2000,
                     since: float | None = None) -> dict:
@@ -702,23 +760,18 @@ class LinkCore:
         @param since 只取时间戳大于 since（Unix 秒）的点；前端增量拉取用，
                      从尾部向前扫，追平后每次只复制几十个点，不再在锁内复制整条缓冲
         """
-        out = {}
+        # 锁内仅拷贝所需样本的引用。HTTP 和 wave 共用相同的浮点时标，避免舍入形成重影。
+        selected = {}
         with self._lock:
             for name in channels:
                 dq = self._hist.get(name)
                 if not dq:
                     continue
-                if since is None:
-                    pts = list(itertools.islice(dq, max(0, len(dq) - n), None))
-                else:
-                    pts = []
-                    for t, v in reversed(dq):
-                        if t <= since or len(pts) >= n:
-                            break
-                        pts.append((t, v))
-                    pts.reverse()
-                out[name] = [[round(t, 3), v] for t, v in pts]
-        return out
+                tail = itertools.islice(reversed(dq), max(0, n))
+                if since is not None:
+                    tail = itertools.takewhile(lambda point: point[0] > since, tail)
+                selected[name] = list(tail)
+        return {key: [[t, v] for t, v in reversed(rows)] for key, rows in selected.items()}
 
     def hist_raw(self, channel: str) -> list:
         """@brief 取单通道原始 [(t, v)] 序列（分析模块用）"""
@@ -737,6 +790,7 @@ class LinkCore:
         with self._lock:
             self._hist.clear()
             self._history.clear()
+            self._reset_wave_locked()
 
     # ---------- 报警 ----------
     def flat_snapshot(self) -> dict:
@@ -784,10 +838,12 @@ class LinkCore:
         except Exception:
             snap = {}
         with self._lock:
-            events = list(self._alarm_events)
-        total = len(events)
-        if events_limit is not None:
-            events = events[-events_limit:]
+            total = len(self._alarm_events)
+            if events_limit is None:
+                events = list(self._alarm_events)
+            else:
+                events = list(itertools.islice(reversed(self._alarm_events), max(0, events_limit)))
+                events.reverse()
         return {'enabled': True, **snap, 'events': events, 'events_total': total}
 
     def alarms_clear(self) -> None:
@@ -897,10 +953,13 @@ class LinkCore:
         else:
             src = TlogReplaySource(str(p)) if is_tlog else ReplaySource(str(p))
         src.open()
-        self.clear_hist()
         self._replay_cancel = threading.Event()
-        self._replay = src
-        self._replay_id = time.time_ns()
+        with self._lock:
+            self._hist.clear()
+            self._history.clear()
+            self._reset_wave_locked()
+            self._replay = src
+            self._replay_id = time.time_ns()
         self._replay_speed = max(0.0, min(50.0, float(speed)))
         self._replay_thread = threading.Thread(
             target=self._replay_loop, args=(src, self._replay_cancel, self._replay_speed),
@@ -918,6 +977,7 @@ class LinkCore:
             if self._replay is not None:
                 self._hist.clear()
                 self._history.clear()
+                self._reset_wave_locked()
             self._replay = None
             self._replay_snap = {}
         self._replay_thread = None
@@ -955,7 +1015,7 @@ class LinkCore:
                 t_last = t_now
                 snap = {k: v for k, v in row.items() if v is not None}
                 # 记录原始时标，频谱与统计保持原采样间隔。
-                self._record_hist(snap, ts=t_now / 1000.0)
+                self._record_hist(snap, ts=t_now / 1000.0, func=-1, replay_source=src)
                 with self._lock:
                     if self._replay is src:
                         if getattr(src, 'multi_topic', False):
@@ -985,6 +1045,7 @@ class LinkCore:
                 self._func_rx.clear()
                 self._hist.clear()
                 self._history.clear()
+                self._reset_wave_locked()
         if 'record' not in self.modules:
             self.record_stop()
             self.replay_stop()

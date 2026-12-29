@@ -6,7 +6,7 @@
 @brief   把 LinkCore 的能力按模块暴露成 REST/WS 接口并托管多页前端；
          串口、地址、端口都支持 auto（自动识别/自动避让）与运行时切换。
 @details 输入：HTTP 请求、WS 连接；处理：调用 LinkCore 读写串口/UDP；
-         输出：JSON 状态与遥测、10Hz WS 推送、静态页面。
+         输出：JSON 状态与遥测、10 Hz 快照与按需波形增量、静态页面。
 @theory  N/A（服务封装）
 @ref     linkhub/README.md、linkhub/modules.py、GCS/docs/GCS-扩展指南.md
 @frame   N/A
@@ -623,8 +623,12 @@ def api_series(channels: str = '', n: int = 2000, since: float | None = None):
     if gate:
         return gate
     names = [c for c in (channels or '').split(',') if c]
-    return {'ok': True, 'ts': round(time.time(), 3),
-            'series': core.hist_series(names, max(1, min(n, 20000)), since)}
+    link = core
+    generation, _ = link.wave_cursor()
+    series = link.hist_series(names, max(1, min(n, 20000)), since)
+    if link is not core or generation != link.wave_cursor()[0]:
+        return _err('链路或回放已切换，请刷新波形', 409)
+    return {'ok': True, 'ts': time.time(), 'gen': generation, 'series': series}
 
 
 @app.get('/api/analysis/spectrum')
@@ -1473,9 +1477,14 @@ def _stop_runtime() -> None:
 # 单一广播任务：每 100 ms 组装一次快照，序列化一次，发给全部客户端。
 # 原来每个连接各自组装，N 个客户端就有 N 份枚举网卡、N 份 JSON 和 N 次插件钩子。
 WS_PERIOD_S = 0.1
-WS_ALARM_EVENTS = 50          # 每拍只带最近 50 条事件，完整历史走 /api/alarms
-_ws_clients: set[WebSocket] = set()
+# 高频波形推送上限（250 Hz，最小合批间隔 4 ms）：仅发给显式发送 wave_sub 订阅帧的客户端。
+# 平时按串口解码到达事件即时推送（无定时轮询等待），不足 4 ms 的连续碎批合并到 4 ms 边界发送。
+# 未订阅的旧客户端、外部脚本和测试只收到原有 10 Hz tick，完全兼容。
+WAVE_MIN_INTERVAL_S = 0.004
+WS_ALARM_EVENTS = 50
+_ws_clients: dict[WebSocket, _Client] = {}
 _ws_state: dict = {'task': None, 'last': None}
+_wave_source: LinkCore | None = None
 
 
 def _build_tick() -> dict:
@@ -1483,6 +1492,7 @@ def _build_tick() -> dict:
     c = core
     st = c.status() if c else {'running': False}
     st['version'] = APP_VERSION
+    st['wave_gen'] = c.wave_cursor()[0] if c else None
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
     st['record'] = c.record_state() if c else {'on': False}
     st['replay'] = c.replay_state() if c else {'on': False}
@@ -1506,12 +1516,89 @@ def _tick_once() -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-async def _ws_send(ws: WebSocket, text: str) -> bool:
-    try:
-        await asyncio.wait_for(ws.send_text(text), timeout=1.0)
-        return True
-    except Exception:
-        return False
+class _Client:
+    """每连接一个发送协程。等待网络时只保留最新快照和读游标，增量共享核心环。"""
+
+    def __init__(self, ws: WebSocket):
+        self.ws = ws
+        self.ready = asyncio.Event()
+        self.tick = None
+        self.channels = None
+        self.cursor = None
+        self.wave_ready = False
+
+    def subscribe(self, msg: dict) -> None:
+        enabled = msg.get('on') is True
+        names = msg.get('channels')
+        self.channels = ({k for k in names if isinstance(k, str)} if isinstance(names, list) else None)
+        if not enabled:
+            self.cursor = None
+            self.wave_ready = False
+        elif self.cursor is None:
+            self.cursor = core.wave_cursor() if core else (-1, 0)
+        _bind_wave_source()
+
+    async def send(self) -> None:
+        while True:
+            await self.ready.wait()
+            self.ready.clear()
+            if self.tick is not None:
+                text, self.tick = self.tick, None
+                await self._send(text)
+            if not self.wave_ready or self.cursor is None or core is None:
+                continue
+            self.wave_ready = False
+            delta = core.wave_delta(*self.cursor, channels=self.channels)
+            self.cursor = delta['gen'], delta['seq']
+            if delta['f'] or delta['reset']:
+                await self._send(json.dumps(delta, separators=(',', ':')))
+
+    async def _send(self, text: str) -> None:
+        await asyncio.wait_for(self.ws.send_text(text), timeout=1.0)
+
+
+def _bind_wave_source() -> None:
+    """首个订阅、切串口和最后一个取消订阅时重绑，所有状态切换都在事件循环内执行。"""
+    global _wave_source
+    link = core if any(c.cursor is not None for c in _ws_clients.values()) else None
+    if link is _wave_source:
+        return
+    if _wave_source is not None:
+        _wave_source.set_wave_wake(None)
+    _wave_source = link
+    if link is None:
+        return
+    loop = asyncio.get_running_loop()
+    queued = False
+    last = 0.0
+
+    def publish():
+        nonlocal queued, last
+        if link is not _wave_source:
+            return
+        delay = WAVE_MIN_INTERVAL_S - (loop.time() - last)
+        if delay > 0:
+            loop.call_later(delay, publish)
+            return
+        queued = False
+        last = loop.time()
+        for client in _ws_clients.values():
+            if client.cursor is not None:
+                client.wave_ready = True
+                client.ready.set()
+
+    def wake():
+        # 同一串口读取批次可能解出多帧，只跨线程通知一次。关闭期间允许最后一次通知失效。
+        nonlocal queued
+        if not queued:
+            queued = True
+            try:
+                loop.call_soon_threadsafe(publish)
+            except RuntimeError:
+                queued = False
+
+    link.set_wave_wake(wake)
+    publish()
 
 
 async def _ws_broadcaster() -> None:
@@ -1526,11 +1613,10 @@ async def _ws_broadcaster() -> None:
             text = None
         if text is not None:
             _ws_state['last'] = text
-            clients = list(_ws_clients)
-            results = await asyncio.gather(*(_ws_send(w, text) for w in clients))
-            for w, ok in zip(clients, results):
-                if not ok:
-                    _ws_clients.discard(w)
+            _bind_wave_source()
+            for client in _ws_clients.values():
+                client.tick = text
+                client.ready.set()
         next_t += WS_PERIOD_S
         delay = next_t - loop.time()
         if delay < 0:
@@ -1540,27 +1626,43 @@ async def _ws_broadcaster() -> None:
     _ws_state['task'] = None
 
 
+async def _ws_commands(client: _Client) -> None:
+    while True:
+        raw = await client.ws.receive_text()
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(msg, dict) and msg.get('type') == 'wave_sub':
+            client.subscribe(msg)
+
+
 @app.websocket('/ws')
 async def ws_endpoint(ws: WebSocket):
     if not _host_allowed(ws.headers.get('host', '')):
         await ws.close(code=1008)
         return
     await ws.accept()
-    _ws_clients.add(ws)
-    if _ws_state['last']:
-        await _ws_send(ws, _ws_state['last'])     # 新连接先拿到上一拍，界面不等 100 ms
+    client = _ws_clients[ws] = _Client(ws)
     task = _ws_state['task']
     if task is None or task.done():
         _ws_state['task'] = asyncio.create_task(_ws_broadcaster())
+    elif _ws_state['last']:
+        client.tick = _ws_state['last']
+        client.ready.set()
+    workers = [asyncio.create_task(client.send()), asyncio.create_task(_ws_commands(client))]
     try:
-        while True:
-            await ws.receive_text()               # 只为感知断开；客户端消息忽略
-    except WebSocketDisconnect:
-        pass
-    except Exception:
+        done, _ = await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+        for worker in done:
+            worker.result()
+    except (WebSocketDisconnect, OSError, TimeoutError):
         pass
     finally:
-        _ws_clients.discard(ws)
+        _ws_clients.pop(ws, None)
+        _bind_wave_source()
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
 
 
 # ---------- 插件层 ----------
