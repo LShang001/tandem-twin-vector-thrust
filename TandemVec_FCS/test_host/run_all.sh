@@ -43,6 +43,13 @@ esac
 
 fail=0
 
+echo "---- DBG 控制台跨口绑定静态守卫 ----"
+if ! py -3.12 "$NROOT/test_host/check_dbg_port_binding.py"; then
+  echo "[FAIL] check_dbg_port_binding"
+  fail=1
+fi
+echo
+
 run_one() {
   local src="$1" name="$2" extra_includes="$3" extra_sources="${4:-}"
   local out="$BIN_DIR/$name$EXE_SUFFIX"

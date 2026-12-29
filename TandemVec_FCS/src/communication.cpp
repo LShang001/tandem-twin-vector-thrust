@@ -659,6 +659,8 @@ void handleAnoCom()
             break;
           }
           s_dbg_mode = true;
+          s_dbg_port = &Serial6;   // 必须同步绑定命令收发口，避免上次 USB DBG 残留指针指向 Serial8
+          s_dbg_last_activity_ms = 0;
           dbg_line_len = 0;
           Serial6.println(F("[DBG] Debug mode ON. Type 'help' for commands, 'exit' to quit."));
           return;
@@ -694,6 +696,7 @@ void handleAnoCom()
           }
           s_dbg_mode = true;
           s_dbg_port = &Serial8;
+          s_dbg_last_activity_ms = 0;
           dbg_line_len = 0;
           Serial8.println(F("[DBG] Debug mode ON (USB Serial8). Type 'help' / 'exit'."));
           return;
@@ -744,6 +747,8 @@ void handleAnoCom()
             }
             s_mav_active = false;
             s_dbg_mode = true;
+            s_dbg_port = &Serial6;
+            s_dbg_last_activity_ms = 0;
             Serial6.println(F("[DBG] Debug mode ON (from MAVLink). Type 'help'."));
             return;
           }
@@ -5035,6 +5040,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       else if (strncmp(line, "exit", 4) == 0) {
         serial.println(F("[DBG] Debug mode OFF. Back to telemetry."));
         stopLedDebug();
+        s_dbg_port = &Serial6;   // 退出恢复数传口指针，避免下次数传进 DBG 仍读写 USB
+        s_dbg_last_activity_ms = 0;
+        anoVarsListCancel();
         dbgMode = false;
       }
       else if (strncmp(line, "reset", 5) == 0) {
