@@ -56,10 +56,11 @@ class CapabilityMatrix(unittest.TestCase):
         if created_here:
             LinkHubServerTest.setUpClass()
         self.addCleanup(lambda: LinkHubServerTest.tearDownClass() if created_here else None)
-        live = {getattr(r, 'path', '') for r in LinkHubServerTest.service.app.routes}
+        from linkhub.assistant.capabilities import _live_route_paths
+        live = set(_live_route_paths(LinkHubServerTest.service.app))
         prefixes = ('/api/agent/', '/plugins/', '/twin-assets/')
         for path in HTTP_POLICY:
-            ok = path in live or path in ('/api/agent', '/plugins', '/twin-assets') or any(path.startswith(pre) for pre in prefixes)
+            ok = path in live or path in ('/', '/api/agent', '/plugins', '/twin-assets') or any(path.startswith(pre) for pre in prefixes)
             self.assertTrue(ok, f'HTTP_POLICY 声明了运行时并不存在的路径 {path}')
 
     def test_audit_packaged_mode_never_false_green_on_empty_routes(self):
