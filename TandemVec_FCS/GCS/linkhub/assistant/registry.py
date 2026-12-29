@@ -13,6 +13,7 @@ import re
 from typing import Callable
 
 GROUPS = {
+    'flight': '申请单次航点飞行（逐次确认）',
     'workspace': '工作台与使用说明', 'monitor': '遥测与告警', 'records': '所选记录',
     'analysis': '波形与频域', 'params': '参数目录', 'diagnostics': '诊断与校准',
     'actions': '申请本机操作', 'device': '申请飞控操作',
@@ -34,6 +35,9 @@ def number(low, high, description='', integer=False):
 
 def _validate(schema, value):
     kind = schema['type']
+    if kind == 'object':
+        return (type(value) is dict and set(schema['required']) <= value.keys() <= schema['properties'].keys()
+                and all(_validate(schema['properties'][key], item) for key,item in value.items()))
     if kind == 'string':
         return (isinstance(value, str) and schema.get('minLength', 0) <= len(value) <= schema.get('maxLength', 512)
                 and ('enum' not in schema or value in schema['enum']))
@@ -107,8 +111,8 @@ class Registry:
 
 
 def create_registry():
-    from . import analysis, management, observations, operations
+    from . import analysis, management, observations, operations, flight
     registry = Registry()
-    for module in (observations, analysis, operations, management):
+    for module in (observations, analysis, operations, management, flight):
         module.register(registry)
     return registry

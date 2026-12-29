@@ -42,3 +42,37 @@ body:has(.mission) #watchStrip{display:none!important}
 .ms-live-label.real{color:var(--warn)}
 .ms-legend span.ms-live-label:before{display:none}
 @container (max-width:890px){.mission-active .ms-heading{display:none}.mission-active .ms-chart canvas{height:clamp(180px,32dvh,340px)}.mission-active .ms-legend .ms-note{display:none}.mission-active .ms-chart .ms-bar{padding:7px 12px;min-height:36px}.mission-active .ms-chart .ms-actions button:disabled{display:none}.mission-active .ms-connect{display:none}}
+
+/* 两个指针分别占用一个盘，保留系统安全区域。独立操控视图不随手机高度跳动。 */
+.ms-sticks{margin-top:10px;background:var(--card-2);border-radius:12px;border:1px solid var(--line-2);padding:10px;user-select:none;-webkit-user-select:none;overflow:hidden}
+.ms-stick-head,.ms-stick-bottom,.ms-dials{display:flex;align-items:center;gap:6px;justify-content:space-between;flex-wrap:wrap}
+.ms-stick-head strong{font-size:13px;color:var(--cyan);margin-right:auto}.ms-sticks .ms-stick-head button{padding:7px 8px;min-height:38px}
+.ms-stick-bottom{color:var(--muted);font-size:12px}.ms-stick-bottom output,.ms-dial-block output{font-family:var(--mono);color:var(--cyan);font-variant-numeric:tabular-nums}
+.ms-dials{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:12px 0;touch-action:none;overscroll-behavior:contain}
+.ms-dial-block{display:grid;justify-items:center;gap:8px;min-width:0}.ms-dial-block strong{font-size:14px}
+.ms-dial{position:relative;width:min(100%,250px);aspect-ratio:1;border:1px solid var(--line-2);border-radius:50%;touch-action:none;cursor:crosshair;
+ background:linear-gradient(90deg,transparent calc(50% - .5px),var(--muted) 50%,transparent calc(50% + .5px)),linear-gradient(0deg,transparent calc(50% - .5px),var(--muted) 50%,transparent calc(50% + .5px)),radial-gradient(circle,var(--card) 23%,var(--line-2) 24%,var(--card) 25% 45%,var(--line-2) 46%,var(--card) 47% 64%,var(--line-2) 65%,var(--card-2) 66%);box-shadow:inset 0 0 20px #0002;opacity:.56}
+.ms-sticks.enabled .ms-dial{opacity:1;border-color:color-mix(in srgb,var(--cyan) 48%,var(--line))}.ms-dial *{pointer-events:none;position:absolute}
+.ms-dial .axis-0,.ms-dial .axis-2{left:50%;transform:translateX(-50%)}.ms-dial .axis-1,.ms-dial .axis-3{top:50%;transform:translateY(-50%)}
+.ms-dial .axis-0{top:5%}.ms-dial .axis-2{bottom:5%}.ms-dial .axis-3{left:6%}.ms-dial .axis-1{right:6%}
+.ms-dial i{left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;aspect-ratio:1}.ms-thumb{width:24%;background:var(--msoft);border:2px solid var(--cyan);box-shadow:0 0 15px #19dacc38,inset 0 0 12px #4ccfc133}.ms-center{width:9%;border:1px dashed var(--cyan)}
+.ms-dial[data-stick=lift] .ms-thumb{border-color:var(--warn)}.ms-dial[data-stick=lift] .ms-center{height:68%;aspect-ratio:auto;border-radius:32px;border-color:var(--warn)}
+.mission .ms-sticks.wide{position:fixed;inset:0;z-index:9000;background:var(--bg);margin:0;display:flex;flex-direction:column;justify-content:space-between;border-radius:0;padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));touch-action:none;overscroll-behavior:none}
+.ms-sticks.wide .ms-dial{width:min(41vw,52dvh,410px)}.ms-sticks.wide .ms-dials{width:100%;max-width:1440px;margin:auto;gap:4vw;grid-template-columns:1fr 1fr}
+.ms-sticks.wide .ms-stick-head button{min-height:44px}.ms-sticks.wide .ms-stick-head,.ms-sticks.wide .ms-stick-bottom{gap:10px}
+.ms-sticks.wide .ms-dial-block{font-size:17px}.ms-sticks.wide .ms-stick-head strong{font-size:16px}
+@media (orientation:portrait) and (max-width:720px){.ms-sticks.wide .ms-dials{grid-template-columns:1fr;gap:1.8dvh}.ms-sticks.wide .ms-dial{width:min(68vw,28dvh)}.ms-sticks.wide .ms-dial-block{gap:4px}.ms-sticks.wide .ms-stick-head strong{width:100%}}
+@media (max-height:490px) and (orientation:landscape){.ms-sticks.wide .ms-dial{width:min(36vw,48dvh)}.ms-sticks.wide .ms-dials{padding:3px}.ms-sticks.wide .ms-dial-block{gap:3px}}
+.mission .ms-editor [data-m=table]{max-height:340px;overflow:auto}.mission .ms-editor [data-m=table]>.ms-line:first-child{position:sticky;top:0;background:var(--card);padding:4px 0}
+
+.ms-geo-bar,.ms-geo-inputs{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ms-geo-bar,.ms-geo{padding:7px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
+.ms-geo summary{cursor:pointer;color:var(--text)}.ms-geo-bar [data-m=pointer]{margin-left:auto;font-family:var(--mono)}.ms-geo-inputs{margin:10px 0}.ms-geo-inputs label{flex:1;min-width:100px}.ms-geo input{width:100%;margin-top:4px}
+.ms-geo small{display:block;margin-top:8px}.ms-chart [data-m=credit]:not(:empty){padding:6px 14px;font-size:12px}.ms-chart .ms-actions button{padding:6px 9px}
+.ms-chart .ms-live-label{color:var(--cyan)}.ms-chart .ms-live-label.real{color:var(--warn)}
+@media (pointer:coarse){.mission button,.mission summary,.mission .ms-line button{min-height:44px}.mission summary{align-content:center}}
+
+.ms-verify p{margin:6px 0}.ms-verify>div{max-height:15vh;overflow:auto}.ms-verify table{width:100%;font-variant-numeric:tabular-nums}.ms-verify th,.ms-verify td{padding:4px 8px;text-align:right}.ms-verify small{display:block;margin:7px 0;color:var(--muted)}.pi-approve:has(.ms-verify){max-height:52%}
+.mission .ms-sticks.wide .ms-stick-head button{min-height:50px;min-width:60px}.ms-sticks.wide .ms-stick-head button[data-exit]{min-width:100px}
+.ms-sticks.wide .ms-feedback{display:flex;gap:14px;justify-content:center;align-items:center;font-size:14px;flex-wrap:wrap;color:var(--muted)}.ms-feedback{display:none}.ms-feedback b{color:var(--text);font:600 16px var(--mono)}
+@media (max-height:490px){.ms-sticks.wide .ms-feedback{font-size:12px;gap:6px}.ms-sticks.wide .ms-feedback b{font-size:13px}.ms-sticks.wide .ms-dial{width:min(38vw,42dvh)}}

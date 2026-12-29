@@ -34,7 +34,11 @@ class Model(BaseHTTPRequestHandler):
         content=last['content']
         if isinstance(content,list):
             content=''.join(item.get('text','') for item in content)
-        if last['role']=='user' and content in ('tools','play','stop'):
+        if last['role']=='user' and content=='fly':
+            args={'target':'simulate','points':[{'n':1,'e':1,'up':0}]}
+            send({'tool_calls':[dict(index=0,type='function',id='q',function=dict(name='fly_waypoints',arguments=json.dumps(args)))]})
+            send({},'tool_calls')
+        elif last['role']=='user' and content in ('tools','play','stop'):
             play=content!='tools'
             args={'action':'start','source':'A','speed':0} if play else {}
             send({'tool_calls':[dict(index=0,type='function',id='q',function=dict(name='playback' if play else 'link_status',arguments=json.dumps(args)))]})
@@ -75,6 +79,31 @@ class PiRuntime(LinkHubServerTest):
             if state['finished'] or state['state']==stage:return state
             time.sleep(.05)
         self.fail('Pi 任务未结束')
+
+    def test_single_flight_grant(self):
+        from linkhub.twin_sil import _program
+        if not _program('coaxial'):self.skipTest('需共轴 SIL')
+        self._model()
+        self.addCleanup(self.service.mission_station.close)
+        _,run=self.post('/api/agent/run',dict(text='fly',groups=['flight']))
+        state=self._wait(run['run'],'confirm')
+        approval=state['approval']
+        self.assertEqual(approval['tool'],'fly_waypoints')
+        path='/api/agent/run/'+run['run']+'/confirm'
+        body=dict(token=approval['id'],allow=True)
+        self.assertEqual(self.post(path,body)[0],409)
+        self.assertEqual(self.post(path,dict(**body,flight=True))[0],200)
+        state=self._wait(run['run'])
+        grant=state['flightGrant']
+        self.assertNotIn(grant,json.dumps(state['messages']))
+        url='/api/mission/dispatch'
+        self.assertEqual(self.post(url,dict(grant=grant,points=[]))[0],403)
+        status,data=self.post(url,dict(grant=grant))
+        self.assertEqual(status,200,data)
+        self.assertEqual(data['state']['phase'],2)
+        self.assertTrue(data['simulated'])
+        self.assertEqual(self.post(url,dict(grant=grant))[0],409)
+        self.assertFalse(self.link.running)
 
     def test_inventory_and_guards(self):
         self.assertIn('/api/agent/run',{r['path'] for r in self.get('/api/caps')['http']})

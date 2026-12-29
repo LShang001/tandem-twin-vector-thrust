@@ -12,7 +12,7 @@ from .registry import choice, number, string
 
 # 飞行数据可包含任意扩展字段。只发送数值，不发送经纬度、用户标识或自由文本。
 SENSITIVE = re.compile(r'(?:^|_)(?:lat|lat_d|latitude|lon|lng|longitude|id|serial|uuid|key|token)(?:_|$)|(?:^|_)(?:gps|nmea|ubx)(?:_lat|_lon)', re.I)
-VIEWS = {'overview':'总览、主飞行显示、地图与轨迹', 'telemetry':'波形、IMU、执行器、遥控',
+VIEWS = {'mission':'任务飞行与虚拟摇杆', 'overview':'总览、主飞行显示、地图与轨迹', 'telemetry':'波形、IMU、执行器、遥控',
          'analysis':'频谱、统计、阶跃响应', 'params':'按名称查看和核对参数', 'calib':'人工传感器校准',
          'record':'录制、上传、回放、板载架次和日志质量', 'diag':'诊断台、设备和原始字节监听',
          'settings':'模块、布局、串口转发、地图凭据、插件及 MAVLink 设置'}

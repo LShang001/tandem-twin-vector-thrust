@@ -9,6 +9,7 @@ import {takeDraft} from '../assistant/launch.js';
 
 const call=(path,body)=>api('/api/agent/'+path,body===undefined?{}:{method:'POST',body});
 const builtinTemplate=[
+  ['航点仿真','请在共轴仿真中飞到北 2 米、东 1 米、相对高度不变，停留 1 秒后回悬停原点。',['flight']],
   ['飞控在线检查','检查当前连接、关键帧数据年龄与告警，区分实时数据和回放，列出还缺少的证据。',['monitor']],
   ['复盘这次记录','检查 A 的日志质量，查看可用通道，统计姿态与原始 PWM，解释无法从日志判断的部分。',['analysis','records']],
   ['比较两次试验','对比 A 与 B 的采样质量、姿态波动与三轴角速度。说明数据窗口、样本量与差异。',['analysis','records']],
@@ -61,6 +62,7 @@ export async function render(container){
   const q=s=>el.querySelector(s), text=q('textarea'),chat=q('[data-chat]'),scroll=q('[data-scroll]');
   const draft=takeDraft();let live=true,config,profiles,session='',history=[],messages=[],files=[],attached=[],run='',cursor=0,timer=0,approval='',pending=false,dialog=null,prefs={instructions:'',templates:[],defaultParallel:false};
   let customTemplates=[];let sessionProviderMismatch=false;
+  let flightApproval=false,approvedHere=false;
   const groups=new Set(['workspace',...(draft?.groups||[])]);
   const fail=e=>{if(live)toast(e.message||String(e),'err');};
   const active=()=>profiles?.profiles.find(p=>p.id===profiles.active);
@@ -207,9 +209,16 @@ export async function render(container){
     if(!a){box.hidden=true;approval='';return;}
     if(a.id===approval)return;
     approval=a.id;box.hidden=false;
-    box.innerHTML=`<strong>${esc(a.title)}</strong><pre>${esc(JSON.stringify(a.details,null,2))}</pre>
-      ${a.hardware?'<label class="pi-check"><input type="checkbox">我已核对目标设备、动力已断开且飞控已上锁</label>':''}
-      <div class="pi-action-row"><small>本次有效 · 90 秒后过期</small><button data-no>拒绝</button><button class="primary" data-yes ${a.hardware?'disabled':''}>确认执行</button></div>`;
+    flightApproval=a.tool==='fly_waypoints';
+    const label=flightApproval?(a.details.target==='aircraft'?'已核对实机、所有航点、现场净空及飞手接管条件，授权立即执行此航线':'已核对航点，仅授权启动共轴仿真'):'我已核对目标设备、动力已断开且飞控已上锁';
+    const details=flightApproval?`<div class="ms-verify"><p>${esc(a.details.port)} · ${esc(a.details.protocol)}　${a.details.points.length} 点 · ${a.details.length} m · 名义 ${a.details.seconds.toFixed(1)} s</p>
+      <div><table><thead><tr><th>点</th><th>北 m</th><th>东 m</th><th>上 m</th><th>速度 m/s</th><th>驻留 s</th></tr></thead>
+      <tbody>${a.details.points.map((p,i)=>`<tr><td>${i+1}</td>${[p.n,p.e,p.up,p.speed,p.hold].map(x=>`<td>${esc(String(x))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      <small>北、东、上均相对本次悬停点。此申请不包含地图中的禁入区，确认后立即进入任务页。</small></div>`:
+      `<pre>${esc(JSON.stringify(a.details,null,2))}</pre>`;
+    box.innerHTML=`<strong>${esc(a.title)}</strong>${details}
+      ${a.hardware||flightApproval?'<label class="pi-check"><input type="checkbox">'+label+'</label>':''}
+      <div class="pi-action-row"><small>本次有效 · 90 秒后过期</small><button data-no>拒绝</button><button class="primary" data-yes ${a.hardware||flightApproval?'disabled':''}>确认执行</button></div>`;
     const check=box.querySelector('input');if(check)check.onchange=()=>q('[data-yes]').disabled=!check.checked;
   }
   function consume(r){
@@ -222,6 +231,13 @@ export async function render(container){
       if(e.type==='calling')note('正在调用 · '+e.title);
     }
     if(atBottom)pin();
+    if(r.flightGrant && approvedHere && !document.hidden && document.hasFocus()){
+      approvedHere=false;
+      import('../mission-handoff.js').then(async handoff=>{
+        if(!live||document.hidden||!document.hasFocus())return;
+        handoff.authorize(r.flightGrant);await showView('mission');
+      }).catch(fail);
+    }
     ask(r.approval);
     const usage=Object.values(r.usage||{}).reduce((n,v)=>n+v,0);
     q('[data-meter]').textContent=`${r.turns} 轮 · ${usage.toLocaleString()} tokens · ${r.elapsed} s`;
@@ -256,7 +272,12 @@ export async function render(container){
       if(has('send'))await send();
       if(has('follow'))await send('followUp');
       if(has('stop'))await call('run/'+run+'/cancel',{});
-      if(has('yes')||has('no'))await call('run/'+run+'/confirm',{allow:has('yes'),ground:!!q('[data-approval] input')?.checked,token:approval});
+      if(has('yes')||has('no')){
+        const checked=!!q('[data-approval] input')?.checked;
+        approvedHere=!!(flightApproval&&has('yes')&&checked);
+        try{await call('run/'+run+'/confirm',{allow:has('yes'),flight:approvedHere,ground:!flightApproval&&checked,token:approval});}
+        catch(err){approvedHere=false;throw err;}
+      }
       if(has('reload'))await loadFiles();
       if(has('export')&&messages.length)saveReport(history.find(h=>h.id===session)?.title||'天枢分析报告',messages);
       if(has('sources')||has('attach')){el.classList.remove('pi-compact');el.classList.add('pi-open');if(has('attach')){await loadFiles();q('[data-search]').focus();}}

@@ -121,12 +121,18 @@ def gps_transfer(link, rows=None, home=None):
         if (not link.running or link._mode!='telemetry' or link._board_port or link._replay is not None or
                 not link._known_disarmed()):
             raise RuntimeError('航点交换需实时上锁状态，请退出回放/调试并检查连接')
+        port=link._ser
+        def ensure_ground():
+            if (link._ser is not port or not link.running or not link._known_disarmed() or
+                    link._mode!='telemetry' or 'monitor' not in link.modules):
+                raise RuntimeError('连接或上锁状态变化，已中止航点传输')
         if link.protocol=='anocom':
             if rows is not None:
                 checked = validate([home])+validate(rows)
                 if any(r[3] for r in checked):
                     raise ValueError('ANO 手册未定义通用驻留指令，请将交换列表驻留设为 0')
                 for i,(lat,lon,cm,_,speed) in enumerate(checked):
+                    ensure_ground()
                     raw = ANO_ROW.pack(i,lon,lat,cm,speed,400,0,0,0,0,0)
                     ano(link,0x61,raw,0,None)
             count = ano(link,0x60,b'\xff',0x60,lambda p:len(p)==1)[0]
@@ -134,6 +140,7 @@ def gps_transfer(link, rows=None, home=None):
                 raise RuntimeError('ANO 航点数量超限')
             result = []
             for i in range(count):
+                ensure_ground()
                 raw = ano(link,0x60,bytes([i]),0x61,lambda p:len(p)==22 and p[0]==i)
                 _,lon,lat,cm,speed,yaw,*cmd = ANO_ROW.unpack(raw)
                 if rows is not None and (i>=len(checked) or (lat,lon,cm,0,speed)!=checked[i] or yaw!=400 or any(cmd)):
@@ -150,6 +157,7 @@ def gps_transfer(link, rows=None, home=None):
             for _ in range(count*6+1):
                 if reply.get_type()=='MISSION_ACK':
                     break
+                ensure_ground()
                 seq=reply.seq
                 if seq>=count:
                     raise RuntimeError('无效航点请求')
@@ -163,6 +171,7 @@ def gps_transfer(link, rows=None, home=None):
             raise RuntimeError('MAVLink 航点数量超限')
         result=[]
         for i in range(count_msg.count):
+            ensure_ground()
             item=exchange(link,m.MAVLink_mission_request_int_message(*TARGET,i),
                           lambda r:r.get_type()=='MISSION_ITEM_INT' and r.seq==i)
             if item.frame not in (3,6) or item.command!=16 or not math.isfinite(item.z):

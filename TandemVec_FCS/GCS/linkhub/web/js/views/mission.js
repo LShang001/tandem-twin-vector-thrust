@@ -7,6 +7,7 @@
  */
 import {api,toast,esc,authHeaders,hasModule} from '../core.js';
 import {RouteMap,profile,preview} from '../mission-map.js';
+import {anchorOf,basemap,setupGeo,simplify,globalPoint} from '../mission-geo.js';
 import {session} from '../mission-session.js';
 
 const point=(n,e,up=0)=>({n,e,up,speed:.75,hold:.5});
@@ -21,22 +22,27 @@ function download(name,text,type){
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 function readFile(text){
-  const {format,points,zones,detour}=JSON.parse(text);
+  const {format,points,zones,detour,anchor}=JSON.parse(text);
   if(format!=='unignc.local.v1'||!Array.isArray(points)||!Array.isArray(zones)||typeof detour!=='boolean'||
-      points.length>12||zones.length>4)throw new Error('请选择 LinkHub 局部航线 v1 文件');
+      points.length>128||zones.length>4)throw new Error('请选择 LinkHub 局部航线 v1 文件');
   function fields(list,keys){return list.map(p=>Object.fromEntries(keys.map(k=>{
     if(!Number.isFinite(p?.[k])||Math.abs(p[k])>1000)throw new Error('航线参数有误');return [k,p[k]];
   })));}
-  return {points:fields(points,['n','e','up','speed','hold']),zones:fields(zones,['n','e','radius']),detour};
+  return {...(anchor===undefined?{}:{anchor:anchorOf(anchor)}),points:fields(points,['n','e','up','speed','hold']),zones:fields(zones,['n','e','radius']),detour};
 }
 export function render(container){
   const root=document.createElement('div');root.className='mission';container.append(root);
   root.innerHTML=`<header class="ms-heading"><div><h2>任务飞行</h2><span>局部坐标 · 北 / 东 / 上，单位米 · 以授权时的悬停点为原点</span></div>
     <div class="ms-actions">${action('demo','示例航线')}${action('load','导入')}${action('save','导出航线')}<input data-m="file" type="file" accept=".json" hidden></div></header>
     <div class="ms-grid"><div class="ms-main">
-      <section class="ms-chart"><div class="ms-bar"><b>航线平面</b><span class="ms-live-label" data-m="source"></span><div class="ms-actions">${action('points','＋ 航点')}${action('zones','＋ 禁入区')}${action('fit','适配')}${action('clear','清空')}</div></div>
+      <section class="ms-chart"><div class="ms-bar"><b>航线平面</b><span class="ms-live-label" data-m="source"></span><div class="ms-actions">${action('points','＋ 航点')}${action('draw','画轨迹')}${action('zones','＋ 禁入区')}${action('pan','平移')}${action('plus','＋')}${action('minus','−')}${action('fit','适配')}${action('clear','清空')}</div></div>
+        <div class="ms-geo-bar"><select data-m="layer" aria-label="任务地图底图"><option value="">离线网格</option><option value="osm">街道地图</option><option value="esri">卫星影像</option></select><span data-m="origin"></span><span data-m="pointer"></span></div>
+        <details class="ms-geo"><summary>WGS84 地图与飞控航点库</summary><div class="ms-geo-inputs">
+         <label>参考纬度 °<input type="number" step="any" data-m="lat" placeholder="纬度"></label><label>参考经度 °<input type="number" step="any" data-m="lon" placeholder="经度"></label><label>悬停高度 m<input type="number" step="0.1" data-m="alt" value="10"></label></div>
+         <div class="ms-actions">${action('bind','绑定原点')}${action('fix','实时定位')}${action('unbind','解除绑定')}${action('archiveRead','读航点')}${action('archiveWrite','写航点并校验')}</div>
+         <small data-m="archiveStatus">先绑定原点再选择在线底图。地理库仅地面上锁交换，写入不会启动飞行。绘制的轨迹会简化为停留航点，执行按相对位移。</small></details>
         <canvas data-m="map" aria-label="北向上、东向右的航点与禁入区平面图"></canvas>
-        <div class="ms-legend"><span class="ms-cyan">规划</span><span class="ms-blue">导航估计</span><span class="ms-amber">仿真真值</span><span class="ms-note" data-m="hint"></span></div>
+        <div data-m="credit"></div><div class="ms-legend"><span class="ms-cyan">规划</span><span class="ms-blue">导航估计</span><span class="ms-amber">仿真真值</span><span class="ms-note" data-m="hint"></span></div>
       </section>
       <section class="ms-profile"><div class="ms-bar"><b>参考剖面</b><div class="ms-legend"><span class="ms-cyan">高度差 m</span><span class="ms-amber">速度 m/s</span></div></div>
         <canvas data-m="profile" aria-label="名义高度差和速度随时间变化"></canvas>
@@ -48,14 +54,14 @@ export function render(container){
        <div class="ms-coords"><div>导航估计 <output data-m="actual"></output></div><div>位置目标 <output data-m="goal"></output></div><div data-m="truthRow">仿真真值 <output data-m="truth"></output></div></div>
        <div class="ms-controls">${action('start','执行航线','primary')}${action('pause','暂停')}${action('stop','退出任务','ms-danger')}</div>
        <div data-m="message" role="status">仿真在 10 m 定点悬停后交给你操作，不连接实机。</div>
-       <details data-m="manual"><summary>手动微调 · 按住移动，松开保持</summary><div class="ms-pad">${jog(1,'北')}${jog(4,'西')}${jog(2,'南')}${jog(3,'东')}${jog(5,'上')}${jog(6,'下')}</div>
+       <details data-m="manual"><summary>虚拟摇杆 · 双指操控</summary><div data-m="sticks" class="ms-sticks"></div><div class="ms-pad">${jog(1,'北')}${jog(4,'西')}${jog(2,'南')}${jog(3,'东')}${jog(5,'上')}${jog(6,'下')}</div>
        <small>水平 0.5 m/s，上下 0.3 m/s。手动单独授权，有禁入区时禁用。离开页面或失焦将交还控制。</small></details>
-       <details><summary>实机授权和接管条件</summary><small>仅支持 UART6 AnoCom 实验固件。飞手已建立定点悬停，保持四杆居中、角度模式和有效定位。CH10 先低位至少 0.3 秒，再切至高位。动杆或撤销 CH10 可接管。退出任务后由原飞行模式继续控制，不会自动降落。仅限受控链路，尚未飞行验证。</small></details>
+       <details><summary>实机授权和接管条件</summary><small>需 UART6 AnoCom 或 MAVLink 2 实验固件。飞手已建立定点悬停，保持四杆居中、角度模式和有效定位。CH10 先低位至少 0.3 秒，再切至高位。动杆或撤销 CH10 可接管。退出任务后由原飞行模式继续控制，不会自动降落。仅限受控链路，尚未飞行验证。</small></details>
       </section>
       <section class="ms-editor"><div class="ms-bar"><b>航点编排</b><label><input type="checkbox" data-m="detour"> 自动绕行</label></div>
        <div class="ms-metrics" data-m="metrics"></div>
        <div data-m="table"></div><div class="ms-actions">${action('add','＋ 增加一行')}${action('home','回到原点')}${action('undo','撤销')}</div>
-       <div data-m="zonesTable"></div><small>最多 12 个执行点，4 个禁入圆。规划留 2 m 余量。参考时长含驻留，飞控落后时会自动放慢。静态绕行不能保证实际净距。</small>
+       <div data-m="zonesTable"></div><small>最多 128 个执行点，4 个禁入圆。规划留 2 m 余量。参考时长含驻留，飞控落后时会自动放慢。静态绕行不能保证实际净距。</small>
       </section>
       <section class="ms-log"><div class="ms-bar"><b>执行记录</b><div class="ms-actions">${action('store','存入记录库')}${action('log','导出轨迹 CSV')}</div></div><ol data-m="events"></ol></section>
     </div></div>`;
@@ -64,7 +70,12 @@ export function render(container){
   let spec=demo(),plan=null,rev=0,selection=-1,tool='points',cursor=0,drag=null,live=null,track=[],before=[],closed=false;
   try{const file=localStorage.getItem(key);if(file)spec=readFile(file);}catch{}
   const serialized=()=>JSON.stringify({format:'unignc.local.v1',...spec},null,2);
-  const flight=session(root,()=>({valid:!!plan,spec,plan}),receive);
+  const closeMap=basemap(map,draw),syncGeo=setupGeo(root,map,()=>({spec,plan}),edit,draw);
+  const flight=session(root,()=>({valid:!!plan,spec,plan}),receive,(approved,result)=>{
+    rev++;map.layer='';spec=approved;plan=result;cursor=0;before=[];rebuild();map.fit(spec,plan);
+    $('metrics').textContent='天枢 · 已授权 '+result.route.length+' 点 · '+result.length+' m';
+    $('seek').max=result.seconds;paintProfile();
+  });
   // 界面也会用上一条回执锁住编辑区。只把新回执记成轨迹样本。
   function receive(s,running){
     if(s && s!==live){
@@ -81,7 +92,7 @@ export function render(container){
         if(track.at(-1)?.stamp===s.stamp)track[track.length-1]=s;
         else track.push(s);
       }
-      if(track.length>6000)track.shift();
+      if(track.length>30000)track.shift();
       const extent=Math.max(...[s.position,s.target,s.truth].filter(Boolean)
         .flatMap(([n,e])=>[Math.abs(n-map.n),Math.abs(e-map.e)]));
       if(extent>map.extent*.92)map.extent=Math.min(40,extent*1.35);
@@ -90,13 +101,15 @@ export function render(container){
     root.classList.toggle('ms-flying',running);
     live=s;$('log').disabled=!track.length;
     $('store').disabled=running||!track.length||!hasModule('record');
-    for(const b of root.querySelectorAll('.ms-editor input,.ms-editor button,[data-m=demo],[data-m=load],[data-m=clear],[data-m=points],[data-m=zones]'))b.disabled=running;
+    for(const b of root.querySelectorAll('.ms-geo input,.ms-geo button,[data-m=draw],[data-m=pan],.ms-editor input,.ms-editor button,[data-m=demo],[data-m=load],[data-m=clear],[data-m=points],[data-m=zones]'))b.disabled=running;
     $('undo').disabled=running||!before.length;
-    $('add').disabled=$('home').disabled=running||spec.points.length>=12;
+    $('add').disabled=$('home').disabled=running||spec.points.length>=128;
     draw();
   }
-  function draw(){if(live?.phase===5)map.paint(empty(),null,track,live,0,-1);
-    else map.paint(spec,plan,track,live,cursor,selection);}
+  function draw(){
+    const visible=track.length>1500?track.filter((_,i)=>i%Math.ceil(track.length/1500)===0||i===track.length-1):track;
+    if(live?.phase===5)map.paint(empty(),null,visible,live,0,-1);
+    else map.paint(spec,plan,visible,live,cursor,selection);}
   function paintProfile(){
     profile($('profile'),plan,cursor);$('seek').disabled=!plan;
     if(!plan){$('cursor').textContent='等待规划';return;}
@@ -104,6 +117,7 @@ export function render(container){
     $('cursor').textContent=`${cursor.toFixed(1)} s · ${p.up.toFixed(2)} m · ${p.v.toFixed(2)} m/s`;
   }
   function rebuild(){
+    syncGeo();
     $('detour').checked=spec.detour;
     for(const kind of ['points','zones']){
       const points=kind==='points',data=spec[kind],fields=points?['n','e','up','speed','hold']:['n','e','radius'];
@@ -114,7 +128,7 @@ export function render(container){
       $(points?'table':'zonesTable').innerHTML=data.length?header+rows:'';
     }
     $('undo').disabled=!before.length;
-    $('add').disabled=$('home').disabled=spec.points.length>=12;
+    $('add').disabled=$('home').disabled=spec.points.length>=128;
   }
   function backup(){before.push(structuredClone(spec));if(before.length>40)before.shift();}
   async function replan(fit=false){
@@ -133,14 +147,15 @@ export function render(container){
       if(fit)map.fit(spec,plan);
       $('seek').max=plan.seconds;try{localStorage.setItem(key,serialized());}catch{}
     }catch(e){if(rev===version)warn(e.message);}
-    if(rev===version){draw();paintProfile();flight.paint();}
+    if(rev===version){syncGeo();draw();paintProfile();flight.paint();}
   }
   function edit(change,fit=false){if(flight.active())return;backup();change();rebuild();void replan(fit);}
   function choose(kind){
-    tool=kind;for(const k of ['points','zones'])$(k).setAttribute('aria-pressed',String(kind===k));
-    $('hint').textContent=kind==='points'?'点击加点 · 拖动修改 · 滚轮缩放':'点击放置禁入圆 · 拖动圆心';
+    tool=kind;for(const k of ['points','zones','draw','pan'])$(k).setAttribute('aria-pressed',String(kind===k));
+    $('hint').textContent=kind==='draw'?'按住划线，松开后追加航点':kind==='pan'?'拖动平移视图':kind==='points'?'点击加点 · 拖动修改 · 滚轮缩放':'点击放置禁入圆 · 拖动圆心';
   }
-  for(const type of ['points','zones'])$(type).onclick=()=>choose(type);
+  for(const type of ['points','zones','draw','pan'])$(type).onclick=()=>choose(type);
+  for(const k of ['plus','minus'])$(k).onclick=()=>{map.extent=Math.max(1.5,Math.min(80,map.extent*(k==='plus'?.75:1.333)));draw();};
   $('fit').onclick=()=>{map.fit(spec,plan);draw();};
   $('clear').onclick=()=>edit(()=>{spec=empty();choose('points');});
   $('demo').onclick=()=>edit(()=>{spec=demo();choose('points');},true);
@@ -167,19 +182,45 @@ export function render(container){
   cv.onwheel=e=>{e.preventDefault();map.extent=Math.min(45,Math.max(1.5,map.extent*Math.exp(Math.sign(e.deltaY)*.14)));draw();};
   cv.onpointerdown=ev=>{
     if(!ev.isPrimary||ev.button!==0||flight.active())return;
-    const p=map.location(ev),i=spec[tool].findIndex(q=>Math.hypot(q.n-p.n,q.e-p.e)*map.scale<17);
-    if(i<0&&spec[tool].length>=(tool==='points'?12:4)){toast('已达到数量上限');return;}
+    const p=map.location(ev);
+    if(tool==='draw'||tool==='pan'){
+      drag={id:ev.pointerId,kind:tool,x:ev.clientX,y:ev.clientY,n:map.n,e:map.e};cv.setPointerCapture(ev.pointerId);
+      if(tool==='draw')map.sketch=[p];return;
+    }
+    const i=spec[tool].findIndex(q=>Math.hypot(q.n-p.n,q.e-p.e)*map.scale<17);
+    if(i<0&&spec[tool].length>=(tool==='points'?128:4)){toast('已达到数量上限');return;}
     backup();cv.setPointerCapture(ev.pointerId);
     if(i<0)spec[tool].push(tool==='points'?point(p.n,p.e):{...p,radius:1});
     drag={id:ev.pointerId,i:i<0?spec[tool].length-1:i,kind:tool};selection=tool==='points'?drag.i:-1;
     rev++;plan=null;flight.paint();draw();
   };
   cv.onpointermove=ev=>{
+    const here=map.location(ev);
+    if(spec.anchor){const g=globalPoint(spec.anchor,{...here,up:0});$('pointer').textContent=g.lat.toFixed(7)+' / '+g.lon.toFixed(7);}
+    else $('pointer').textContent='北 '+here.n+'　东 '+here.e+' m';
     if(drag?.id!==ev.pointerId||flight.active())return;
+    if(drag.kind==='pan'){
+      map.n=Math.max(-50,Math.min(50,drag.n+(ev.clientY-drag.y)/map.scale));
+      map.e=Math.max(-50,Math.min(50,drag.e-(ev.clientX-drag.x)/map.scale));draw();return;
+    }
+    if(drag.kind==='draw'){
+      const last=map.sketch.at(-1);
+      if(map.sketch.length<4096&&Math.hypot(here.n-last.n,here.e-last.e)>=.1){map.sketch.push(here);draw();}return;
+    }
     Object.assign(spec[drag.kind][drag.i],map.location(ev));draw();
   };
   cv.onpointerup=cv.onpointercancel=cv.onlostpointercapture=ev=>{
-    if(drag?.id!==ev.pointerId)return;drag=null;rebuild();void replan();
+    if(drag?.id!==ev.pointerId)return;
+    const kind=drag.kind;drag=null;
+    if(kind==='pan')return;
+    if(kind==='draw'){
+      const raw=map.sketch;map.sketch=null;
+      if(ev.type!=='pointerup'||flight.active()){draw();return;}
+      const route=simplify(raw,.25);
+      if(route.length+spec.points.length>128){toast('绘制后超过 128 点，请分段或撤销重画');draw();return;}
+      edit(()=>spec.points.push(...route.map(p=>point(p.n,p.e))));return;
+    }
+    rebuild();void replan();
   };
   $('load').onclick=()=>$('file').click();
   $('file').onchange=async()=>{
@@ -220,5 +261,5 @@ export function render(container){
   const resized=new ResizeObserver(refresh);resized.observe(cv);resized.observe($('profile'));
   window.addEventListener('theme',refresh);
   choose('points');rebuild();$('store').disabled=$('log').disabled=true;map.fit(spec);void replan(true);
-  return ()=>{closed=true;flight.dispose();resized.disconnect();window.removeEventListener('theme',refresh);};
+  return ()=>{closed=true;closeMap();flight.dispose();resized.disconnect();window.removeEventListener('theme',refresh);};
 }

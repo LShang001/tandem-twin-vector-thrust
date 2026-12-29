@@ -9,7 +9,7 @@ import math
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from server_fixture import LinkHubServerTest
 from linkhub.core import LinkCore, anocom
@@ -95,6 +95,32 @@ class ControlAPI(LinkHubServerTest):
             self.assertEqual(self.post('/api/raw', {'hex': frame.hex()})[0], 403)
         self.assertEqual(self.post('/api/send', {'func': 246})[0], 403)
         self.link._ser.write.assert_not_called()
+
+    def test_paired_tablet_even_when_general_write_protection_disabled(self):
+        from urllib import request
+        with patch.object(self.service,'_is_loopback',return_value=False), patch.object(
+                self.service,'load_config',return_value={'write_protect':False,'pairing_code':'813321'}):
+            self.assertEqual(self.post(self.path,{'action':'query'})[0],403)
+            req=request.Request(self.base+self.path, data=b'{"action":"simulate"}',
+                                headers={'content-type':'application/json','X-LinkHub-Code':'813321'})
+            with patch.object(self.service.mission_station,'request',return_value={'ok':True}) as op:
+                with request.urlopen(req,timeout=4) as response:
+                    self.assertEqual(response.status,200)
+                op.assert_called_once()
+            self.assertEqual(self.post('/api/mission/dispatch',{'grant':'fake'})[0],403)
+
+    def test_map_origin_and_stale_fix(self):
+        anchor=dict(lat=30,lon=110,alt=10)
+        with self.assertRaises(ValueError):
+            mp.plan(dict(SAMPLE,anchor={**anchor,'alt':30}))
+        status={'position':[0,0,0]}
+        self.link._latest={48:{'gps_lat':30,'gps_lon':110,'gps_fix':3},5:{'alt_fu_m':10}}
+        with patch.object(self.link,'func_age_ms',return_value=35):
+            mission.check_anchor(self.link,anchor,status)
+            with self.assertRaises(ValueError):
+                mission.check_anchor(self.link,dict(anchor,lat=30.001),status)
+        with patch.object(self.link,'func_age_ms',return_value=901):
+            with self.assertRaises(ValueError):mission.check_anchor(self.link,anchor,status)
 
     def test_simulation_and_owner(self):
         if not twin_sil._program('coaxial'):

@@ -48,9 +48,14 @@ class LinkHubServerTest(unittest.TestCase):
         spec.loader.exec_module(cls.service)
 
         listener = cls.enterClassContext(socket.socket())
+        # Windows 可分配浏览器保留端口，导航被拒绝时服务仍占用资源。
+        blocked={2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080}
         listener.bind(('127.0.0.1', 0))
+        while listener.getsockname()[1] in blocked:
+            listener=cls.enterClassContext(socket.socket())
+            listener.bind(('127.0.0.1',0))
         cls.base = f'http://127.0.0.1:{listener.getsockname()[1]}'
-        server = uvicorn.Server(uvicorn.Config(cls.service.app, log_level='error'))
+        server = uvicorn.Server(uvicorn.Config(cls.service.app, log_level='error',timeout_graceful_shutdown=2))
         thread = threading.Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
         thread.start()
 

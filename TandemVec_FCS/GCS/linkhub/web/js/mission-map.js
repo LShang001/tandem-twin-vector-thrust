@@ -85,6 +85,8 @@ export class RouteMap {
     const ctx=context(this.cv);if(!ctx)return;
     const {c,w,h,grid,muted,fg,bg,accent,red,amber,blue}=ctx;
     const m=this.scale=(Math.min(w,h)-48)/2/this.extent, px=(n,e)=>[w/2+(e-this.e)*m,h/2-(n-this.n)*m];
+    if(!(m>0))return;
+    this.background?.({c,w,h,m},spec.anchor);
     const pt=p=>px(p.n,p.e),[ox,oy]=pt(origin);
     const spacing=[.2,.5,1,2,5,10,20,50].find(v=>v*m>37)||100;
     for(let i=Math.ceil(-ox/m/spacing);i<=(w-ox)/m/spacing;i++){
@@ -112,6 +114,7 @@ export class RouteMap {
       }
       if(route[i].waypoint===0)circle(c,x,y,4,amber,bg,2);
     }
+    if(this.sketch?.length)stroke(c,this.sketch.map(pt),amber,2);
     if(track.length){
       for(const [k,color] of [['position',blue],['truth',amber]]){
         stroke(c,track.filter(s=>s[k]?.every(Number.isFinite)).map(s=>px(...s[k])),color,2.4);
@@ -120,6 +123,8 @@ export class RouteMap {
     circle(c,ox,oy,6,muted,bg,2);label(c,ox+15,oy+19,'起点',muted,'left');
     spec.points.forEach((p,i)=>{
       const [x,y]=pt(p),active=selection===i;
+      const interval=Math.max(1,Math.ceil(spec.points.length/14));
+      if(!active && i%interval && i!==spec.points.length-1){circle(c,x,y,3,accent,bg);return;}
       if(active)circle(c,x,y,16,accent,null);
       circle(c,x,y,11,accent,active?accent:bg,1.5);label(c,x,y+1,String(i+1),active?bg:fg);
     });

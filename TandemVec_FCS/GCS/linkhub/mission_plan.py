@@ -67,8 +67,13 @@ def _path(a, b, zones, detour):
 
 
 def plan(spec: dict) -> dict:
-    if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour'}:
+    if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour', 'anchor'}:
         raise ValueError('航线字段不受支持')
+    if 'anchor' in spec:
+        a=spec['anchor']
+        number(a,'lat',-84,84,10**7)
+        number(a,'lon',-179.99,179.99,10**7)
+        number(a,'alt',2,30)
     points, obstacles, detour = spec.get('points'), spec.get('zones', []), spec.get('detour', True)
     if type(points) is not list or not 1 <= len(points) <= 128:
         raise ValueError('需要 1 至 128 个航点')
@@ -85,6 +90,8 @@ def plan(spec: dict) -> dict:
     for i, p in enumerate(points, 1):
         end = number(p, 'n', -30, 30), number(p, 'e', -30, 30), number(p, 'up', -5, 5)
         speed, hold = number(p, 'speed', .2, 1), number(p, 'hold', 0, 20, 10)
+        if 'anchor' in spec and not 2 <= spec['anchor']['alt']+end[2] <= 30:
+            raise ValueError(f'航点 {i} 超出起飞点相对高度范围')
         if math.hypot(*end[:2]) > 30:
             raise ValueError(f'航点 {i} 距原点超过 30 m')
         path = _path(start[:2], end[:2], zones, detour)

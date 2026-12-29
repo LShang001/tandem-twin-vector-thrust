@@ -29,7 +29,9 @@ POLICY_LABEL = {
 
 HTTP_POLICY = {
     '/api/mission/plan': ('internal', '局部任务面板的离线路线校验与绕行'),
-    '/api/mission/control': ('blocked', '仅本机任务面板，天枢不得接管飞行或续租'),
+    '/api/mission/control': ('blocked', '任务页前台独占操作，模型不能控制摇杆、解锁或续租'),
+    '/api/mission/dispatch': ('pi_confirmed', 'fly_waypoints，绑定目标设备与固定航线的一次性确认'),
+    '/api/mission/archive': ('panel_action', '任务页地面上锁读写航点库，不自动启动'),
     '/api/mavlink': ('pi_readonly', 'mavlink_status'),
     '/api/mavlink/config': ('panel_action', 'MAVLink 面板：改端口/目标/原帧回程会重启网络出口'),
     '/api/mavlink/restart': ('pi_confirmed', 'restart_mavlink'),

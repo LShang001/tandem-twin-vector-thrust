@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 import binascii
 import struct
 import queue
@@ -106,6 +107,28 @@ def serial_exchange(link, port, payload, op, seq):
         return anocom.mission_reply(frame.payload)
 
 
+def check_anchor(link, anchor, state):
+    """地图作相对任务背景。实机需验证地图原点与本次授权悬停点一致，禁止静默搬移航线。"""
+    ages=[link.func_age_ms(code) for code in (48,5)]
+    if any(a is None or not 0<=a<800 for a in ages) or link._replay is not None:
+        raise ValueError('缺少新鲜 GNSS 和高度，地图任务被拒绝')
+    with link._lock:
+        gps,alt=link._latest.get(48,{}),link._latest.get(5,{})
+    if gps.get('gps_fix',0)<3 or not (gps.get('gps_lat') or gps.get('gps_lon')):
+        raise ValueError('没有有效三维定位')
+    pos=state.get('position',[])
+    if len(pos)!=3 or any(v is None for v in pos):
+        raise ValueError('飞控没有回传授权坐标')
+    # @formula 北东距离使用 WGS84 子午圈及卯酉圈曲率半径。 @ref REF-120
+    lat=math.radians(anchor['lat'])
+    k=1-.00669437999014*math.sin(lat)**2
+    radius=6378137/math.sqrt(k)
+    n=math.radians(gps['gps_lat']-anchor['lat'])*radius*(1-.00669437999014)/k
+    e=math.radians(gps['gps_lon']-anchor['lon'])*radius*math.cos(lat)
+    if not (math.hypot(n-pos[0],e-pos[1])<=1 and abs(alt.get('alt_fu_m',math.inf)-anchor['alt']-pos[2])<=.5):
+        raise ValueError('实测悬停点与地图原点相差超过 1 m 或高度差超过 0.5 m，拒绝下发')
+
+
 class Workstation:
     """单操作者、单通道、单笔在途。句柄与飞控授权号分离，连接改变后不能复用。"""
     def __init__(self):
@@ -183,6 +206,8 @@ class Workstation:
         body = b''
         if action == 'start':
             body = encode_plan(data)
+            if not self.console and 'anchor' in data:
+                check_anchor(link,data['anchor'],self.state)
         elif action == 'jog':
             if type(data) is not int or not 0 <= data <= 6:
                 raise ValueError('请选择有效方向')

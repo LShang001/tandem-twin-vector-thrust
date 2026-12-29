@@ -5,6 +5,8 @@
  * @units m、ms
  */
 import {api,askConfirm} from './core.js';
+import {controls} from './mission-stick.js';
+import {consume} from './mission-handoff.js';
 
 const phases=['未授权','就绪','执行中','驻留','已暂停','手动微调','已完成','已交还'];
 const reasons=['','飞手或推进条件不满足','飞手动杆','已离开定点角度模式','定位或航向不可用','超出局部范围',
@@ -12,11 +14,17 @@ const reasons=['','飞手或推进条件不满足','飞手动杆','已离开定�
 const post=(action,sid,data)=>api('/api/mission/control',{method:'POST',keepalive:action==='close'||action==='stop',body:{action,sid,data}});
 const num=v=>Number.isFinite(v)?v.toFixed(2):'—';
 
-export function session(root,read,update){
+export function session(root,read,update,adopt){
   const $=k=>root.querySelector('[data-m="'+k+'"]');
   const buttons=[...root.querySelectorAll('[data-dir]')];
   let sid='', state=null, sim=false, busy=false, timer, epoch=0, dead=false, dir=0, held=null, queued='', opening=false;
-  let starting=false;
+  let delay=null,starting=false,vector=null,stickTimer=0,grant=consume();
+  const sticks=controls(root,(next,release)=>{
+    if(held!==null||!sid||queued==='stop')return;
+    vector=next;
+    if(release){clearTimeout(stickTimer);stickTimer=0;void run('stick');}
+    else if(!stickTimer)stickTimer=setTimeout(()=>{stickTimer=0;void run('stick');},35);
+  },()=>$('stop').click());
   const active=()=>starting || (state?.phase>=2 && state?.phase<=5);
   const status=text=>{$('message').textContent=text;};
   function paint(){
@@ -38,10 +46,13 @@ export function session(root,read,update){
     $('pause').disabled=![2,3,4].includes(phase);
     $('stop').disabled=!sid||!active()&&phase!==1;
     for(const b of buttons)b.disabled=![1,5].includes(phase)||read().spec.zones.length>0;
+    sticks.paint([1,5].includes(phase)&&!read().spec.zones.length&&held===null,
+      (sid||state?(sim?'仿真 · ':'实机 · '):'')+(phases[phase]||'未接入'),!$('stop').disabled,state?.position,state?delay:null);
     root.classList.toggle('mission-active',active());
   }
   function detach(text){
     const old=sid, shouldStop=active()||state?.phase===1;
+    clearTimeout(stickTimer);stickTimer=0;vector=null;sticks.reset();
     epoch++; opening=busy=starting=false;dir=0;held=null;queued='';clearTimeout(timer);
     sid='';state=null;paint();update(null,false);status(text);
     if(old){
@@ -51,32 +62,37 @@ export function session(root,read,update){
     }
   }
   async function run(action){
-    if(dead||document.hidden||(!sid&&!['connect','simulate'].includes(action)))return;
+    if(dead||document.hidden||(!sid&&!['connect','simulate','dispatch'].includes(action)))return;
     if(busy){if(action==='stop'||queued!=='stop')queued=action;return;}
     if(action==='start'&&(!read().valid||state?.phase!==1))action='query';
-    if(action==='jog'&&read().spec.zones.length)action='query';
+    if(['jog','stick'].includes(action)&&(read().spec.zones.length||![1,5].includes(state?.phase)))action='query';
+    if(action==='stick'&&(!vector||(!vector.some(Boolean)&&state?.phase!==5)))action='query';
     const generation=epoch;
     clearTimeout(timer);busy=true;
     if(!sid){opening=true;paint();status(action==='simulate'?'正在运行共轴起飞与定点仿真…':'等待 UART6 飞控回执…');}
     try{
-      const payload=action==='connect'?{confirm:'UART6'}:action==='start'?read().spec:action==='jog'?dir:undefined;
+      const payload=action==='stick'?vector:action==='connect'?{confirm:'UART6'}:action==='start'?read().spec:action==='jog'?dir:undefined;
       if(action==='jog'&&!dir&&state?.phase!==5)return;
-      if(action==='start'||(action==='jog'&&state?.phase===1)){
+      if(action==='start'||(['jog','stick'].includes(action)&&state?.phase===1)){
         starting=true;paint();update(state,true);
       }
-      const reply=await post(action,sid,payload);
+      const sent=performance.now();
+      const reply=action==='dispatch'?await api('/api/mission/dispatch',{method:'POST',body:{grant}}):await post(action,sid,payload);
+      delay=performance.now()-sent;
+      if(action==='dispatch'&&!dead&&epoch===generation){grant=null;adopt(reply.spec,reply.plan);}
       if(dead||epoch!==generation){if(!sid)post('close',reply.sid).catch(()=>{});return;}
       opening=starting=false;sid=reply.sid;sim=reply.simulated;state=reply.state;
       // 以本条已确认的方向为准，松手前发出的旧回执不能把界面提前切到保持。
-      if(reply.rejection&&action==='jog'){detach(reply.rejection+'，已停止手动续租');return;}
+      if(reply.rejection&&['jog','stick'].includes(action)){detach(reply.rejection+'，已停止手动续租');return;}
       const msg=reply.rejection||reasons[state.reason]||({
         1:'授权有效 20 秒。可启动航线或按住方向键微调。',2:'正在跟踪航段，按 Esc 交还控制。',3:'核验到点距离、速度与驻留时间。',
-        4:'暂停并保持当前位置，仍需要前台心跳。',5:payload?(dir?'手动平移，松开停移。':'正在确认停止移动…'):'手动保持，退出后重新接入可执行航线。',
+        4:'暂停并保持当前位置，仍需要前台心跳。',5:(Array.isArray(payload)?payload.some(Boolean):payload)?((vector?.some(Boolean)||dir)?'手动平移，松开停移。':'正在确认停止移动…'):'手动保持，退出后重新接入可执行航线。',
         6:'全部航点已达，已交还定点控制。'}[state.phase]||'');
       if(queued==='start'&&state.phase!==1)queued='';
       starting=queued==='start';
       status(msg);paint();update(state,active());
       if(state.phase>=6){
+        clearTimeout(stickTimer);stickTimer=0;vector=null;sticks.reset();
         const old=sid;sid='';dir=0;held=null;queued='';
         post('close',old).catch(()=>{});paint();
         $('mode').textContent=sim?'仿真结束':'实机 · 已交还';
@@ -87,7 +103,7 @@ export function session(root,read,update){
       if(generation===epoch){
         busy=false;
         if(queued&&sid){const next=queued;queued='';void run(next);}
-        else if(sid)timer=setTimeout(()=>run(state.phase===5?'jog':active()?'beat':'query'),state.phase===5?75:140);
+        else if(sid)timer=setTimeout(()=>run(state.phase===5?(vector?'stick':'jog'):active()?'beat':'query'),state.phase===5?75:140);
       }
     }
   }
@@ -107,7 +123,7 @@ export function session(root,read,update){
     }
   };
   $('pause').onclick=()=>run(state.phase===4?'resume':'pause');
-  $('stop').onclick=()=>{dir=0;held=null;void run('stop');};
+  $('stop').onclick=()=>{clearTimeout(stickTimer);stickTimer=0;vector=null;sticks.reset();dir=0;held=null;void run('stop');};
   $('disconnect').onclick=()=>detach('已断开并停止续租，恢复操作前请检查实际飞控状态。');
   function release(ev){
     if(held===null||ev.pointerId!==held)return;
@@ -116,7 +132,8 @@ export function session(root,read,update){
   for(const b of buttons){
     b.oncontextmenu=e=>e.preventDefault();
     b.onpointerdown=e=>{
-      if(e.button!==0||b.disabled||held!==null||!e.isPrimary||starting)return;
+      if(e.button!==0||b.disabled||held!==null||!e.isPrimary||starting||sticks.held)return;
+      vector=null;
       e.preventDefault();b.setPointerCapture(e.pointerId);held=e.pointerId;dir=Number(b.dataset.dir);void run('jog');
     };
     b.onpointerup=b.onpointercancel=b.onlostpointercapture=release;
@@ -128,5 +145,6 @@ export function session(root,read,update){
   const events=[[window,'blur',leave],[document,'visibilitychange',visible],[window,'pagehide',leave],[window,'keydown',escape]];
   events.forEach(([el,name,fn])=>el.addEventListener(name,fn));
   paint();
+  if(grant)void run('dispatch');
   return {paint,active,dispose(){dead=true;events.forEach(([el,name,fn])=>el.removeEventListener(name,fn));leave();}};
 }

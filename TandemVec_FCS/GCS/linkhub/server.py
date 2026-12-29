@@ -1397,7 +1397,10 @@ def api_caps():
     }
 
 
-# ---------- 局部任务：地面规划和飞控操作分开，天枢及网络端不能代操 ----------
+# ---------- 局部任务：已配对的前台独占操作。天枢仅可提交单次固定航线 ----------
+from .assistant.flight import FlightGrant
+from .mission_transport import gps_transfer
+flight_grants = FlightGrant()
 mission_station = mission.Workstation()
 
 
@@ -1412,10 +1415,58 @@ def api_mission_plan(spec: dict):
         return _err(str(exc))
 
 
+@app.post('/api/mission/dispatch')
+def api_mission_dispatch(request: Request, body: dict):
+    if not _is_loopback(request) or set(body)!={'grant'}:
+        return _err('天枢只能在本机交接经确认的任务',403)
+    with _link_lock:
+        station=mission_station
+        opened=False
+        try:
+            target,spec=flight_grants.take(body['grant'],sys.modules[__name__])
+            result=station.request(core,'simulate' if target=='simulate' else 'connect',data={'confirm':'UART6'})
+            opened=True
+            if result['state']['phase']!=1:
+                raise RuntimeError('飞手尚未在稳定悬停下授予控制权，本次授权已作废')
+            reply=station.request(core,'start',result['sid'],spec)
+            if reply['state']['phase']!=2 or reply['rejection']:
+                raise RuntimeError(reply['rejection'] or '任务未启动')
+            return {**reply,'spec':spec,'plan':mission_plan.plan(spec)}
+        except (ValueError,RuntimeError,OSError) as exc:
+            if opened:
+                station.close()
+            return _err(str(exc),409)
+
+
+@app.post('/api/mission/archive')
+def api_mission_archive(request: Request, body: dict):
+    if not _is_loopback(request):
+        return _err('实板航线库仅在本机开放',403)
+    with _link_lock:
+        gate=_need('monitor') or _linked()
+        if gate:return gate
+        if mission_station.sid:
+            return _err('先退出任务会话',409)
+        try:
+            if body=={'action':'read'}:
+                result=gps_transfer(core)
+            elif body.get('action')=='write' and body.get('confirm')==core.protocol and body.get('points'):
+                result=gps_transfer(core,body['points'],body.get('home'))
+            else:
+                return _err('航点库操作需要明确目标协议与非空列表')
+            return dict(ok=True,protocol=core.protocol,**result)
+        except (ValueError,RuntimeError,OSError) as exc:
+            return _err(str(exc),409)
+
+
 @app.post('/api/mission/control')
 def api_mission_control(request: Request, body: dict):
     if not _is_loopback(request):
-        return _err('任务操作仅限本机', 403)
+        # 飞行会话即使在普通写保护关闭时也必须配对。无配对码时只由本机生成。
+        code=load_config().get('pairing_code','')
+        given=request.headers.get('x-linkhub-code','')
+        if not code or not given.isascii() or not secrets.compare_digest(str(code),given):
+            return JSONResponse({'ok':False,'need_code':True,'error':'任务操作需要本机配对码'},status_code=403)
     if set(body) - {'action', 'sid', 'data'} or type(body.get('action')) is not str:
         return _err('任务请求格式错误')
     action = body['action']

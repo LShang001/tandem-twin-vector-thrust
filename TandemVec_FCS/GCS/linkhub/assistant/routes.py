@@ -101,7 +101,7 @@ def install(host):
                 return host._err('任务已结束或已变更',409)
             try:
                 if action=='confirm':
-                    active.decide(body.get('token'),body.get('allow'),body.get('ground'))
+                    active.decide(body.get('token'),body.get('allow'),body.get('ground'),body.get('flight'))
                 elif action=='cancel':
                     active.cancel()
                 elif action in ('steer','followUp'):
