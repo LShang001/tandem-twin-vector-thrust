@@ -10,7 +10,89 @@ from playwright.sync_api import sync_playwright, expect
 from server_fixture import LinkHubServerTest
 
 
+def prepare_page(page):
+    # 只跟踪真实连接，页面仍使用浏览器原生 WebSocket。退出前等待关闭握手，避免直接销毁进程。
+    page.route('**/*', lambda route: route.continue_(headers={**route.request.headers, 'connection':'close'}))
+    page.add_init_script('''{
+      const sockets = new Set();
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args); sockets.add(this);
+          this.addEventListener('close', () => sockets.delete(this), {once:true});
+        }
+      };
+      window.finishWaveTest = () => Promise.all(Array.from(sockets, socket => new Promise(resolve => {
+        socket.addEventListener('close', resolve, {once:true}); socket.close(1000);
+      })));
+    }''')
+
+
 class Controls(LinkHubServerTest):
+    def test_replay_mission_channels(self):
+        link = self.service.core = self.service.LinkCore('fixture')
+        link.set_modules(['monitor', 'record'])
+        self.addCleanup(link.stop)
+        folder = self.service._app_data_dir() / self._testMethodName
+        folder.mkdir(exist_ok=True, parents=True)
+        f7 = folder / 'mission.csv'
+        f7.write_text('t_ms,mission_heading_deg,mission_position_n_m,mission_home_distance,mission_rtl\n'
+                      '0,358,0,1.2,2\n100,359,0,1.1,3\n200,0,0,1,3\n300,1,0,.9,3\n', encoding='utf8')
+        route = folder / 'track.csv'
+        route.write_text('t_ms,phase,n_m,e_m,target_n_m,target_e_m,truth_n_m\n0,5,0,1,1,2,0\n', encoding='utf8')
+        ordinary = folder / 'other.csv'
+        ordinary.write_text('t_ms,phase,index\n0,1,3\n', encoding='utf8')
+
+        def replay(path):
+            link.replay_start(str(path), 0)
+            link._replay_thread.join(2)
+            self.assertTrue(link.replay_state()['finished'])
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={'width':1280,'height':760})
+            page.set_default_timeout(5000)
+            prepare_page(page)
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+
+            def open_scope():
+                if not page.locator('.scope-stage canvas').is_visible():page.locator('[data-tools]').click()
+                expect(page.locator('.scope-stage canvas')).to_be_visible()
+
+            def choice(key):
+                return page.locator(f'.sc-pi[data-k="{key}"]')
+
+            try:
+                page.goto(self.base+'/widget.html?w=trend')
+                open_scope();page.locator('.sc-add').click()
+                heading=choice('mission_heading_deg')
+                expect(heading).to_have_count(0)
+                replay(f7)
+                expect(heading).to_have_text('任务机头航向')
+                expect(choice('mission_home_distance')).to_have_text('距起飞点')
+                expect(choice('mission_position_n_m')).to_have_text('导航 · 北')
+                heading.click()
+                self.assertGreater(page.locator('.sc-pick').evaluate('el=>el.scrollTop'),0)
+                expect(heading).to_be_in_viewport()
+                page.evaluate('finishWaveTest()')
+                page.reload();open_scope()
+                expect(page.locator('[data-key=mission_heading_deg] .sc-name')).to_have_text('任务机头航向')
+                # 等实际测量行就绪，避免 wait_for_function 在启用脚本 CSP 的页面执行字符串。
+                stats = page.locator('.sc-m').filter(has=page.locator('[data-focus=mission_heading_deg]'))
+                expect(stats.locator('[data-m=pp]')).to_have_text('3.00')
+                self.assertEqual(page.evaluate('window.__linkhubScope.buf.get("mission_heading_deg")?.length'),4)
+                self.assertEqual(page.evaluate('window.__linkhubScope.stats().find(x=>x.key==="mission_heading_deg").st.pp'),3)
+                self.assertEqual([x[1] for x in link.hist_raw('mission_heading_deg')],[358,359,0,1])
+                link.replay_stop();replay(route)
+                page.locator('.sc-add').click();expect(choice('phase')).to_have_text('任务阶段')
+                choice('phase').click()
+                link.replay_stop();replay(ordinary)
+                expect(page.locator('[data-key=phase] .sc-name')).to_have_text('phase')
+                self.assertFalse(errors,errors)
+            finally:
+                page.evaluate('window.finishWaveTest?.()')
+                page.goto('about:blank');page.wait_for_timeout(300);browser.close()
+
     def test_axis_controls(self):
         link = self.service.core = self.service.LinkCore('fixture')
         link.set_modules(['monitor', 'record'])
@@ -19,8 +101,7 @@ class Controls(LinkHubServerTest):
             browser = pw.chromium.launch()
             page = browser.new_page(viewport={'width':1280, 'height':760})
             page.set_default_timeout(5000)
-            # 测试浏览器关闭前主动释放 HTTP 连接池，避免 Windows Proactor 在退出时重置空闲连接。
-            page.route('**/*', lambda route: route.continue_(headers={**route.request.headers, 'connection':'close'}))
+            prepare_page(page)
             errors = []
             page.on('pageerror', lambda e:errors.append(str(e)))
             page.on('console', lambda m:errors.append(m.text) if m.type=='error' else None)
@@ -79,6 +160,7 @@ class Controls(LinkHubServerTest):
             page.locator('.back-flight').click()
             expect(page.locator('.flight-stage canvas')).to_be_visible()
             self.assertFalse(errors,errors)
+            page.evaluate('finishWaveTest()')
             page.goto('about:blank')
             page.wait_for_timeout(300)
             self.assertIsNone(link._wave_wake)

@@ -54,6 +54,32 @@ const CHANNELS = [
   { key: 'motor_front_pct', label: '输出 3', unit: '%', group: '遥测指令' },
   { key: 'motor_rear_pct', label: '输出 4', unit: '%', group: '遥测指令' },
 ];
+// F7、任务 CSV 按需发现。只恢复已选择的通道，不让普通遥测面板常驻整套任务字段。
+const TASK_CHANNELS = new Map();
+function taskColumn(key, label, unit = '', group = '任务飞行') {
+  TASK_CHANNELS.set(key, { key, label, unit, group });
+}
+for (const [field, label, unit] of [
+  ['phase','任务阶段'],['reason','退出原因'],['index','航点序号'],['count','航点数'],['result','指令结果'],
+  ['home_status','起飞点状态'],['rtl','返航阶段'],['rtl_step','返航段序号'],['rtl_count','返航段数'],
+  ['home_distance','距起飞点','m'],['launch_alt','相对起飞高度','m'],['heading_deg','任务机头航向','°'],
+]) {
+  taskColumn('mission_' + field, label, unit);
+  if (!['heading_deg','count','result'].includes(field)) {
+    taskColumn(['home_distance','launch_alt'].includes(field) ? field + '_m' : field, label, unit, '任务轨迹');
+  }
+}
+for (const [axis, label] of [['n','北'],['e','东'],['up','上']]) {
+  const suffix = axis + '_m';
+  for (const [field, title] of [['position','导航'],['target','位置目标'],['home','起飞点'],['destination','航段终点']]) {
+    taskColumn('mission_' + field + '_' + suffix, title + ' · ' + label, 'm', '任务位置');
+    if (field !== 'destination') taskColumn((field === 'position' ? '' : field + '_') + suffix,
+      title + ' · ' + label, 'm', '任务轨迹');
+  }
+  taskColumn('truth_' + axis + '_m', '模型 · ' + label, 'm', '仿真真值');
+  taskColumn('truth_launch_' + axis + '_m', '相对起飞点 · ' + label, 'm', '仿真真值');
+}
+const isHeading = key => key === 'heading_deg' || key === 'mission_heading_deg';
 // 12 色通道palette：叠加/分轨、desk 色标、轴标签、测量行共用同一颜色
 const COLORS = ['#22d3ee', '#22c55e', '#f59e0b', '#ef4444', '#3b82f6', '#a78bfa',
   '#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#fb7185', '#4ade80'];
@@ -171,6 +197,17 @@ export function mountScope(el, ctx) {
     chans: [],                // {key,on,vert('auto'|数值),offset,ac,unwrap,math}
   };
   const known = new Map(CHANNELS.map((c) => [c.key, { ...c }]));
+  let taskCsv = false;
+  function channel(key, group) {
+    // 普通 CSV 也会出现 phase、index，只在识别出整组任务轨迹列时赋予这些列任务含义。
+    const task = (taskCsv || key.startsWith('mission_')) && TASK_CHANNELS.get(key);
+    return task || {key, label:key, unit:'', group};
+  }
+  function discover(key, group) {
+    if (known.has(key)) return false;
+    known.set(key, channel(key, group));
+    return true;
+  }
   // key -> [{t,v}] 升序缓冲。超过 TRIM_AT 才一次性裁到 MAX_KEEP（摊销 O(1)），
   // 读侧仍是普通数组，二分与下标访问不变。
   const buf = new Map();
@@ -234,25 +271,30 @@ export function mountScope(el, ctx) {
           list.push({ key: c.key, on: c.on !== false, vert: c.vert === 'auto' || !Number.isFinite(c.vert) ? 'auto' : c.vert, offset: Number(c.offset) || 0, ac: !!c.ac, unwrap: false, math: { type: c.math.type, a, b } });
           continue;
         }
+        if (!known.has(c.key) && TASK_CHANNELS.has(c.key)) discover(c.key, '回放');
         if (!known.has(c.key)) continue;
-        const unwrap = typeof c.unwrap === 'boolean' ? c.unwrap : c.key === 'heading_deg';
+        const unwrap = typeof c.unwrap === 'boolean' ? c.unwrap : isHeading(c.key);
         list.push({ key: c.key, on: c.on !== false, vert: c.vert === 'auto' || !Number.isFinite(c.vert) ? 'auto' : c.vert, offset: Number(c.offset) || 0, ac: !!c.ac, unwrap, math: null });
       }
       if (list.length) S.chans = list;
     }
   }
   let saveTimer = 0;
+  function saveNow() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer); saveTimer = 0;
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        mode: S.mode, span: S.span, persist: S.persist, trig: S.trig,
+        chans: S.chans.map((c) => ({ key: c.key, on: c.on, vert: c.vert, offset: c.offset, ac: c.ac, unwrap: !!c.unwrap, math: c.math })),
+      }));
+    } catch (e) { /* 隐私模式忽略 */ }
+  }
   function save() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try {
-        localStorage.setItem(STORE_KEY, JSON.stringify({
-          mode: S.mode, span: S.span, persist: S.persist, trig: S.trig,
-          chans: S.chans.map((c) => ({ key: c.key, on: c.on, vert: c.vert, offset: c.offset, ac: c.ac, unwrap: !!c.unwrap, math: c.math })),
-        }));
-      } catch (e) { /* 隐私模式忽略 */ }
-    }, 200);
+    saveTimer = setTimeout(saveNow, 200);
   }
+  window.addEventListener('pagehide', saveNow);
   restore();
 
   // ---------- DOM 骨架（只建一次） ----------
@@ -1086,23 +1128,25 @@ export function mountScope(el, ctx) {
     };
   }
   function openPicker(anchor) {
+    const scroll = pop.querySelector('.sc-pick')?.scrollTop || 0;
     const groups = {};
-    for (const [k, m] of known) (groups[m.group] = groups[m.group] || []).push(m);
-    const picked = new Set(S.chans.filter((c) => !c.math).map((c) => c.key));
+    for (const m of known.values()) (groups[m.group] = groups[m.group] || []).push(m);
+    const picked = new Set(S.chans.filter((c) => !c.math && c.on).map((c) => c.key));
     openPop(anchor, `
       <div class="sc-ph">添加通道</div>
       <div class="sc-pick">${Object.entries(groups).map(([g, list]) =>
         `<div class="sc-pg">${esc(g)}</div>` + list.map((m) =>
           `<button class="sc-pi ${picked.has(m.key) ? 'on' : ''}" data-k="${esc(m.key)}">${esc(m.label)}</button>`).join('')).join('')}
       </div>`);
+    pop.querySelector('.sc-pick').scrollTop = scroll;
     pop.onclick = (ev) => {
       const b = ev.target.closest('[data-k]');
       if (!b) return;
       const k = b.dataset.k;
       const exist = S.chans.find((c) => c.key === k && !c.math);
       if (exist) { exist.on = !exist.on; }
-      else S.chans.push({ key: k, on: true, vert: 'auto', offset: 0, ac: false, unwrap: k === 'heading_deg', math: null });
-      rebuildDesk(); save(); backfill(); openPicker(anchor);
+      else S.chans.push({ key: k, on: true, vert: 'auto', offset: 0, ac: false, unwrap: isHeading(k), math: null });
+      rebuildDesk(); save(); backfill(); openPicker(desk.querySelector('.sc-add'));
     };
   }
   function openMathPop(anchor) {
@@ -1597,6 +1641,19 @@ export function mountScope(el, ctx) {
     if (!alive) return;
     const replay = msg.status?.replay;
     const source = replay?.on ? replay.id ?? 'replay' : null;
+    const row = msg.telemetry?.replay || {};
+    const isTask = !!replay?.on && ('phase' in row && 'target_n_m' in row && 'target_e_m' in row && 'n_m' in row ||
+      source === replayId && taskCsv); // 同一轨迹的空白行不撤掉标签
+    if (isTask !== taskCsv) {
+      taskCsv = isTask;
+      for (const k of known.keys()) {
+        if (TASK_CHANNELS.has(k) && !k.startsWith('mission_')) known.set(k, channel(k, '回放'));
+      }
+      if (S.chans.some(ch => TASK_CHANNELS.has(ch.key) && !ch.key.startsWith('mission_'))) {
+        measSig = ''; rebuildDesk(); dirty = true;
+      }
+      if (!pop.hidden && popAnchor?.dataset.k === 'add') openPicker(desk.querySelector('.sc-add'));
+    }
     if (source !== replayId || generation !== msg.status?.wave_gen) {
       replayId = source;
       generation = msg.status?.wave_gen;
@@ -1617,16 +1674,18 @@ export function mountScope(el, ctx) {
       backfill();
     }
     if (replay?.on) {
-      for (const k of Object.keys(msg.telemetry?.replay || {})) {
-        if (!known.has(k)) known.set(k, {key: k, label: k, unit: '', group: '回放'});
+      let changed = false;
+      for (const k of Object.keys(row)) {
+        if (discover(k, '回放')) changed = true;
       }
+      if (changed && !pop.hidden && popAnchor?.dataset.k === 'add') openPicker(desk.querySelector('.sc-add'));
       return;
     }
     const flat = flattenTele(msg.telemetry);
     // 动态发现新通道：desk 候选与订阅同步扩展
     let discovered = false;
     for (const k of Object.keys(flat)) {
-      if (!known.has(k)) { known.set(k, { key: k, label: k, unit: '', group: '其他' }); discovered = true; }
+      if (discover(k, '其他')) discovered = true;
       funcOf.set(k, flat[k].func);
     }
     // 实时兜底点：时间戳 = 该帧的服务端时刻（本拍 ts − 帧龄），同一帧重复出现时被「时间必须前进」丢弃。
@@ -1720,7 +1779,9 @@ export function mountScope(el, ctx) {
     document.removeEventListener('visibilitychange', onVis);
     io?.disconnect();
     ro.disconnect();
-    clearTimeout(hdTimer); clearTimeout(backfillTimer); clearTimeout(saveTimer);
+    clearTimeout(hdTimer); clearTimeout(backfillTimer);
+    window.removeEventListener('pagehide', saveNow);
+    saveNow();
     stream.destroy();
     statCache.clear();
     cancelAnimationFrame(raf);
