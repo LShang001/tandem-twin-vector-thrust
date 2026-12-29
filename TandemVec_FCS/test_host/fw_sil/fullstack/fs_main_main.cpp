@@ -33,6 +33,10 @@
 #include "../sil_sensor_model.h"
 
 #include <cstdio>
+#if defined(BFS_PILOT_HIL_ONLY) && defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 void setup();
 void loop();
@@ -223,6 +227,38 @@ void verifyGnssSourceSwitch()
 }
 }  // namespace
 
+#ifdef BFS_PILOT_HIL_ONLY
+// 宿主专用双串口夹具。Serial1 收独立的接收机线帧，Serial8 收与真板相同的传感器字节。
+// 不能用直接写全局通道/导航状态的捷径。仅在此进程替换时钟、SPI 和 UART。
+int main()
+{
+#ifdef _WIN32
+  _setmode(_fileno(stdin),_O_BINARY);
+  _setmode(_fileno(stdout),_O_BINARY);
+#endif
+  primeImuRegisters();
+  g_sil_delay_hook=&delayHook;
+  setup();
+  stepMs(50);
+  for (;;) {
+    uint16_t len[2]{};
+    const size_t got=std::fread(len,1,sizeof(len),stdin);
+    if (got==0 && std::feof(stdin)) return 0;
+    uint8_t data[2048];
+    const unsigned n=len[0]+len[1];
+    if (got!=sizeof(len) || n>sizeof(data) || std::fread(data,1,n,stdin)!=n) return 2;
+    Serial1.feed(data,len[0]);
+    Serial8.feed(data+len[0],len[1]);
+    Serial8.silClearTx();
+    // 每批 1.25 ms，仍由真实 TIM8 调度器驱动 8 个 tick。
+    for (int tick=0;tick<8;++tick) { advanceQ4(625); loop(); }
+    const uint16_t header[]={uint16_t(Serial8.silTxLen()),uint16_t(g_hil_mode),uint16_t(g_is_unlocked)};
+    std::fwrite(header,1,sizeof(header),stdout);
+    std::fwrite(Serial8.silTxBuf(),1,Serial8.silTxLen(),stdout);
+    if (std::fflush(stdout)) return 3;
+  }
+}
+#else
 int main()
 {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -254,7 +290,22 @@ int main()
   check(cpu < 1000U, "调度器统计接口可用且负荷 < 100%");
   verifyGnssSourceSwitch();
 
+  // 取自独立编码器 build_up_crsf(channels()) 的固定接收机线帧。尾字节 0xDE，
+  // 故意先送尾字节为 0 的坏帧。若误链接恒返回 0 的桩，两项断言都会失败。
+  uint8_t packet[]={0xc8,0x18,0x16,0xdf,0xfb,0xde,0x2f,0xbe,0xc7,0x0a,0x56,0x7c,0x8f,
+                    0x15,0xac,0x60,0x05,0x2b,0x58,0xc1,0x0a,0x56,0xb0,0x82,0x15,0x00};
+  const auto count=crsf.channelPackets();
+  const auto bad=crsf.crcErrors();
+  Serial1.feed(packet,sizeof(packet));stepMs(110);
+  check(crsf.channelPackets()==count && crsf.crcErrors()>bad,"Serial1 拒收 CRC8 为零的损坏帧");
+  packet[25]=0xde;
+  Serial1.feed(packet,sizeof(packet));stepMs(10);
+  check(crsf.channelPackets()==count+1 && isLinkUp && raw_rc_values[2]==999 && raw_rc_values[4]==987,
+        "Serial1 真实 CRC8、通道解码和接收机回调全部生效");
+
   std::printf("\n%s（失败 %d 项）\n", g_fail == 0 ? "=== 全部通过 ===" : "=== 存在失败 ===",
               g_fail);
   return g_fail == 0 ? 0 : 1;
 }
+
+#endif

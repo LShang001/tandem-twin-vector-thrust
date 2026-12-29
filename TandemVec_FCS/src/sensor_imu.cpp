@@ -846,7 +846,9 @@ bool readIMUData()
 
 void handleImuTask()
 {
+#ifndef BFS_PILOT_HIL_ONLY
   static bool hil_crsf_active = false;
+#endif
   // Serial8 的最新样本送给控制与遥测，同一批样本的累加值交给导航。
   // 此协议不携带子样时标，走导航已有的均值和实测周期路径，不合成双子样时间。
   if (g_hil_mode)
@@ -858,7 +860,14 @@ void handleImuTask()
     //   写的 hil off 会被二进制解析器当垃圾丢掉，板子永远停在 HIL 模式；
     //   而 HIL 下行是 50Hz 持续回帧，下一次 open() 等不到静默窗口（12s 超时），
     //   结果就是「每次重连都得先复位板子」。
+#ifdef BFS_PILOT_HIL_ONLY
+    // 接收机可以一直在线，不能借其通道帧给电脑传感器续期。主机异常退出时也回到上锁待机。
+    const bool sensorLost=pilot_hil::receiver().expired(millis(),g_hil_last_imu_ms,
+        g_hil_last_baro_ms,hil_link::kImuTimeoutMs,hil_link::kBaroTimeoutMs);
+    if (f.exit_requested || sensorLost)
+#else
     if (f.exit_requested)
+#endif
     {
       g_hil_mode = false;
       resetHilGnssInput();
@@ -866,9 +875,19 @@ void handleImuTask()
       resetHilImuInput();
       g_hil_last_baro_ms = 0U;
       isLinkUp = false;  // 退出即断链，等真实接收机重新建立
+#ifdef BFS_PILOT_HIL_ONLY
+      pilot_hil::receiver().reset();
+      g_is_unlocked=false;
+      failsafe_in_flight=false;
+#else
       hil_crsf_active = false;
+#endif
       hil_link::resetParser();
+#ifdef BFS_PILOT_HIL_ONLY
+      Serial8.println(sensorLost ? F("[DBG] HIL OFF SENSOR_TIMEOUT LOCKED") : F("[DBG] HIL OFF PILOT LOCKED"));
+#else
       Serial8.println(F("[DBG] HIL OFF (text command on Serial8)"));
+#endif
       return;
     }
 
@@ -893,6 +912,7 @@ void handleImuTask()
       imu_read_success = true;
       g_hil_last_imu_ms = now_ms;
     }
+#ifndef BFS_PILOT_HIL_ONLY
     if (f.rc.valid)
     {
       // 遥控注入：写 raw_rc_values 并置链路有效，让解锁判据（CH5>1500）与
@@ -919,6 +939,7 @@ void handleImuTask()
       // 串口轮询在 HIL 中停用；没有新字节时仍要执行 CRSF 的原有超时检查。
       crsf.injectBytes(nullptr, 0);
     }
+#endif
 #ifdef BFS_MISSION_HIL_ONLY
     if (f.mag_valid) {
       auto &mag=hil_link::benchMag();
@@ -944,6 +965,7 @@ void handleImuTask()
     // 只停某一路时（例如上位机只停 IMU、遥控照发），飞控会拿冻结的旧值继续
     // 积分与控制，表现成「系统很稳」。这种虚假收敛比明显发散更难发现，
     // 所以每一路都要有自己的门限，不能只靠遥控超时兜底。
+#ifndef BFS_PILOT_HIL_ONLY
     if (hil_link::rcTimedOut(now_ms, g_hil_last_rc_ms))
     {
       // ★ 安全兜底：上位机崩溃/拔线/进程被杀时不会再有 RC 帧进来。
@@ -954,6 +976,7 @@ void handleImuTask()
       isLinkUp = false;
       g_hil_last_rc_ms = 0U;  // 复位，下次收到帧重新起算
     }
+#endif
     if (hil_link::stale(now_ms, g_hil_last_imu_ms, hil_link::kImuTimeoutMs))
     {
       // IMU 停发：判失效。继续用最后一帧积分等于把姿态估计冻住，
@@ -970,7 +993,9 @@ void handleImuTask()
     }
     return;
   }
+#ifndef BFS_PILOT_HIL_ONLY
   hil_crsf_active = false;
+#endif
 
 #ifdef BFS_IMU_ISR_RING
   // 采样/处理由 2k ISR 捕获、Navigation 每5ms排空；本任务不再抢消费。

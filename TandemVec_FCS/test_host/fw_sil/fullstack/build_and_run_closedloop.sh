@@ -56,6 +56,7 @@ OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_closedloop \
   lib/ublox-main/src/minmea.c \
   lib/AnoComProtocol/AnoComProtocol.cpp \
   lib/CrsfSerial/CrsfSerial.cpp \
+  lib/crc8/crc8.cpp \
   lib/crsf/crsf.cpp \
   lib/crsf/common_rc.cpp \
   lib/units/src/convang.cpp \

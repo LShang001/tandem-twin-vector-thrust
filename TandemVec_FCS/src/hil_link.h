@@ -31,6 +31,9 @@
 #include <stdint.h>
 #include <cmath>
 #include <string.h>
+#ifdef BFS_PILOT_HIL_ONLY
+#include "PilotHil.h"
+#endif
 
 namespace hil_link
 {
@@ -367,6 +370,7 @@ inline UpFrame poll(SerialT &serial)
         }
         else ++s.drop;
       }
+#ifndef BFS_PILOT_HIL_ONLY
       else if (calc == recv && s.type == kTypeUpRc && s.need == kUpRcLen)
       {
         // 16 通道小端 u16
@@ -376,6 +380,7 @@ inline UpFrame poll(SerialT &serial)
         }
         out.rc.valid = true;
       }
+#endif
       else if (calc == recv && s.type == kTypeUpGnss && s.need == kUpGnssLen)
       {
         out.gnss.lat_rad = readF64(&s.buf[kGnssOffLat]);
@@ -391,6 +396,7 @@ inline UpFrame poll(SerialT &serial)
         out.gnss.num_sv = static_cast<int8_t>(s.buf[kGnssOffSv]);
         out.gnss.valid = true;
       }
+#ifndef BFS_PILOT_HIL_ONLY
       else if (calc == recv && s.type == kTypeUpCrsf && s.need > 0 && s.need <= kMaxPayload)
       {
         // 长度可变：CRSF 帧长由自身 LEN 决定（典型通道帧 26B），这里只做上限保护
@@ -398,6 +404,7 @@ inline UpFrame poll(SerialT &serial)
         out.crsf.len = s.need;
         out.crsf.valid = true;
       }
+#endif
 #ifdef BFS_MISSION_HIL_ONLY
       else if (calc==recv && s.type==kTypeUpMag && s.need==12) {
         out.mag_valid=true;

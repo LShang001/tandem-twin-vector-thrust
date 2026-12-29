@@ -23,7 +23,7 @@ struct RcLinkDiagnostics
 
 /// @brief 按构建配置打开接收机串口并安装回调。
 void rcInputBegin();
-/// @brief 按当前协议轮询接收机；HIL 时由主循环跳过。
+/// @brief 按当前协议轮询接收机。注入遥控的 HIL 跳过，真遥控专用 HIL 保持轮询。
 void rcInputPoll();
 /// @brief 当前输入协议编号（0=CRSF，1=MAVLink）。
 uint8_t rcInputProto();

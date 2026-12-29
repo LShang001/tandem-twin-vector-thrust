@@ -30,7 +30,16 @@ case "$(uname -s)" in
     ;;
 esac
 
-OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_main \
+case "${1:-}" in
+  --pilot-hil)
+    # 专门构建双串口宿主桥。由 tools/hil/check_pilot_loop.py 驱动，不能在真板上注入遥控。
+    export OBJ_NAME=fs_pilot
+    CXXFLAGS="$CXXFLAGS -g0 -DBFS_COAXIAL_VTVL -DBFS_DBG_USB_SERIAL8 -DBFS_LINKHUB_MISSION -DBFS_MISSION_HIL_ONLY -DBFS_PILOT_HIL_ONLY -DBFS_HEADING_AID_MODE=0"
+    ;;
+  "") ;;
+  *) echo "Usage: $0 [--pilot-hil]" >&2; exit 2 ;;
+esac
+OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh "$OBJ_NAME" \
   src/main.cpp \
   src/gnss_receiver.cpp \
   src/state_data.cpp \
@@ -55,6 +64,7 @@ OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_main \
   lib/ublox-main/src/minmea.c \
   lib/AnoComProtocol/AnoComProtocol.cpp \
   lib/CrsfSerial/CrsfSerial.cpp \
+  lib/crc8/crc8.cpp \
   lib/crsf/crsf.cpp \
   lib/crsf/common_rc.cpp \
   lib/units/src/convang.cpp \
@@ -74,4 +84,8 @@ OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_main \
   test_host/fw_sil/fullstack/fs_peripheral_stubs.cpp \
   test_host/fw_sil/fullstack/fs_main_main.cpp)
 
+if [ "$OBJ_NAME" = fs_pilot ]; then
+  echo "$OUTPUT"
+  exit 0
+fi
 if command -v timeout >/dev/null 2>&1; then timeout 120 "$OUTPUT"; else "$OUTPUT"; fi

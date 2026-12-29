@@ -566,7 +566,8 @@ void loop()
   // 2026-11-25：改为 rcInputPoll()，按 rc_proto 分发到 CRSF 或 MAVLink 解析器
   // （两条路径写同一组全局量；默认仍是 CRSF，行为不变）。
   //
-  // ★ HIL 模式下必须跳过：HIL 的遥控由上位机注入到 Serial8，而 rcInputPoll()
+  // ★ 自动注入 HIL 必须跳过；真遥控专用镜像恰好相反，Serial1 是它唯一的通道源。
+  //   自动注入时 HIL 的遥控由上位机注入到 Serial8，而 rcInputPoll()
   //   读的是 Serial1（真实接收机口）。串口没数据 → CrsfSerial::checkLinkDown()
   //   触发 linkDownCallback() → isLinkUp=false 并把 raw_rc_values 改写成
   //   failsafe 值（CH3 压 988）。实测后果：它与 HIL 每 20 ms 的注入交替覆盖，
@@ -574,8 +575,11 @@ void loop()
   //   HIL 的链路状态由 g_hil_last_rc_ms 超时兜底管理（见 sensor_imu.cpp），
   //   0x04 CRSF 透传路径也会在 injectBytes() 内跑 checkPacketTimeout/checkLinkDown，
   //   所以跳过 rcInputPoll() 不会漏掉断链检测。
+#ifndef BFS_PILOT_HIL_ONLY
   if (!g_hil_mode)
+#endif
   {
+    // 真遥控专用镜像的 Serial8 从协议层拒绝 RC，Serial1 在仿真期间仍须轮询。
     rcInputPoll();
   }
 

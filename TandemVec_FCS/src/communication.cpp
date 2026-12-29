@@ -653,6 +653,29 @@ void handleDebugTask()
  */
 void handleAnoCom()
 {
+#ifdef BFS_PILOT_HIL_ONLY
+  // 飞手镜像不接受 UART6 控制或 USB 参数帧。断开注入后的残余二进制同样不能触发调参。
+  for (unsigned i=0;i<512 && Serial6.available();++i) Serial6.read();
+  if (g_hil_mode || s_dbg_mode) return;
+  static unsigned pilotPos=0;
+  static constexpr char pilotDbg[]="DBG\n";
+  for (unsigned i=0;i<512 && Serial8.available();++i) {
+    const int c=Serial8.read();
+    if (c=='\n') {
+      if (pilotPos==3 && !g_is_unlocked) {
+        s_dbg_mode=true;
+        s_dbg_port=&Serial8;
+        s_dbg_last_activity_ms=0;
+        pilotPos=0;
+        Serial8.println(F("[DBG] Debug mode ON (USB Serial8). Type 'help' / 'exit'."));
+        return;
+      }
+      pilotPos=0;
+    } else if (pilotPos<3 && c==pilotDbg[pilotPos]) ++pilotPos;
+    else pilotPos=4;
+  }
+  return;
+#endif
   // ---- 调试模式入口检测（必须在 receiveData 之前！）----
   // 否则 AnoCom 的 receiveData 会把 "DBG\n" 字节当协议帧头（非 0xAB）丢弃。
   // 进入调试模式后 s_dbg_mode=true，下方跳过所有遥测逻辑。
@@ -3322,7 +3345,13 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
     {
       ++arg;
     }
+#ifdef BFS_PILOT_HIL_ONLY
+    if (strcmp(arg,"pilot")==0 && &serial==&Serial8 && !g_hil_mode &&
+        nav_data_source==NavDataSource::INTERNAL && !failsafe_in_flight &&
+        (!isLinkUp || (pilot_hil::receiver().fresh(millis()) && pilot_hil::receiver().switchesLow())))
+#else
     if (strcmp(arg, "on") == 0)
+#endif
     {
       // ★ 解锁状态下拒绝进入 HIL（2026-12-05）。
       //   HIL 会把姿态来源从真实 IMU 换成 Serial8 注入，飞行中误触发等于
@@ -3343,7 +3372,11 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         hil_link::resetParser();
         isLinkUp = false;  // 等注入帧重新建立链路，不继承上一次的解锁态
         g_hil_mode = true;
-#ifdef BFS_MISSION_HIL_ONLY
+#ifdef BFS_PILOT_HIL_ONLY
+        pilot_hil::receiver().enter(millis());
+        s_dbg_port->print(F("[DBG] HIL ON: "));
+        s_dbg_port->println(pilot_hil::kMarker);
+#elif defined(BFS_MISSION_HIL_ONLY)
         s_dbg_port->println(F("[DBG] HIL ON: COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
 #else
         s_dbg_port->println(F("[DBG] HIL ON: injection active, telemetry resumed"));
@@ -3356,6 +3389,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         s_dbg_port = &Serial6;
         s_dbg_last_activity_ms = 0;
         anoVarsListCancel();
+#ifdef BFS_PILOT_HIL_ONLY
+        return; // 首个传感器帧可能已经排队，交给唯一的 HIL 消费者。
+#endif
       }
     }
     else if (strcmp(arg, "off") == 0)
@@ -3373,7 +3409,11 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
     }
     else
     {
+#ifdef BFS_PILOT_HIL_ONLY
+      s_dbg_port->println(F("[DBG] HIL refused: use USB hil pilot, internal navigation, CH3/5/6/8 low"));
+#else
       s_dbg_port->println(F("[DBG] usage: hil on|off"));
+#endif
     }
   }
   else if (strcmp(line, "vanes") == 0) {
@@ -4055,7 +4095,10 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       {
         // 一屏汇总：模式/IMU/气压/GNSS/EKF/Serial5 上行
         serial.println(F("[DBG] == HEALTH =="));
-#ifdef BFS_MISSION_HIL_ONLY
+#ifdef BFS_PILOT_HIL_ONLY
+        serial.print(F("[DBG] "));
+        serial.println(pilot_hil::kMarker);
+#elif defined(BFS_MISSION_HIL_ONLY)
         serial.println(F("[DBG] COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
 #endif
         serial.print(F("[DBG] veh="));

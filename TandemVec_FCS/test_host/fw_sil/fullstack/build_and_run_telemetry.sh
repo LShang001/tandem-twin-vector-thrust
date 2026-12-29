@@ -62,6 +62,7 @@ OUT="$(bash test_host/fw_sil/fullstack/build_incremental.sh fs_telemetry \
   lib/DPS310-Pressure-Sensor/src/Dps310.cpp \
   lib/DPS310-Pressure-Sensor/src/DpsClass.cpp \
   lib/CrsfSerial/CrsfSerial.cpp \
+  lib/crc8/crc8.cpp \
   lib/crsf/crsf.cpp \
   lib/crsf/common_rc.cpp \
   lib/LQS48_Flow/LQS48_Flow.cpp \

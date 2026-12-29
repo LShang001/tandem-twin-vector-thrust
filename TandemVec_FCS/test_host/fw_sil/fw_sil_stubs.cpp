@@ -136,15 +136,16 @@ AnoComProtocol::AnoComProtocol(Stream*) {}
 CrsfSerial::CrsfSerial(HardwareSerial& port, uint32_t baud)
     : _port(port), _crc(0xd5), _baud(baud), _lastReceive(0),
       _lastChannelsPacket(0), _linkIsUp(false), _passthroughBaud(0) {}
-#endif
+// 只有不链接接收机解析器的纯算法目标可以用桩。真实串口目标必须用库内的 DVB-S2 校验。
 Crc8::Crc8(uint8_t) {}
+uint8_t Crc8::calc(uint8_t*, uint8_t) { return 0; }
+#endif
 // 全链路目标链接真实磁芯片驱动（lib/IST8310、lib/QMC5883L）时，构造函数由其提供。
 // ★这里用 IMU 级开关而不是 LIBS 级：fs_sensor 目标会链接真实磁库但不接 NAND/协议库。
 #ifndef FW_SIL_REAL_IMU
 IST8310::IST8310() {}
 QMC5883L::QMC5883L() {}
 #endif
-uint8_t Crc8::calc(uint8_t*, uint8_t) { return 0; }
 
 // 参数注册表（ano_params.cpp）引用 sendData 回传 0xE1 应答；宿主直调库只读写
 // 参数值、不跑协议收发，因此这里给空实现满足链接。

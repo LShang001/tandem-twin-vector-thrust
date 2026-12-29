@@ -44,6 +44,9 @@
 #ifdef BFS_MISSION_HIL_ONLY
 #include "hil_link.h"
 #include "MissionWire.h"
+#ifdef BFS_PILOT_HIL_ONLY
+#include "rc_receiver.h"
+#endif
 #endif
 #endif
 #include "sensor_imu.h"      // readIMUData()：GNC 前强制排空 IMU ring，保证用最新采样
@@ -269,6 +272,15 @@ void process_control_inputs(ControlInputs_t &inputs)
   //   <= 1500: 禁止点火
   // 使用 5 点中值滤波
   inputs.is_ignition_enabled = (ignitionMedian.filter(static_cast<float>(raw_rc_values[5])) > 1500.0f);
+#ifdef BFS_PILOT_HIL_ONLY
+  // 专用镜像只允许在完整的仿真会话中虚拟解锁。主机不能提供 RC 或写这道门。
+  const bool simulationReady=g_hil_last_imu_ms && g_hil_last_baro_ms &&
+    nav_system_initialized && g_ekf_converged && !nav_initialized_with_fake_origin &&
+    g_heading_hold_allowed && g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f;
+  inputs.is_unlocked=pilot_hil::receiver().permit(millis(),g_hil_mode,isLinkUp,failsafe_in_flight,
+                                                simulationReady,g_is_unlocked,inputs.is_unlocked);
+  if (!inputs.is_unlocked) inputs.is_ignition_enabled=false;
+#endif
 
   // 通道 8 (TVC Manual): TVC 手动/自动切换开关
   //   < 1200: 手动 TVC 模式 (摇杆直接控制舵机，旁路姿态控制器)
@@ -3464,7 +3476,9 @@ void runGNCExecutive()
   const auto centered = [](uint16_t v) { return v > 1475U && v < 1525U; };
   const float height = InsRelativeHeightUpFromNedDown(relative_down);
   const bool external=nav_data_source==NavDataSource::DETA100;
-#ifdef BFS_MISSION_HIL_ONLY
+#ifdef BFS_PILOT_HIL_ONLY
+  const bool allowedSource=false; // 真遥控训练时禁止 CH10 让渡给局部任务控制器
+#elif defined(BFS_MISSION_HIL_ONLY)
   // 此构建始终无硬件输出，且只能在 Serial8 持续注入时进入任务模式。
   const bool allowedSource=g_hil_mode && g_hil_last_imu_ms && g_hil_last_baro_ms &&
       millis()-g_hil_last_imu_ms<=hil_link::kImuTimeoutMs &&
@@ -3589,8 +3603,13 @@ void runGNCExecutive()
 
 #ifdef BFS_MISSION_HIL_ONLY
   // 200 Hz 实板反馈只送注入口，不等待串口。回传限幅后的四个输出百分比，不复用纵列语义。
-  if (g_hil_mode && Serial8.availableForWrite()>=70) {
-    uint8_t frame[70]={hil_link::kHead0,hil_link::kHead1,hil_link::kTypeDownMission,64};
+#ifdef BFS_PILOT_HIL_ONLY
+  constexpr uint8_t feedback=pilot_hil::kFeedback, length=pilot_hil::kPayload;
+#else
+  constexpr uint8_t feedback=hil_link::kTypeDownMission, length=64;
+#endif
+  if (g_hil_mode && Serial8.availableForWrite()>=length+6) {
+    uint8_t frame[length+6]={hil_link::kHead0,hil_link::kHead1,feedback,length};
     const uint32_t flags=(g_is_unlocked?1u:0u) | (g_ekf_converged?2u:0u) |
       (g_heading_hold_allowed?4u:0u) | (nav_initialized_with_fake_origin?8u:0u) |
       (nav_has_real_gnss_anchor?16u:0u) | (isLinkUp?32u:0u) | (validHome?64u:0u) |
@@ -3602,8 +3621,19 @@ void runGNCExecutive()
       g_gnss_outage_age_s,g_imu_health_sample_rate_hz,g_imu_health_no_sample_s};
     memcpy(frame+12,values,sizeof(values));
     mission::put32(frame+64,hil_link::parserState().drop);
-    const uint16_t crc=hil_link::crc16(frame+2,66);
-    frame[68]=uint8_t(crc>>8);frame[69]=uint8_t(crc);
+#ifdef BFS_PILOT_HIL_ONLY
+    // 原始接收机值单独留存。断链计划覆盖 raw_rc_values 后不可当成飞手输入回报。
+    const auto &rx=pilot_hil::receiver();
+    for(unsigned i=0;i<16;++i) mission::put16(frame+68+2*i,rx.channels[i]);
+    frame[100]=uint8_t(rx.gate);
+    frame[101]=uint8_t(rcInputProto() | (failsafe_in_flight ? 2u : 0u) |
+                        (controller_inputs.is_ignition_enabled ? 4u : 0u));
+    const uint32_t age=millis()-rx.lastMs;
+    mission::put16(frame+102,rx.seen ? uint16_t(age<65535u ? age : 65534u) : 65535u);
+    mission::put32(frame+104,rx.frames);
+#endif
+    const uint16_t crc=hil_link::crc16(frame+2,length+2);
+    frame[length+4]=uint8_t(crc>>8);frame[length+5]=uint8_t(crc);
     Serial8.write(frame,sizeof(frame));
   }
 #endif

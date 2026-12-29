@@ -13,6 +13,16 @@
 #include "FailsafeLinkLossPlan.h"
 #include "mavlink_rc.h"
 #include "rc_mav_telem.h"
+#ifdef BFS_PILOT_HIL_ONLY
+#include "PilotHil.h"
+// 虚拟飞行中只有真实 Serial1 的两个合法通道回调能够续期，链路统计帧不算。
+static void publishPilotChannels()
+{
+  auto &rx=pilot_hil::receiver();
+  rx.received(raw_rc_values,millis());
+  if (!isLinkUp) linkUpCallback();
+}
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +56,9 @@ static void packetChannels()
   {
     raw_rc_values[i] = crsf.getChannel(i + 1); // 获取通道的值
   }
+#ifdef BFS_PILOT_HIL_ONLY
+  publishPilotChannels();
+#endif
 }
 
 // ============================================================================
@@ -98,6 +111,9 @@ static void mavlinkRcChannels(const uint16_t us[16])
   {
     raw_rc_values[i] = us[i];
   }
+#ifdef BFS_PILOT_HIL_ONLY
+  publishPilotChannels();
+#endif
 }
 
 /**
@@ -143,7 +159,9 @@ void rcInputPoll()
     mavlinkRc.loop(now);
     // ★ 回传必须同协议：ELRS RX 在 MAVLink 模式下只转发 MAVLink 帧，
     //   飞控若继续发 CRSF 遥测帧会被 RX 直接丢弃（遥控器上无数据）。
+#ifndef BFS_PILOT_HIL_ONLY
     rcMavTelemLoop(now);
+#endif
   }
   else
   {
@@ -165,7 +183,11 @@ uint8_t rcInputProto()
  */
 bool crsfTelemetryAllowed()
 {
+#ifdef BFS_PILOT_HIL_ONLY
+  return false; // 不把仿真位置和电源状态作为真机遥测广播给遥控器
+#else
   return s_rc_proto == RcProto::Crsf;
+#endif
 }
 
 /**
@@ -217,7 +239,10 @@ static void elrsLinkStatsCallback(crsfLinkStatistics_t *ls)
  */
 void linkUpCallback()
 {
-  Serial8.println("Link is up!");
+#ifdef BFS_PILOT_HIL_ONLY
+  if (!g_hil_mode)
+#endif
+    Serial8.println("Link is up!");
   isLinkUp = true; // 设置链接状态为正常
   failsafe_in_flight = false;  // 链路恢复，清除失控保护标志
   s_ever_linked = true;  // 记录"曾建立链路"（区分上电无信号/断链灯效）
@@ -249,7 +274,10 @@ void linkDownCallback()
   static_assert(bfs::failsafe::kMaxChannels == RC_INPUT_MAX_CHANNELS,
                 "断链通道计划长度必须与 RC_INPUT_MAX_CHANNELS 一致");
 
-  Serial8.println("Link is down! Failsafe activated.");
+#ifdef BFS_PILOT_HIL_ONLY
+  if (!g_hil_mode)
+#endif
+    Serial8.println("Link is down! Failsafe activated.");
   isLinkUp = false;
   s_led_crsf_stats_seen = false;
 
@@ -260,7 +288,12 @@ void linkDownCallback()
 
   bfs::failsafe::Plan plan{};
   bfs::failsafe::computeLinkLossPlan(in, plan);
-  failsafe_in_flight = plan.in_flight;  // 记录失控保护模式
+#ifdef BFS_PILOT_HIL_ONLY
+  // 待机中拨高开关或断开遥控都不能凭空引发“空中”失控状态。
+  failsafe_in_flight = g_hil_mode && g_is_unlocked && plan.in_flight;
+#else
+  failsafe_in_flight = plan.in_flight;
+#endif  // 记录失控保护模式
 
   for (int i = 0; i < RC_INPUT_MAX_CHANNELS; ++i)
   {
