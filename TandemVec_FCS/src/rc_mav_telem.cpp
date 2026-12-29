@@ -14,6 +14,7 @@
 #include "MAVLink.h"
 #include "FlyingRcIna226.h"
 #include "state_data.h"
+#include "rc_position.h"
 
 namespace {
 
@@ -73,27 +74,20 @@ uint32_t modeToApCopter(ControlMode mode) {
 }
 
 /// 地速（m/s）：由 UBX 的 NED 速度水平分量合成
-float groundSpeedMps() {
-  const float vn = ubx.north_vel_mps();
-  const float ve = ubx.east_vel_mps();
-  return sqrtf(vn * vn + ve * ve);
-}
-
-/// 航向（cdeg，0..35999）：用 EKF 偏航角，负角回绕到 0..2π
 uint16_t headingCdeg() {
-  float yaw = nav_ekf.yaw_rad();
-  while (yaw < 0.0f) {
-    yaw += 6.283185307f;
-  }
-  while (yaw >= 6.283185307f) {
-    yaw -= 6.283185307f;
-  }
+  float yaw = AHRS_Packet.Heading;
+  if (!std::isfinite(yaw)) return UINT16_MAX;
+  yaw=std::fmod(yaw,6.283185307f);
+  if (yaw<0.f) yaw+=6.283185307f;
   return static_cast<uint16_t>(yaw * 57.29578f * 100.0f) % 36000U;
 }
 
 // ---- 白名单消息 1/6：HEARTBEAT（模式名 + 解锁标记 `*`），1 Hz ----
 void sendHeartbeat() {
   uint8_t base = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
+#ifdef BFS_PILOT_HIL_ONLY
+  base |= MAV_MODE_FLAG_HIL_ENABLED;
+#endif
   if (g_is_unlocked) {
     base |= MAV_MODE_FLAG_SAFETY_ARMED;
   }
@@ -109,27 +103,27 @@ void sendHeartbeat() {
 void sendAttitude() {
   mavlink_message_t m;
   mavlink_msg_attitude_pack(kSysId, kCompId, &m, s_now_ms,
-                            nav_ekf.roll_rad(), nav_ekf.pitch_rad(),
-                            nav_ekf.yaw_rad(), 0.0f, 0.0f, 0.0f);
+                            AHRS_Packet.Roll, AHRS_Packet.Pitch,
+                            AHRS_Packet.Heading, 0.0f, 0.0f, 0.0f);
   emit(m);
 }
 
 // ---- 白名单消息 3/6：GPS_RAW_INT（坐标/星数/地速/航向），2 Hz ----
 void sendGpsRaw() {
   // Ubx::Fix 的 1..6 与 MAVLink GPS_FIX_TYPE 数值一致（1=NO_FIX … 6=RTK_FIXED）
-  const int8_t fix = ubx.fix();
+  const auto gps=rc_position::latest();
   const uint32_t hacc_mm =
       static_cast<uint32_t>(constrain(g_ekf_pos_sigma_m * 1000.0f, 0.0f, 4.0e9f));
   mavlink_message_t m;
   mavlink_msg_gps_raw_int_pack(
       kSysId, kCompId, &m, static_cast<uint64_t>(s_now_ms) * 1000ULL,
-      static_cast<uint8_t>(fix > 0 ? fix : 0),
-      static_cast<int32_t>(ubx.lat_deg() * 1e7), static_cast<int32_t>(ubx.lon_deg() * 1e7),
-      static_cast<int32_t>(ubx.alt_msl_m() * 1000.0f),
+      gps.quality,
+      static_cast<int32_t>(gps.lat * 1e7), static_cast<int32_t>(gps.lon * 1e7),
+      static_cast<int32_t>(gps.alt * 1000.0f),
       static_cast<uint16_t>(constrain(g_ekf_pos_sigma_m * 100.0f, 0.0f, 65535.0f)),
       static_cast<uint16_t>(constrain(g_ekf_pos_sigma_m * 100.0f, 0.0f, 65535.0f)),
-      static_cast<uint16_t>(constrain(groundSpeedMps() * 100.0f, 0.0f, 65535.0f)),
-      headingCdeg(), static_cast<uint8_t>(constrain(ubx.num_sv(), 0, 255)),
+      static_cast<uint16_t>(constrain(gps.speed() * 100.0f, 0.0f, 65535.0f)),
+      static_cast<uint16_t>(gps.course()*100.f), gps.sv,
       0 /*alt_ellipsoid*/, hacc_mm, hacc_mm, 0 /*vel_acc*/, 0 /*hdg_acc*/,
       0 /*yaw*/);
   emit(m);
@@ -137,15 +131,16 @@ void sendGpsRaw() {
 
 // ---- 白名单消息 4/6：GLOBAL_POSITION_INT（相对高度 → VARIO），5 Hz ----
 void sendGlobalPosition() {
+  const auto gps=rc_position::latest();
   mavlink_message_t m;
   mavlink_msg_global_position_int_pack(
       kSysId, kCompId, &m, s_now_ms,
-      static_cast<int32_t>(ubx.lat_deg() * 1e7), static_cast<int32_t>(ubx.lon_deg() * 1e7),
+      static_cast<int32_t>(gps.lat * 1e7), static_cast<int32_t>(gps.lon * 1e7),
       static_cast<int32_t>((estimated_height + static_cast<float>(origin_alt_m)) * 1000.0f),
       static_cast<int32_t>(estimated_height * 1000.0f),
-      static_cast<int16_t>(constrain(ubx.north_vel_mps() * 100.0f, -32768.0f, 32767.0f)),
-      static_cast<int16_t>(constrain(ubx.east_vel_mps() * 100.0f, -32768.0f, 32767.0f)),
-      static_cast<int16_t>(constrain(ubx.down_vel_mps() * 100.0f, -32768.0f, 32767.0f)),
+      static_cast<int16_t>(constrain(gps.vn * 100.0f, -32768.0f, 32767.0f)),
+      static_cast<int16_t>(constrain(gps.ve * 100.0f, -32768.0f, 32767.0f)),
+      static_cast<int16_t>(constrain(-estimated_velocity * 100.0f, -32768.0f, 32767.0f)),
       headingCdeg());
   emit(m);
 }
@@ -177,12 +172,12 @@ void sendVfrHud() {
   }
   thr_pct = constrain(thr_pct, 0.0f, 100.0f);
 
-  const float gs = groundSpeedMps();
+  const float gs = rc_position::latest().speed();
   mavlink_message_t m;
   mavlink_msg_vfr_hud_pack(
       kSysId, kCompId, &m, gs /*空速暂用地速*/, gs, static_cast<int16_t>(headingCdeg() / 100U),
       static_cast<uint16_t>(thr_pct), static_cast<float>(estimated_height),
-      -ubx.down_vel_mps() /*MAVLink 向上为正*/);
+      estimated_velocity /*MAVLink 向上为正*/);
   emit(m);
 }
 

@@ -250,11 +250,14 @@ int main()
     Serial1.feed(data,len[0]);
     Serial8.feed(data+len[0],len[1]);
     Serial8.silClearTx();
+    Serial1.silClearTx();
     // 每批 1.25 ms，仍由真实 TIM8 调度器驱动 8 个 tick。
     for (int tick=0;tick<8;++tick) { advanceQ4(625); loop(); }
-    const uint16_t header[]={uint16_t(Serial8.silTxLen()),uint16_t(g_hil_mode),uint16_t(g_is_unlocked)};
+    const uint16_t header[]={uint16_t(Serial8.silTxLen()),uint16_t(g_hil_mode),uint16_t(g_is_unlocked),
+                             uint16_t(Serial1.silTxLen())};
     std::fwrite(header,1,sizeof(header),stdout);
     std::fwrite(Serial8.silTxBuf(),1,Serial8.silTxLen(),stdout);
+    std::fwrite(Serial1.silTxBuf(),1,Serial1.silTxLen(),stdout);
     if (std::fflush(stdout)) return 3;
   }
 }

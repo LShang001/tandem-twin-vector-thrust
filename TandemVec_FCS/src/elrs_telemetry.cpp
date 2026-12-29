@@ -14,6 +14,7 @@
 #include "elrs_telemetry.h"
 
 #include "rc_receiver.h"
+#include "rc_position.h"
 #include "CrsfTelemetryPayload.h"
 #include "FlyingRcIna226.h"
 #include "ElrsFlightModeText.h"
@@ -24,6 +25,17 @@
 #include <math.h>
 
 static uint32_t elrs_tx_skipped = 0;
+static ElrsTxStats s_tx;
+const ElrsTxStats &elrsTxStats() { return s_tx; }
+
+// 各任务先检查完整线帧可用空间，单线程提交。只统计送入 UART 队列的帧，不把跳帧算成功。
+static void sendSensor(uint8_t type,const void *data,uint8_t size,uint32_t &count)
+{
+  if (crsf.getPassthroughMode()) { ++elrs_tx_skipped;return; }
+  crsf.queuePacket(type,data,size);
+  ++count;
+  s_tx.bytes+=size+4u;
+}
 static constexpr uint32_t kElrsModeKeepaliveMs = 1000;
 static constexpr uint32_t kElrsGpsInvalidIntervalMs = 1000;
 
@@ -59,7 +71,7 @@ void sendElrsBatteryData()
   const auto battery = flyingrc::batteryFrame();
   const auto payload = bfs::crsf::batteryPayload(
       battery.mv, battery.deci_a, constrain(battery.mah, 0, 0xFFFFFF), 0);
-  crsf.queuePacket(CRSF_FRAMETYPE_BATTERY_SENSOR, payload.data(), payload.size());
+  sendSensor(CRSF_FRAMETYPE_BATTERY_SENSOR, payload.data(), payload.size(), s_tx.battery);
 }
 
 /**
@@ -91,7 +103,7 @@ void sendElrsAttitudeData()
   const auto payload = bfs::crsf::attitudePayload(
       wrapAnglePi(AHRS_Packet.Pitch), wrapAnglePi(AHRS_Packet.Roll),
       wrapAnglePi(AHRS_Packet.Heading));
-  crsf.queuePacket(CRSF_FRAMETYPE_ATTITUDE, payload.data(), payload.size());
+  sendSensor(CRSF_FRAMETYPE_ATTITUDE, payload.data(), payload.size(), s_tx.attitude);
 }
 
 /**
@@ -116,7 +128,7 @@ void sendElrsBaroAltitudeData()
   }
 
   const auto payload = bfs::crsf::baroPayload(baro_altitude, estimated_velocity);
-  crsf.queuePacket(CRSF_FRAMETYPE_BARO_ALTITUDE, payload.data(), payload.size());
+  sendSensor(CRSF_FRAMETYPE_BARO_ALTITUDE, payload.data(), payload.size(), s_tx.baro);
 }
 
 // ElrsFlightModeText.h 的 Mode 与 ControlMode 之间只做 static_cast，两者必须同序
@@ -164,6 +176,16 @@ void sendElrsFlightModeData()
   // 零填充后比较整份待发净荷，避免把未初始化的尾部误判为文本变化。
   auto modeText = bfs::elrs::buildFlightModePayload(modeInput);
 
+#ifdef BFS_PILOT_HIL_ONLY
+  // 训练镜像从待机开始标明 SIM；EdgeTX 最多显示 13 字符，不以锁定或请求模式代替实际模式。
+  const char *state=!g_hil_mode ? "SIM IDLE" : !isLinkUp ? "SIM NO RC" : !g_is_unlocked ? "SIM LOCK" :
+      g_current_flight_mode==AUTO_POSITION ? "SIM POS" : g_current_flight_mode==AUTO_ALTITUDE ? "SIM ALT" :
+      g_current_flight_mode==MANUAL ? "SIM MAN" : "SIM AUTO";
+  if (g_hil_mode && failsafe_in_flight) state="SIM FAILSAFE";
+  else if (g_hil_mode && g_is_unlocked && (modeInput.degraded_heading || modeInput.degraded_gnss)) state="SIM ALT-DEG";
+  modeText.fill(0);
+  for (unsigned i=0;state[i] && i+1<modeText.size();++i) modeText[i]=state[i];
+#endif
   static decltype(modeText) s_sentText{};
   static uint32_t s_last_tx_ms = 0;
   static bool s_has_sent = false;
@@ -174,7 +196,7 @@ void sendElrsFlightModeData()
     return;
   }
 
-  // 非阻塞保护：FLIGHT_MODE 帧净荷 16 字节 + 帧头/CRC 共 20 字节。
+  // 非阻塞保护：FLIGHT_MODE 帧净荷最多 16 字节，另加帧头和 CRC。
   // 放在变化判定之后：因无缓冲而跳过的那一拍不记为已发，下一拍重试，变化不会丢。
   if (Serial1.availableForWrite() < 24)
   {
@@ -182,7 +204,10 @@ void sendElrsFlightModeData()
     return;
   }
 
-  crsf.queuePacket(CRSF_FRAMETYPE_FLIGHT_MODE, modeText.data(), modeText.size());
+  // 发送以零结尾的有效字符串，省掉填充字节。EdgeTX 会在长度字段限定的位置再次截断。
+  uint8_t length=1;
+  while (length<modeText.size() && modeText[length-1]) ++length;
+  sendSensor(CRSF_FRAMETYPE_FLIGHT_MODE, modeText.data(), length, s_tx.mode);
 
   s_sentText = modeText;
   s_last_tx_ms = now;
@@ -196,10 +221,10 @@ void sendElrsFlightModeData()
  * - latitude/longitude   = 经纬度 × 1e7（1e-7 度分辨率）
  * - groundspeed          = 北/东速度合成地速 (km/h × 10)
  * - heading              = 运动方向 (度 × 100)
- * - altitude             = WGS84 高度 + 1000m 偏移
+ * - altitude             = 实机 MSL 高度 + 1000m 偏移；专用仿真镜像用注入高度
  * - satellites           = 参与解算卫星数
  *
- * 数据新鲜度：仅当 GNSS 数据新鲜且 3D 定位时发送真实数据，否则发零值。
+ * 只有新鲜 3D 定位可用；无定位时星数、坐标、速度为零，高度字段编码 0 m。
  *
  * 2026-11-24 修改：无有效定位时全零帧从 10Hz 降到 1Hz（任务周期仍是 100ms）。
  * 全零帧的作用只是让遥控器知道定位丢失（Sats=0），10Hz 重复发没有信息量；
@@ -208,9 +233,8 @@ void sendElrsFlightModeData()
 void sendElrsGpsData()
 {
   if (!crsfTelemetryAllowed()) { return; }  // MAVLink 模式下 CRSF 遥测让位（见 rcMavTelemLoop）
-  // 仅回传真实 GPS，不能让 HIL 样本刷新 UBX 缓存的新鲜度。
-  const bool gnss_data_fresh = !g_hil_mode && isGnssDataFreshForNav();
-  const bool gnss_valid = gnss_data_fresh && (ubx.fix() >= bfs::Ubx::FIX_3D);
+  const auto fix = rc_position::latest();
+  const bool gnss_valid = fix.valid();
 
   // 无有效定位时降到 1Hz。先判频率再看缓冲：因无缓冲而跳过的那一拍下一拍重试。
   static uint32_t s_last_invalid_tx_ms = 0;
@@ -228,26 +252,15 @@ void sendElrsGpsData()
     return;
   }
 
-  bfs::crsf::GpsPayload payload{};
-  if (gnss_valid)
-  {
-    const float vn = ubx.north_vel_mps(), ve = ubx.east_vel_mps();
-    const float ground_speed_mps = sqrtf(vn * vn + ve * ve);
-
-    // NED 航迹角：从北向顺时针计算。
-    float heading_deg = atan2f(ve, vn) * RAD_TO_DEG;
-    if (heading_deg < 0) heading_deg += 360.0f;
-    payload = bfs::crsf::gpsPayload(ubx.lat_deg(), ubx.lon_deg(), ground_speed_mps, heading_deg,
-                                    Geodetic_Pos_Packet.height, static_cast<uint8_t>(ubx.num_sv()));
-  }
-  // 数据不新鲜或无 3D 定位时保持全零，遥控器显示无效
+  // 即使无定位也要按协议编码 0 m 的 +1000 偏移。全零线帧会令 EdgeTX 误显示 −1000 m。
+  const auto payload=bfs::crsf::gpsPayload(fix.lat,fix.lon,fix.speed(),fix.course(),fix.alt,fix.sv);
   if (!gnss_valid)
   {
     s_last_invalid_tx_ms = millis();
     s_has_sent_invalid = true;
   }
 
-  crsf.queuePacket(CRSF_FRAMETYPE_GPS, payload.data(), payload.size());
+  sendSensor(CRSF_FRAMETYPE_GPS, payload.data(), payload.size(), s_tx.gps);
 }
 
 /**
@@ -272,6 +285,8 @@ void sendElrsTempData()
     return;
   }
 
+  // HIL 暂停读取真实 DPS310。不能把进入前最后的温度当作新样本。
+  if (g_hil_mode || !std::isfinite(temperature)) return;
   const auto payload = bfs::crsf::temperaturePayload(0U, temperature);  // 0 = 飞控
-  crsf.queuePacket(CRSF_FRAMETYPE_TEMP, payload.data(), payload.size());
+  sendSensor(CRSF_FRAMETYPE_TEMP, payload.data(), payload.size(), s_tx.temp);
 }

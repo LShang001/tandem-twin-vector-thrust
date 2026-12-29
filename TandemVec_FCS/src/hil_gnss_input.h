@@ -45,6 +45,9 @@ public:
     }
   }
 
+  // 只读遥测不取走导航的待消费历元，已经消费过的样本在新鲜窗口内仍可显示。
+  const Sample *peek(uint32_t now_ms) const { return fresh(now_ms) ? &sample_ : nullptr; }
+
   const Sample *take(uint32_t now_ms)
   {
     if (!pending_ || !fresh(now_ms))

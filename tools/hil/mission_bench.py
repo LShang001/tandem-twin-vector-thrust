@@ -34,8 +34,10 @@ def frame(code, payload):
 
 
 class Parser:
-    """仅接收专用 0x84，其他既有诊断帧可交错出现。"""
-    def __init__(self):
+    """只接收指定版本的完整状态帧，允许交错诊断帧及任意字节分片。"""
+    def __init__(self, code=0x84, state=STATE):
+        self.state=state
+        self.magic=bytes((0xaa,0x55,code,state.size))
         self.buf=bytearray()
         self.bad=0
         self.frames=0
@@ -43,18 +45,19 @@ class Parser:
     def feed(self, chunk):
         self.buf.extend(chunk)
         while len(self.buf)>=4:
-            i=self.buf.find(b'\xaa\x55\x84\x40')
+            i=self.buf.find(self.magic)
             if i<0:
                 del self.buf[:-3]
                 return
             del self.buf[:i]
-            if len(self.buf)<70:return
-            if binascii.crc_hqx(self.buf[2:68],0)!=int.from_bytes(self.buf[68:70],'big'):
+            end=4+self.state.size
+            if len(self.buf)<end+2:return
+            if binascii.crc_hqx(self.buf[2:end],0)!=int.from_bytes(self.buf[end:end+2],'big'):
                 self.bad+=1
                 del self.buf[:1]
                 continue
-            row=STATE.unpack_from(self.buf,4)
-            del self.buf[:70]
+            row=self.state.unpack_from(self.buf,4)
+            del self.buf[:end+2]
             if not all(map(math.isfinite,row[2:-1])):
                 raise RuntimeError('实板输出非有限')
             self.frames+=1
@@ -119,7 +122,8 @@ class Sensors:
             if i%32==0:
                 self.history.append(a[9:15]);self.history=self.history[-2:]
                 if suppress!='baro':put(5,struct.pack('<f',-a[11]+self.noise(.025)))
-                if suppress!='rc':put(2,struct.pack('<16H',*rc))
+                # 飞手训练传 None，绝不经传感器口注入遥控。
+                if rc is not None and suppress!='rc':put(2,struct.pack('<16H',*rc))
             if i%80==0 and suppress!='gnss':
                 n,e,d,vn,ve,vd=self.history[0 if self.scale else -1]
                 put(3,struct.pack('<dd7fbb',self.lat+(n+self.noise(.038))/self.meridian,

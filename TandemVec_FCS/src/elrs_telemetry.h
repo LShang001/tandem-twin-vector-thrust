@@ -23,3 +23,9 @@ void sendElrsTempData();
 
 /** @brief ELRS 遥测因 Serial1 TX 空间不足而跳过的帧数 */
 uint32_t elrsTelemetryTxSkipCount();
+
+// 记录本机实际提交的 6 类帧与字节数，不能作为遥控器已接收的证明。
+struct ElrsTxStats {
+  uint32_t battery=0, attitude=0, baro=0, mode=0, gps=0, temp=0, bytes=0;
+};
+const ElrsTxStats &elrsTxStats();

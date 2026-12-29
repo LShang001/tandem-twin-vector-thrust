@@ -20,6 +20,7 @@ namespace {
 using namespace bfs::coax;
 State vehicle;
 Params params;
+bool pilotPad=false;
 Vec3 toBody(const Quat &q, Vec3 v) {
   return bodyToNed({q.w,-q.x,-q.y,-q.z},v);
 }
@@ -27,6 +28,7 @@ Vec3 toBody(const Quat &q, Vec3 v) {
 
 COAX_API void coax_reset(float heading_rad) {
   vehicle=State{};
+  pilotPad=false;
   // @formula q_nb=[cos(ψ/2),0,0,sin(ψ/2)]，初始姿态仅用于模型，不直接写飞控。
   // @ref MOD-002 §0
   vehicle.q.w=std::cos(.5f*heading_rad);
@@ -40,6 +42,16 @@ COAX_API void coax_reset(float heading_rad) {
   params.enable_ground=false;
 }
 
+// 飞手模式附加地面静止约束和实际执行器观测。旧返航台架的 18 浮点输出 ABI 不变。
+COAX_API void coax_pilot_pad() { pilotPad=true; }
+COAX_API void coax_actuators(float *out) {
+  // @formula n[%]=100ω/ωmax，δ[°]=δ[rad]·180/π。@ref MOD-002、VER-014
+  out[0]=vehicle.wf*100.f/params.w_max_radps;
+  out[1]=vehicle.wt*100.f/params.w_max_radps;
+  out[2]=vehicle.servo_f*57.2957795f;
+  out[3]=vehicle.servo_t*57.2957795f;
+}
+
 COAX_API int coax_step(const float *control, float dt, float *out) {
   if (!control || !out || !(dt>0 && dt<=.01f)) return 0;
   for (unsigned i=0;i<4;++i) if (!(control[i]>=0 && control[i]<=100)) return 0;
@@ -51,9 +63,18 @@ COAX_API int coax_step(const float *control, float dt, float *out) {
                     angle(control[0]),-angle(control[1])};
   const int n=int(std::ceil(dt/.0005f));
   for (int k=0;k<n;++k) {
+    const bool supported=pilotPad && vehicle.pos_ned.z==0 && vehicle.vel_ned.z==0;
+    const auto initial=vehicle;
     step(params,vehicle,cmd,dt/n,1);
     if (vehicle.pos_ned.z>=0) {
       vehicle.pos_ned.z=0;vehicle.vel_ned.z=std::fmin(0.f,vehicle.vel_ned.z);
+      // 刚性停机坪，不模拟起落架弹跳。接触且尚未离地时仍积分旋翼和舵机，约束刚体滑移。
+      if (supported && vehicle.vel_ned.z==0) {
+        vehicle.pos_ned=initial.pos_ned;
+        vehicle.vel_ned=Vec3{};
+        vehicle.omega=Vec3{};
+        vehicle.q=initial.q;
+      }
     }
   }
   const Deriv d=derivative(params,vehicle,cmd);
@@ -62,7 +83,8 @@ COAX_API int coax_step(const float *control, float dt, float *out) {
   // @formula f_b = R_nb^T (a_n - g_n)，在地面静止时来自地面支撑的垂向加速度为零。
   // @ref MOD-002，REF-120。磁场同样由机体系旋转的逆变换产生。
   const float az=v.pos_ned.z>=0 ? std::fmin(d.veldot[2],0.f) : d.veldot[2];
-  const Vec3 acc=toBody(v.q,{d.veldot[0],d.veldot[1],az-params.gravity_mps2});
+  const bool onPad=pilotPad && v.pos_ned.z==0 && v.vel_ned.z==0 && az==0;
+  const Vec3 acc=toBody(v.q,{onPad ? 0.f : d.veldot[0],onPad ? 0.f : d.veldot[1],az-params.gravity_mps2});
   const auto &field=bfs::kDefaultMagReference.field_ut;
   const Vec3 mag=toBody(v.q,{field[0],field[1],field[2]});
   const float values[]={v.omega.x,v.omega.y,v.omega.z,acc.x,acc.y,acc.z,mag.x,mag.y,mag.z,

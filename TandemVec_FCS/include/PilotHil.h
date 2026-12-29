@@ -16,7 +16,7 @@
 
 namespace pilot_hil {
 // 版本独立于自动脚本台架。上位机只在看到完整标识后才允许进入传感器注入。
-constexpr char kMarker[]="COAX_PILOT_V1 SERIAL1_ONLY PWM_DISABLED IGNITION_LOW";
+constexpr char kMarker[]="COAX_PILOT_V2 SERIAL1_ONLY PWM_DISABLED IGNITION_LOW";
 constexpr uint8_t kFeedback=0x85;
 constexpr uint8_t kPayload=104;
 constexpr uint32_t kLowDwellMs=300;

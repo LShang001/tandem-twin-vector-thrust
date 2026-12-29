@@ -159,9 +159,7 @@ void rcInputPoll()
     mavlinkRc.loop(now);
     // ★ 回传必须同协议：ELRS RX 在 MAVLink 模式下只转发 MAVLink 帧，
     //   飞控若继续发 CRSF 遥测帧会被 RX 直接丢弃（遥控器上无数据）。
-#ifndef BFS_PILOT_HIL_ONLY
     rcMavTelemLoop(now);
-#endif
   }
   else
   {
@@ -183,11 +181,7 @@ uint8_t rcInputProto()
  */
 bool crsfTelemetryAllowed()
 {
-#ifdef BFS_PILOT_HIL_ONLY
-  return false; // 不把仿真位置和电源状态作为真机遥测广播给遥控器
-#else
   return s_rc_proto == RcProto::Crsf;
-#endif
 }
 
 /**

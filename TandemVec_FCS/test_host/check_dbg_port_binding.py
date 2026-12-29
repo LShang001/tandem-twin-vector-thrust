@@ -25,11 +25,11 @@ import sys
 def check_source(text: str):
     errors = []
     for m in re.finditer(r'(^[ \t]*)s_dbg_mode\s*=\s*true\s*;', text, re.M):
-        indent = m.group(1)
         tail = text[m.end():].splitlines()[:5]
         block = '\n'.join(tail)
         window = block.split('return;')[0]
-        if 's_dbg_port =' not in window:
+        # 接收任意等号空白，必须确实给接收口赋值，注释或比较表达式不能抵消缺陷。
+        if not re.search(r'^\s*s_dbg_port\s*=\s*&Serial[68]\s*;', window, re.M):
             line_no = text[:m.start()].count('\n') + 1
             errors.append(f'line {line_no}: s_dbg_mode = true 后未在同一分支内显式绑定 s_dbg_port')
 
@@ -61,12 +61,14 @@ def main():
     broken = broken.replace('stopLedDebug();\n        // 恢复数传口指针与空闲计时，否则下次从 Serial6 进入 DBG 仍会读写 USB 口导致假死\n        s_dbg_port = &Serial6;', 'stopLedDebug();', 1)
     broken_found = check_source(broken)
     assert len(broken_found) >= 2, f'自检未抓到故意注入的缺陷: {broken_found}'
+    usb = re.sub(r'(?m)^\s*s_dbg_port\s*=\s*&Serial8\s*;', '        // s_dbg_port = &Serial8;', src, count=1)
+    assert len(check_source(usb)) > len(errors), '未识别飞手专用 USB 入口缺失绑定'
     if errors:
         print('[FAIL] DBG 端口绑定守卫：')
         for e in errors:
             print('  -', e)
         return 1
-    print(f'[PASS] DBG 端口绑定守卫通过（自检注入 3 处缺陷全部被拦截）')
+    print(f'[PASS] DBG 端口绑定守卫通过（覆盖数传、USB、训练镜像和退出路径）')
     return 0
 
 

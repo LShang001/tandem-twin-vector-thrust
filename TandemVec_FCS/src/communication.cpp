@@ -26,6 +26,7 @@
 #include "DbgEntryScanPlan.h"   // AnoCom 残帧自愈与 DBG 文本扫描仲裁
 #include "FlyingRcIna226.h"
 #include "rc_receiver.h"
+#include "rc_mav_telem.h"
 #include "elrs_telemetry.h"
 #include "hil_link.h"     // HIL 注入链路
 #include "math_utils.h"
@@ -4208,6 +4209,18 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         }
         serial.print(F(" nav_gap_max_ms="));
         serial.println(g_nav_gap_max_us / 1000.0f, 1);
+        const auto &tx=elrsTxStats();
+        serial.print(F("[DBG] elrs_tx batt="));serial.print(tx.battery);
+        serial.print(F(" att="));serial.print(tx.attitude);
+        serial.print(F(" baro="));serial.print(tx.baro);
+        serial.print(F(" mode="));serial.print(tx.mode);
+        serial.print(F(" gps="));serial.print(tx.gps);
+        serial.print(F(" temp="));serial.print(tx.temp);
+        serial.print(F(" bytes="));serial.print(tx.bytes);
+        serial.print(F(" rc_mav_tx="));serial.print(rcMavTelemFrames());
+        const auto *stats=crsf.getLinkStatistics();
+        serial.print(F(" rf_mode="));serial.print(rc.stats_frames ? int(stats->rf_Mode) : -1);
+        serial.print(F(" dlq_raw="));serial.println(rc.stats_frames ? int(stats->downlink_Link_quality) : -1);
         serial.print(F("[DBG] navstage pre/post/static/tail max_ms="));
         serial.print(g_nav_stage_max_us[0] / 1000.0f, 1); serial.print(F("/"));
         serial.print(g_nav_stage_max_us[1] / 1000.0f, 1); serial.print(F("/"));
