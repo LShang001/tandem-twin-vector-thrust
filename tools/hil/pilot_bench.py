@@ -89,8 +89,12 @@ class PilotLoop:
                          a[9], a[10], -a[11], *a[12:15], *map(math.degrees, a[15:18]),
                          *a[:9], *self.drive, *data[16:32])
             yield self.last
-            if abs(a[15]) > 1.22 or abs(a[16]) > 1.22 or -a[11] > 150 or math.hypot(a[9], a[10]) > 500:
-                raise RuntimeError('仿真超出训练范围，已停止注入')
+            for name, value, limit, unit in (('滚转', abs(a[15]), 1.22, '°'), ('俯仰', abs(a[16]), 1.22, '°'),
+                                             ('高度', -a[11], 150., 'm'), ('水平距离', math.hypot(a[9], a[10]), 500., 'm')):
+                if value > limit:
+                    if unit == '°':
+                        value, limit = math.degrees(value), math.degrees(limit)
+                    raise RuntimeError(f'训练停止 · {name} {value:.2f}{unit} 超过 {limit:.2f}{unit}')
 
     def stats(self):
         return dict(frames=self.parser.frames, crc=self.parser.bad, gap_count=self.gaps,
@@ -134,13 +138,20 @@ def open_pilot(device, serial):
         port.reset_input_buffer()
         query(port, b'\nDBG')
         health = query(port, b'health', .27)
+        if MARKER not in health:
+            # DBG 扫描只能从完整换行开始，遇残帧只重试只读身份查询，不重发进入命令。
+            query(port, b'\nDBG', .2)
+            health = query(port, b'health', .3)
         if not all(k in health for k in (MARKER, b'veh=CoaxialVTVL ', b'unlock=0 ', b'imu state=0 ',
                                          b'pilot_uart8_fifo=1')):
             raise RuntimeError('未确认真遥控训练镜像、上锁和 IMU 正常，已拒绝注入')
         # 不让主机选择协议、切换模式或发送任何通道。进入时由固件二次检查实际开关。
-        ack = query(port, b'hil pilot', .038)
+        ack = query(port, b'hil pilot', .055)
         if b'HIL ON: ' + MARKER not in ack:
-            raise RuntimeError('飞控拒绝进入训练，请确认内部导航、油门最低、CH5/6/8 低档')
+            ack += read_for(port, .14)
+        if b'HIL ON: ' + MARKER not in ack:
+            detail = '飞控拒绝进入训练' if b'HIL refused' in ack else '未收到飞控的训练回执'
+            raise RuntimeError(detail + '，请确认内部导航、油门最低、CH5/6/8 低档')
         return port
     except BaseException:
         try:
@@ -256,7 +267,7 @@ def drive(loop, port, log, stop, seconds):
 def run(args):
     if any(args.output.with_suffix(ext).exists() for ext in ('.csv', '.pilot.json', '.part')) or args.output.exists():
         raise RuntimeError('请为本次训练选择新记录文件')
-    if not args.pipe and not 0 < args.seconds <= 86400:
+    if not math.isfinite(args.seconds) or not 0 <= args.seconds <= 86400 or (not args.pipe and not args.seconds):
         raise ValueError('请指定合理的台架秒数')
     stop = threading.Event()
     if args.pipe:
@@ -297,6 +308,9 @@ def run(args):
         except Exception as e:
             stats['error'] = str(e)
         stats.update(loop.stats(), rows=log.count)
+        if loop.last:
+            stats.setdefault('duration_s', loop.last[1])
+            stats.setdefault('batches', loop.sensors.i // 2)
         if not log.count:
             stats['file'] = None
         elif log.count != stats['frames'] or not args.output.is_file():

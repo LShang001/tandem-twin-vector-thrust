@@ -10,6 +10,7 @@
  */
 #include "coaxial_dynamics_model.h"
 #include "mag_reference.h"
+#include "imu_range.h"
 #include "TandemVec_Config.h"
 #ifdef _WIN32
 #define COAX_API extern "C" __declspec(dllexport)
@@ -21,6 +22,7 @@ using namespace bfs::coax;
 State vehicle;
 Params params;
 bool pilotPad=false;
+Vec3 contactDv{}; // 仅飞手模式。刚性接触在传感器带宽内尚未呈现的速度增量，NED，m/s。
 Vec3 toBody(const Quat &q, Vec3 v) {
   return bodyToNed({q.w,-q.x,-q.y,-q.z},v);
 }
@@ -29,6 +31,7 @@ Vec3 toBody(const Quat &q, Vec3 v) {
 COAX_API void coax_reset(float heading_rad) {
   vehicle=State{};
   pilotPad=false;
+  contactDv=Vec3{};
   // @formula q_nb=[cos(ψ/2),0,0,sin(ψ/2)]，初始姿态仅用于模型，不直接写飞控。
   // @ref MOD-002 §0
   vehicle.q.w=std::cos(.5f*heading_rad);
@@ -61,17 +64,27 @@ COAX_API int coax_step(const float *control, float dt, float *out) {
   const auto angle=[&](float pct){return std::round((pct-50.f)*15.f/16.6667f/.03f)*.03f*rad;};
   const Command cmd{control[2]*params.w_max_radps*.01f,control[3]*params.w_max_radps*.01f,
                     angle(control[0]),-angle(control[1])};
+  const Vec3 previousVelocity=vehicle.vel_ned;
+  bool contact=false;
   const int n=int(std::ceil(dt/.0005f));
   for (int k=0;k<n;++k) {
     const bool supported=pilotPad && vehicle.pos_ned.z==0 && vehicle.vel_ned.z==0;
     const auto initial=vehicle;
     step(params,vehicle,cmd,dt/n,1);
     if (vehicle.pos_ned.z>=0) {
+      contact=true;
+      // @formula 触地法向非弹性投影，切向摩擦的 |Δv_h| ≤ μ |Δv_d|。@ref MOD-002、VER-014
+      // 在训练台架允许水平滑动，避免一拍把所有水平速度直接清掉。
+      if (pilotPad && vehicle.vel_ned.z>0) {
+        auto &v=vehicle.vel_ned;
+        const float horizontal=std::hypot(v.x,v.y);
+        const float factor=horizontal>1e-6f ? std::fmax(0.f,1.f-params.ground_mu*v.z/horizontal) : 0.f;
+        v.x*=factor; v.y*=factor;
+      }
       vehicle.pos_ned.z=0;vehicle.vel_ned.z=std::fmin(0.f,vehicle.vel_ned.z);
       // 刚性停机坪，不模拟起落架弹跳。接触且尚未离地时仍积分旋翼和舵机，约束刚体滑移。
       if (supported && vehicle.vel_ned.z==0) {
-        vehicle.pos_ned=initial.pos_ned;
-        vehicle.vel_ned=Vec3{};
+        if (vehicle.vel_ned.x==0 && vehicle.vel_ned.y==0) vehicle.pos_ned=initial.pos_ned;
         vehicle.omega=Vec3{};
         vehicle.q=initial.q;
       }
@@ -84,7 +97,27 @@ COAX_API int coax_step(const float *control, float dt, float *out) {
   // @ref MOD-002，REF-120。磁场同样由机体系旋转的逆变换产生。
   const float az=v.pos_ned.z>=0 ? std::fmin(d.veldot[2],0.f) : d.veldot[2];
   const bool onPad=pilotPad && v.pos_ned.z==0 && v.vel_ned.z==0 && az==0;
-  const Vec3 acc=toBody(v.q,{onPad ? 0.f : d.veldot[0],onPad ? 0.f : d.veldot[1],az-params.gravity_mps2});
+  Vec3 specific{onPad ? 0.f : d.veldot[0],onPad ? 0.f : d.veldot[1],az-params.gravity_mps2};
+  if (pilotPad) {
+    // @formula ∫(R_nb f_b + g_n)dt = v_后−v_前。接触时由 RK4 加位置投影后的真实速度差补齐冲量。
+    // @ref MOD-002、VER-014。停机坪是无穿透的等效缓冲模型，不代表实机支腿或撞击传感器标定。
+    if (contact) {
+      contactDv.x+=v.vel_ned.x-previousVelocity.x-specific.x*dt;
+      contactDv.y+=v.vel_ned.y-previousVelocity.y-specific.y*dt;
+      contactDv.z+=v.vel_ned.z-previousVelocity.z-(specific.z+params.gravity_mps2)*dt;
+    }
+    // 等效缓冲在当前 IMU 量程内分摊接触冲量，保留剩余积分，避免把无限大冲击塞进一个样本。
+    const float impulse=std::sqrt(dot(contactDv,contactDv));
+    const float room=std::fmax(0.f,.90f*bfs::kIcm42688AccelRangeMps2-std::sqrt(dot(specific,specific)));
+    const float fraction=impulse>0.f ? std::fmin(1.f,room*dt/impulse) : 1.f;
+    specific.x+=contactDv.x*fraction/dt;
+    specific.y+=contactDv.y*fraction/dt;
+    specific.z+=contactDv.z*fraction/dt;
+    contactDv.x*=1.f-fraction;
+    contactDv.y*=1.f-fraction;
+    contactDv.z*=1.f-fraction;
+  }
+  const Vec3 acc=toBody(v.q,specific);
   const auto &field=bfs::kDefaultMagReference.field_ut;
   const Vec3 mag=toBody(v.q,{field[0],field[1],field[2]});
   const float values[]={v.omega.x,v.omega.y,v.omega.z,acc.x,acc.y,acc.z,mag.x,mag.y,mag.z,

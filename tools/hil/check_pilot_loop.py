@@ -100,6 +100,43 @@ def verify_telemetry(raw, mavlink, seconds):
     print('TX', {t:len(g) for t,g in groups.items()}, round(len(raw)/seconds,2), 'B/s', flush=True)
 
 
+def verify_landing(binary, plant, noisy):
+    """低空收油触地。检查速度在接地点的变化也通过模拟加速度计进入真实导航。"""
+    host = Host(binary)
+    loop = PilotLoop(plant, noisy=noisy)
+    arm = cut = touch = None
+    rc = channels()
+    peak_error = speed = 0.
+    try:
+        host.command('DBG')
+        host.command('hil pilot')
+        for i in range(16000):
+            t = i*STEP
+            if arm is None and t>=5 and loop.last and loop.last[24]==3:
+                arm=t
+            if arm is not None:
+                rc[4],rc[6]=2000,988
+                if t-arm>.35 and cut is None:
+                    rc[2]=1920
+                    if loop.last[32]>=1.2:
+                        cut=t
+                if cut is not None:
+                    rc[2]=988
+            for row in loop.read(host.send(loop.inject(), crsf(rc) if i%8==0 else b''), t):
+                speed=max(speed,row[35])
+                if cut is not None and touch is None and row[32]==0:
+                    touch=t
+                if touch is not None:
+                    peak_error=max(peak_error,abs(row[32]-row[16]))
+            if touch is not None and t-touch>3:
+                break
+        require(touch is not None and speed>6 and t-touch>3, '未覆盖高速下沉触地和恢复段')
+        require(peak_error<.8, f'接地后高度估计偏差过大 {peak_error:.3f} m')
+        print(f'LANDING PASS impact={speed:.3f} m/s peak_error={peak_error:.3f} m',flush=True)
+    finally:
+        host.close()
+
+
 def run(binary, plant, noisy=False, output=None, mavlink=False):
     if mavlink:
         from pymavlink.dialects.v20 import common
@@ -196,6 +233,10 @@ def run(binary, plant, noisy=False, output=None, mavlink=False):
             with output.with_suffix('.json').open('x', encoding='utf8') as stream:
                 json.dump(dict(schema='linkhub.twin/1', source='sil', label='宿主 Serial1 接收机线帧回放',
                                frames=[observation(row) for row in rows[::4]]), stream, ensure_ascii=False)
+
+
+    if not mavlink:
+        verify_landing(binary, plant, noisy)
 
 
 if __name__ == '__main__':
