@@ -1099,8 +1099,8 @@ static bfs::ImuHealthMonitor s_imu_health = []() {
   bfs::ImuHealthConfig cfg;
   cfg.accel_range_mps2 = bfs::kIcm42688AccelRangeMps2;
   cfg.gyro_range_radps = bfs::kIcm42688GyroRangeRadps;
-  // 期望采样率跟编译期真源，不再写死 2000：45686@1600 档下否则要掉到 1000 Hz
-  // 才报 LowSampleRate，诊断灵敏度减半。
+  // 期望采样率跟编译期真源，不再写死 2000；LowSampleRate 由 0.5s 窗口均值判断，
+  // 单拍 FIFO 排空波动不会造成假告警（45686@1600 档阈值为 800Hz）。
   cfg.expected_sample_rate_hz = static_cast<float>(bfs_imu_odr::kOdrHz);
   return bfs::ImuHealthMonitor(cfg);
 }();
@@ -1455,7 +1455,9 @@ static void updateEkfConvergence(const float dt_s)
   const bool ok = speed < 0.5f &&
                   g_ekf_pos_sigma_m < 10.0f &&
                   g_ekf_vel_sigma_mps < 1.0f &&
-                  g_ekf_tilt_sigma_deg < 3.0f;
+                  g_ekf_tilt_sigma_deg < 3.0f &&
+                  // 保留原有地面检查，避免修正倾斜投影后仅凭小倾斜方差放行。
+                  nav_ekf.body_xy_sigma_rad() * 57.29578f < 3.0f;
   if (ok)
   {
     g_ekf_converged_s += dt_s;
@@ -3021,14 +3023,12 @@ void handleNavigationSystem()
       } else if (static_aid_action == Icm45686StaticAidAction::StaticGyro &&
                  throttlePercent < 3.0f && static_gyro_consistent &&
                  !bias_jump_hold) {
-        // 静止陀螺量测: 直接将当前 gyro 读数作为观测, 噪声 ~0.01 rad/s (0.5°/s).
-        // 这直接约束三轴陀螺零偏, 尤其对 Z 轴 (yaw) 零偏——ZUPT/Gravity 对其弱可观.
+        // 静止陀螺观测仅修正零偏，重力无法约束绕地垂线的旋转。
         // ★2026-10 守卫: 油门 >3% 说明电机已出力/已离地，即使 IMU 判“静止”
         // 也不能把机体缓慢漂移当成零角速率去估零偏；否则会污染 bg 并反过来
         // 让姿态估计漂移（hifi 闭环复现：static gyro 在不该融合时把 bg 拉偏）。
         // 参考 esp32-ins-gnss-fusion applyStaticGyroUpdate.
-        // 分轴低信任：Z 轴（航向/偏航零偏）用较高信任，X/Y 轴主要由重力/GNSS
-        // 约束；给 X/Y 极大噪声，避免静止误判时把滚转/俯仰零偏一起拉坏。
+        // 上锁静止按 NED 的 D 方向强约束，N/E 弱约束。解锁后沿用原机体系权重。
         static constexpr float kStaticGyroZNoiseRadps = 0.0005f;
         static constexpr float kStaticGyroXYNoiseRadps = 1.0f;
         const Eigen::Vector3f static_gyro_noise(
@@ -3036,7 +3036,7 @@ void handleNavigationSystem()
             kStaticGyroZNoiseRadps);
         const bfs::MeasurementUpdateResult result =
             nav_ekf.MeasurementUpdateStaticGyroDetailed(
-                imu_gyro_radps, static_gyro_noise);
+                imu_gyro_radps, static_gyro_noise, !g_is_unlocked);
         aid_tracker.RecordAttempt(bfs::AidSource::StaticGyro, result);
         g_nav_sg_attempt++; if (result.fused) { g_nav_sg_fused++; }
       }
@@ -4154,8 +4154,8 @@ void handleNavigationSystem()
 
         // 无 GNSS/无光流时倾斜只有陀螺：把倾斜 1σ 与零偏模长送遥测，
         // 上层用它设失联时限/降级（物理下限判据，2026-11-02）。
-        g_nav_tilt_sigma_deg = nav_ekf.tilt_sigma_rad() * 57.29578f;
         updateEkfConvergence(nav_update_dt_s);
+        g_nav_tilt_sigma_deg = g_ekf_tilt_sigma_deg;
         g_nav_gyro_bias_norm_dps = nav_ekf.gyro_bias_radps().norm() * 57.29578f;
         // 无参考漂移预算（遥测/降级判据，不改飞控模式）：零偏漂移在无参考时
         // 不可观测，唯一能“有界”的方式是把它量化并按任务时限降级。

@@ -465,6 +465,9 @@ void setup()
   //   AnoCom/Debug(最坏 472us)/VerticalKF 之后，被这些非控制任务挤后。
   //   GuidanceRx 耗时≈0us 且 GNC 消费其指令，保留在 GNC 之前。
   BFS_ADD_TASK(handleGuidanceCommands, 2.0f, "GuidanceRx"); // 制导指令接收 (500Hz)
+#if BFS_FLYINGRC_INA226
+  BFS_ADD_TASK(updateCurrentMonitor, 10.0f, "CurrentMon");  // INA226 100Hz 电流采样，GNC 前更新
+#endif
   BFS_ADD_TASK(runGNCExecutive, 5.0f, "GNC");               // GNC 飞行控制 (200Hz) - 控制环最优先
   BFS_ADD_TASK(handleAnoCom, 5.0f, "AnoCom");               // AnoCom 地面站 (200Hz) - 同帧消费 EKF 输出
   // VerticalKF / Debug 不参与控制：排在控制环之后，避免阻塞 GNC。

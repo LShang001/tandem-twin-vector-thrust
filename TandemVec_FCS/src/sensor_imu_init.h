@@ -9,7 +9,7 @@
  */
 #pragma once
 
-/// @brief 启动 I2C1、探测磁芯片并读取原有标定；成功时返回 true。
+/// @brief 启动 I2C1 和机型所用磁总线、探测磁芯片并读取原有标定。
 bool initMagnetometer();
 /// @brief 装配六轴 IMU 并初始化滤波状态；0 成功，负值保留原驱动或超时错误码。
 int initImu();

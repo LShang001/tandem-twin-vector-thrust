@@ -21,10 +21,9 @@ namespace
 }
 
 /**
- * @brief 初始化磁力计：开 I2C1 总线、探测芯片、加载 Flash 标定、启动采样
+ * @brief 初始化磁力计：按机型选总线、探测芯片、加载 Flash 标定、启动采样
  * @return true=找到并初始化成功；false=总线无应答或芯片未识别
- * @note ① 磁力计独占 I2C1（SDA=PB7 / SCL=PB6，2026-11-17 二次实测），
- *         400 kHz 是 IST8310 上限；气压计在 I2C2 独立跑 1 MHz，互不影响。
+ * @note ① IST8310 上限 400 kHz，共轴默认和气压计共享 IIC2。
  *       ② 探测顺序 IST8310@0x0E 优先，其次 QMC5883L@0x0D。
  *       ③ 标定数据从 Flash 保留区（0x081E0000）载入，烧录固件不会擦除它；
  *         但 magprobe 类命令会用 begin() 冲掉 RAM 副本，之后必须复位 MCU。
@@ -35,11 +34,15 @@ bool initMagnetometer()
   Serial8.println("[Init] Starting Magnetometer Setup...");
 
   // 1. 启动 I2C 总线硬件
-  //    磁力计独占 I2C1（SDA=PB7 / SCL=PB6，2026-11-17 二次实测），400kHz 为 IST8310 上限；
-  //    气压计在 I2C2 上独立跑 1MHz，两条总线互不影响。
+  //    I2C1 按原顺序启动。共轴的磁力计先于 DPS310 初始化，共用同一个 IIC2 对象。
   MagWire.begin();
   MagWire.setClock(400000); // 400kHz Fast Mode
   Serial8.println("[Init] I2C Bus (MagWire PB7/PB6) Started at 400kHz");
+#if BFS_MAG_ON_IIC2
+  IIC2.begin();
+  IIC2.setClock(400000);
+  Serial8.println("[Init] Magnetometer + DPS310: I2C2 PB11/PB10 400kHz");
+#endif
 
   // 2. 自动探测磁力计（IST8310@0x0E 优先，其次 QMC5883L@0x0D）
   //    轴对齐与硬铁偏置统一在 MagSensor 层完成，上层只看到机体 FRD 数据。
@@ -54,7 +57,13 @@ bool initMagnetometer()
     {
       delay(50); // 给 IST8310 上电稳定与总线空闲留时间
     }
-    mag_ok = magSensor.begin(&MagWire);
+#if defined(ARDUINO_ARCH_STM32)
+    if (!ensureI2cMaster(magnetometerWire())) continue;
+#endif
+    mag_ok = magSensor.begin(&magnetometerWire());
+#if defined(ARDUINO_ARCH_STM32)
+    if (!mag_ok) ensureI2cMaster(magnetometerWire());
+#endif
   }
 
   if (!mag_ok)

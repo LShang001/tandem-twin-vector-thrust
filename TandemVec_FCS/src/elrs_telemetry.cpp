@@ -15,6 +15,7 @@
 
 #include "rc_receiver.h"
 #include "CrsfTelemetryPayload.h"
+#include "FlyingRcIna226.h"
 #include "ElrsFlightModeText.h"
 #include "math_utils.h"
 #include "navigation_task.h"
@@ -35,11 +36,11 @@ uint32_t elrsTelemetryTxSkipCount()
  * @brief ELRS 电池数据回传任务 (25Hz)
  *
  * 将电池电压/电流映射到 CRSF BATTERY_SENSOR 协议字段，遥控器电量显示。
- * - voltage   = bat_voltage_mv / 100 (协议实际单位 0.1V，EdgeTX precision=1)
- * - current   = bat_current_ca (0.1A) — 未接入时保持 0
+ * - voltage   = 电压 mV / 100 (协议实际单位 0.1V，EdgeTX precision=1)
+ * - current   = 放电电流 (0.1A)，累计耗电量 mAh，未接入时保持 0
  * - remaining = 电池剩余百分比 — 需容量监测，未接入时保持 0
  *
- * 数据源：ADC_BATT (PC5) 电压采样，见 updateBatteryMonitor()。
+ * 数据源：INA226 新鲜样本或 ADC_BATT (PC5) 电压，见 updateBatteryMonitor()。
  * 注：2026-08-08 移除原氧压映射（液体火箭项目遗留，不适用于当前电动 VTOL）。
  * 注：CRSF 协议头注释 "mv*100" 为过时错误注释，EdgeTX/ELRS 实际按 0.1V 解释
  *     （EdgeTX crossfire.cpp: CS(...,UNIT_VOLTS,1)，precision=1 → 显示值 = 原始值/10）。
@@ -55,8 +56,9 @@ void sendElrsBatteryData()
     return;
   }
 
+  const auto battery = flyingrc::batteryFrame();
   const auto payload = bfs::crsf::batteryPayload(
-      bat_voltage_mv, static_cast<uint16_t>(bat_current_ca), 0, 0);
+      battery.mv, battery.deci_a, constrain(battery.mah, 0, 0xFFFFFF), 0);
   crsf.queuePacket(CRSF_FRAMETYPE_BATTERY_SENSOR, payload.data(), payload.size());
 }
 

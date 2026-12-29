@@ -106,6 +106,11 @@ void pumpGnssReceiver()
     ubx.DiscardPendingEpochs();
     output = bfs::Ubx::EpochOutput::Discard;
   }
+  // 无字节且无半帧/待合成 NMEA 快照时 Pump 没有可推进的工作；避免每次主循环都调昂贵的 micros()。
+  if (gpsSerialPort.available() <= 0 && !ubx.HasPendingOutput())
+  {
+    return;
+  }
   if (ubx.Pump(GNSS_PUMP_MAX_BYTES, micros(), output))
   {
     last_gnss_data_ms = millis();  // 记录最后 GNSS epoch 接收时间 (用于新鲜度判断)

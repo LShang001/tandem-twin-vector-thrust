@@ -281,8 +281,7 @@ def decode_target_speed(p: bytes) -> dict:
 def decode_volt_curr(p: bytes) -> dict:
     """0x0D: 4×u16 (÷100) + power_state u16
     ★ 本工程占用约定（communication.cpp）：fc_voltage=P1氧压, fc_current=P2氧压；
-      bat_voltage/bat_current 是电池 ADC 真实采样（bat_voltage_mv/1000、
-      bat_current_ca/10；未接电流采样时 current 为 0）"""
+      电池侧优先使用 INA226 的电压及放电电流，离线时回退 ADC 电压，电流填 0。"""
     if len(p) < 10:
         return {}
     bv, bc, fv, fc, ps = struct.unpack('<5H', p[0:10])

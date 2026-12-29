@@ -13,6 +13,7 @@
 #include "sensor_baro.h"
 #include "state_data.h"
 #include "Dps310FifoPolicy.h"
+#include "PreflightBaroReference.h"
 
 #include <cmath>
 
@@ -48,6 +49,9 @@ namespace
   ComplementaryFilter temperature_filter(0.1f);
   ComplementaryFilter pressure_filter(0.2f);
   float baro_altitude_offset = 0.0f;
+#ifdef BFS_COAXIAL_VTVL
+  bfs::PreflightBaroReference s_ground_baro;
+#endif
 
   int resetDps310OnBus()
   {
@@ -263,10 +267,13 @@ int initDPS310()
   // 初始化 DPS310
   Dps310Sensor.begin(IIC2, 0x77); // 设置 DPS310 I2C 地址
   //  注意: Dps310Sensor.begin() 是 void 函数，没有返回值
-  // DPS310 支持 Fm+（本总线仅挂气压计，磁力计已独立到 I2C1），恢复 1MHz 读速率。
-  // 驱动 begin() 会重新 begin 总线，时钟必须在其后设置。
+  // 驱动 begin() 会重新 begin 总线。共享 IST8310 时始终使用 Fast Mode。
+#if BFS_MAG_ON_IIC2
+  IIC2.setClock(400000);
+#else
   HAL_I2CEx_EnableFastModePlus(I2C_FASTMODEPLUS_I2C2);
   IIC2.setClock(1000000);
+#endif
 #ifdef BFS_DPS310_DIAG
   BFS_PROFILE_SERIAL.print("[DPS310_RESET] status=");
   BFS_PROFILE_SERIAL.println(reset_status);
@@ -343,6 +350,10 @@ int initDPS310()
 
   // 保存启动点的气压绝对高度，外部只发布相对此点的高度。
   baro_altitude_offset = Dps310Sensor.calculateAltitude(pressure, temperature);
+#ifdef BFS_COAXIAL_VTVL
+  // 首个 FIFO 压力样本可能先于温度样本到达。地面相对高度只保存参考压力。
+  s_ground_baro.start(pressure);
+#endif
   baro_altitude_raw = 0.0f;
   baro_altitude = 0.0f;
 
@@ -382,15 +393,29 @@ bool readDPS310Data()
     temperature = temperature_filter.filter(temperature_raw);
     pressure = pressure_filter.filter(pressure_raw);
 
-    // 计算海拔高度 - 使用考虑实时温度的完整公式，精度比简化公式提升约1~2米
-    // 原始数据用于诊断统计
-    baro_altitude_raw = Dps310Sensor.calculateAltitude(pressure_raw, temperature_raw) - baro_altitude_offset;
+    float calculated_altitude;
+#ifdef BFS_COAXIAL_VTVL
+    if (s_ground_baro.active() && !g_is_unlocked)
+    {
+      // bit0 静止检测器连续确认，bit1 静止辅助可用。只跟踪假原点下的缓慢地面变化。
+      const bool at_rest = nav_system_initialized && nav_initialized_with_fake_origin &&
+          (g_nav_static_flag & 3U) == 3U && g_nav_static_frames >= 400U &&
+          throttlePercent < 3.0f && !g_baro_health_suspect && !g_hil_mode;
+      s_ground_baro.update(pressure, millis(), at_rest);
+      baro_altitude_raw = s_ground_baro.relative(pressure_raw);
+      calculated_altitude = s_ground_baro.relative(pressure);
+    }
+    else
+#endif
+    {
+      // 解锁后沿用原来的起飞点定义和温度补偿，其他机型全程保持原路径。
+      baro_altitude_raw = Dps310Sensor.calculateAltitude(pressure_raw, temperature_raw) - baro_altitude_offset;
+      calculated_altitude = Dps310Sensor.calculateAltitude(pressure, temperature) - baro_altitude_offset;
+    }
 #ifdef BFS_DPS310_DIAG
     recordDps310Sample(pressure_raw, baro_altitude_raw);
 #endif
-    // 滤波后数据用于控制 - 先滤波气压和温度，再计算高度，避免非线性失真
-    float calculated_altitude = Dps310Sensor.calculateAltitude(pressure, temperature) - baro_altitude_offset;
-    baro_altitude = baro_altitude_filter.filter(calculated_altitude); // 【已修改】将计算值送入滤波器
+    baro_altitude = baro_altitude_filter.filter(calculated_altitude);
     return true;
   }
   else
@@ -421,6 +446,9 @@ bool resetBaroAltitudeReference()
   }
 
   baro_altitude_offset = absolute_altitude_m;
+#ifdef BFS_COAXIAL_VTVL
+  s_ground_baro.finish();
+#endif
   baro_altitude_raw = 0.0f;
   baro_altitude = 0.0f;
   baro_altitude_filter.initialize(0.0f);
@@ -443,6 +471,15 @@ void handleDPS310()
     dps310_read_success = true;
     return;
   }
+#if defined(ARDUINO_ARCH_STM32) && BFS_MAG_ON_IIC2
+  // 未装磁力计或探测 NACK 后，避免对 LISTEN 状态重复发起阻塞式传输。
+  if (!ensureI2cMaster(IIC2)) {
+    dps310_read_success = false;
+    dps310_last_read_status = DPS__FAIL_TOOBUSY;
+    s_baro_sample_status.recordRead(dps310_last_read_status, false, 0U);
+    return;
+  }
+#endif
   dps310_read_success = readDPS310Data(); // 读取并处理DPS310数据
 
   if (!dps310_read_success)

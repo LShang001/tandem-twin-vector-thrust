@@ -195,6 +195,9 @@ Eigen::Matrix<T, 3, 1> quat2angle(const Eigen::Quaternion<T> &q,
                                                   q.x();
   T m33 = static_cast<T>(2) * q.w() * q.w() + static_cast<T>(2) * q.z() * q.z() - static_cast<T>(1);
   angle(0, 0) = convang(std::atan2(m12, m11), AngPosUnit::RAD, ang);
+  // 单精度单位四元数在竖直附近可能超出 asin 定义域几个 ulp。保留 NaN 和明显非法输入。
+  if (m13 > T(1) && m13 <= T(1.000002)) m13 = T(1);
+  if (m13 < T(-1) && m13 >= T(-1.000002)) m13 = T(-1);
   angle(1, 0) = convang(std::asin(-m13), AngPosUnit::RAD, ang);
   angle(2, 0) = convang(std::atan2(m23, m33), AngPosUnit::RAD, ang);
   return angle;

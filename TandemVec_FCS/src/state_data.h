@@ -313,16 +313,32 @@ extern const int LED_green;  // 绿色LED: 系统运行/任务心跳
 extern const int ignition;   // 点火控制: MOS管高电平触发
 
 // --- 2.5 总线引脚与对象 (I2C/SPI) ---
-// 磁力计走 I2C1（SDA=PB7 / SCL=PB6，2026-11-17 实测 0x0E WHO_AM_I=0x10），
-// 气压计走 I2C2（PB11/PB10），两条总线独立。
-#define MAG_SDA_PIN PB7
-#define MAG_SCL_PIN PB6
-extern TwoWire MagWire; // 自定义 I2C 总线（磁力计）
+// MagWire 是历史对象名，始终指向物理 I2C1。共轴磁力计使用 IIC2，勿再开第三个对象。
+extern TwoWire MagWire;
 
 #define BARO_SDA_PIN PB11
 #define BARO_SCL_PIN PB10
 #define DPS310_ADDR_SEL PE15
 extern TwoWire IIC2; // 自定义 I2C 总线（气压计 DPS310）
+#ifndef BFS_MAG_ON_IIC2
+#if defined(BFS_COAXIAL_VTVL)
+#define BFS_MAG_ON_IIC2 1
+#else
+#define BFS_MAG_ON_IIC2 0
+#endif
+#endif
+inline TwoWire &magnetometerWire() { return BFS_MAG_ON_IIC2 ? IIC2 : MagWire; }
+#if defined(ARDUINO_ARCH_STM32)
+// STM32duino 在主机事务 NACK 后可能重新打开从机监听。仅恢复本工程两个空闲主机。
+inline bool ensureI2cMaster(TwoWire &bus) {
+  if (&bus!=&MagWire && &bus!=&IIC2) return false;
+  auto *h=bus.getHandle();
+  if (!h || h->Instance!=(&bus==&IIC2 ? I2C2 : I2C1) || h->Lock!=HAL_UNLOCKED ||
+      __HAL_I2C_GET_FLAG(h,I2C_FLAG_BUSY)) return false;
+  if (HAL_I2C_GetState(h)==HAL_I2C_STATE_LISTEN && HAL_I2C_DisableListen_IT(h)!=HAL_OK) return false;
+  return HAL_I2C_GetState(h)==HAL_I2C_STATE_READY;
+}
+#endif
 
 // SPI引脚定义 (板载IMU)
 extern const int SPI_MOSI;
@@ -754,9 +770,8 @@ extern float receivedP1;
 extern float receivedP2;
 extern float receivedValveControl;
 
-// 电池电压/电流监测（ADC_BATT PC5 采样，供 ELRS/AnoCom 遥测共用）
+// 低压灯和遥测备用电压，电流统一从 flyingrc::batteryFrame() 按时效读取。
 extern volatile float bat_voltage_mv;   // 电池电压 (mV)
-extern volatile float bat_current_ca;   // 电池电流 (0.1A，未接电流采样时为 0)
 
 // τm 一阶观测器转速估计（flight_control.cpp mix 层更新；2026-08-10 暴露为全局
 // 供 AnoVars 通用变量上报——观测值 = 实际转速实时估计）

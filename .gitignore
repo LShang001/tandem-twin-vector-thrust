@@ -109,3 +109,8 @@ TandemVec_FCS/GCS/build/
 # HIL plant DLL：二进制，用 tools/hil/build_plant_dll.py 重编
 tools/hil/plant_dll.dll
 tools/hil/*.exe
+
+# ---- 超大型 CAD 归档模型（已上传 GitHub Release cad-models-2026-12-24，校验清单见 CAD设计/SHA256SUMS.json）----
+CAD设计/电动共轴双桨VTVL飞行器.step
+CAD设计/电动共轴双桨VTVL飞行器_全修复_20261224.sc
+CAD设计/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc

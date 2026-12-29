@@ -1,0 +1,9 @@
+{
+  "name": "UniINA226",
+  "version": "1.0.0",
+  "description": "Portable header-only C++11 INA226 driver with optional Arduino Wire transport",
+  "keywords": ["ina226", "i2c", "power", "current"],
+  "frameworks": "*",
+  "platforms": "*",
+  "headers": ["UniINA226.h", "UniINA226Wire.h"]
+}

@@ -68,6 +68,8 @@ struct ImuHealthConfig
     float saturation_fraction = 0.95f;
     float saturation_confirm_s = 0.2f;
     float high_vibration_g = 3.0f;
+    // 采样率统计与低采样率确认窗口 [s]：不同步于 5ms 调度抖动，按窗口均值判断。
+    float rate_window_s = 0.5f;
 };
 
 struct ImuHealthStatus
@@ -96,6 +98,9 @@ class ImuHealthMonitor
         have_last_ = false;
         last_accel_.setZero();
         last_gyro_.setZero();
+        rate_samples_ = 0U;
+        rate_time_s_ = 0.0f;
+        rate_low_ = false;
     }
 
     ImuHealthStatus update(const Eigen::Vector3f &accel,
@@ -126,9 +131,23 @@ class ImuHealthMonitor
             return status_;
         }
 
-        const float expected_samples =
-            config_.expected_sample_rate_hz * dt;
-        status_.sample_rate_hz = static_cast<float>(sample_count) / dt;
+        // 采样率按跨帧窗口统计：单拍排空数量随 ISR 相位变化（45686 的 FIFO 突发
+        // 可能 8/9/10 帧交替），不能用 sample_count/dt 作为瞬时频率，否则会误报
+        // 1800Hz 之类的假速率或间歇 LowSampleRate。窗口到期才更新读数与告警。
+        rate_samples_ += sample_count;
+        rate_time_s_ += dt;
+        if (config_.rate_window_s > 0.0f &&
+            rate_time_s_ >= config_.rate_window_s - 1.0e-5f)
+        {
+            status_.sample_rate_hz =
+                static_cast<float>(rate_samples_) / rate_time_s_;
+            const float required =
+                config_.expected_sample_rate_hz *
+                config_.min_sample_fraction * rate_time_s_;
+            rate_low_ = static_cast<float>(rate_samples_) < required;
+            rate_samples_ = 0U;
+            rate_time_s_ = 0.0f;
+        }
         if (sample_count == 0U)
         {
             status_.no_sample_s += dt;
@@ -136,12 +155,10 @@ class ImuHealthMonitor
         else
         {
             status_.no_sample_s = 0.0f;
-            if (expected_samples > 1.0f &&
-                static_cast<float>(sample_count) <
-                    config_.min_sample_fraction * expected_samples)
-            {
-                status_.flags |= imuHealthFlagBit(ImuHealthFlag::LowSampleRate);
-            }
+        }
+        if (rate_low_)
+        {
+            status_.flags |= imuHealthFlagBit(ImuHealthFlag::LowSampleRate);
         }
         if (status_.no_sample_s >= config_.no_sample_confirm_s)
         {
@@ -243,6 +260,9 @@ class ImuHealthMonitor
     Eigen::Vector3f last_accel_ = Eigen::Vector3f::Zero();
     Eigen::Vector3f last_gyro_ = Eigen::Vector3f::Zero();
     bool have_last_ = false;
+    uint32_t rate_samples_ = 0U;
+    float rate_time_s_ = 0.0f;
+    bool rate_low_ = false;
 };
 
 } // namespace bfs

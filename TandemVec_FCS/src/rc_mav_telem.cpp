@@ -12,6 +12,7 @@
 #include <Arduino.h>
 
 #include "MAVLink.h"
+#include "FlyingRcIna226.h"
 #include "state_data.h"
 
 namespace {
@@ -151,15 +152,18 @@ void sendGlobalPosition() {
 
 // ---- 白名单消息 5/6：BATTERY_STATUS（id 必须为 0 才会被翻译），1 Hz ----
 void sendBattery() {
-  uint16_t volts[10] = {};
-  volts[0] = static_cast<uint16_t>(constrain(bat_voltage_mv, 0.0f, 65535.0f));
+  const auto battery = flyingrc::batteryFrame();
+  uint16_t volts[10];
+  for (auto &cell : volts) cell = UINT16_MAX;
+  volts[0] = battery.mv;
+  uint16_t volts_ext[4] = {};
   mavlink_message_t m;
   mavlink_msg_battery_status_pack(
       kSysId, kCompId, &m, 0 /*id: 翻译器只认 0*/,
       MAV_BATTERY_FUNCTION_ALL, MAV_BATTERY_TYPE_LIPO, INT16_MAX,
-      volts, -1 /*电流无传感器*/, -1 /*已消耗能量*/, -1 /*已消耗容量*/,
+      volts, battery.centi_a, battery.mah, battery.hectojoules,
       -1 /*剩余百分比*/, 0 /*剩余时间*/, 0 /*充电状态*/,
-      nullptr /*扩展单体电压*/, 0 /*工作模式*/, 0 /*故障位*/);
+      volts_ext, 0 /*工作模式*/, 0 /*故障位*/);
   emit(m);
 }
 

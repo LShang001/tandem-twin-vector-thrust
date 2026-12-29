@@ -67,6 +67,8 @@ const ImuRawChannel &imuRawChannel();
 #ifdef BFS_IMU_ISR_RING
 void imuSampleIsr();
 uint32_t imuRingDropCount();
+uint32_t imuTrimFrames();  // 主动裁剪的旧帧，已计入 ring_drop
+uint32_t imuPeakDepth();   // 消费入口最大深度，含调试阻塞
 uint32_t imuIsrEmptyCount();
 uint32_t imuRingSize();
 /// 最近一次被消费的 IMU 样本距今多少 µs = 采样→控制可用 的真实延迟。

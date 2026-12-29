@@ -14,7 +14,7 @@
  * @details 输入：`addTaskNamed()` 注册表、`BFS_TASK_FRACTIONAL_INTERVALS` 下的 Q8 目标间隔；
  *          处理：ISR 累加 tick → 到期置 flag 并更新 lastRunTime（可选按 Q8 误差累积
  *                在 N/N+1 tick 间抖动，见 task_scheduler_interval.h）→ 主循环执行；
- *          输出：任务执行计数、耗时、间隔抖动、迟到计数、CPU 负荷（常开累积，
+ *          输出：任务执行计数、耗时、间隔抖动、迟到计数、CPU 负荷（按需统计，
  *                DBG `tasks` 打印后清零，形成观测窗口）。
  *          不变量：先清 flag 再执行（执行期间新到期请求不丢）；标志读改写临界区用
  *          `noInterrupts()/interrupts()` 保护；count 为 uint32 溢出周期约 7.8 天（6400Hz）。
@@ -22,7 +22,7 @@
  * @ref     COMM-001 §3（200Hz 节奏）、GOV-004 §5（L1 文档要求）
  * @frame   N/A
  * @units   间隔 ms、tick = scheduler::kTickUs、耗时 µs、频率 Hz、负荷 %
- * @note    统计口径即“软超时”：间隔 > 1.5×名义周期记一次迟到（漏拍）。硬件看门狗
+ * @note    间隔 > 1.5×名义周期记一次迟到。未消费的请求再次到期时另记一次合并。硬件看门狗
  *          （IWDG 3.0s）在 main.cpp，本文件不涉及。
  */
 #include "task_scheduler.h"
@@ -49,7 +49,7 @@ bool debugProfileOutputAllowed();
 #endif
 
 // ====================================================================
-// 任务调度统计（常开累积，DBG `tasks` 命令消费）
+// 任务调度统计（按需累积，DBG `tasks` 命令消费）
 // 每次执行累积：次数 / 耗时 / 相邻执行间隔 / 迟到次数；`tasks` 打印后清零。
 // 开销：每任务每次执行约 20-30 周期（480MHz 下可忽略）。
 // ====================================================================
@@ -59,17 +59,23 @@ struct TaskStats
   uint64_t exec_sum_us;        // 执行总耗时
   uint32_t exec_max_us;        // 单次最大耗时
   uint32_t last_run_us;        // 上次执行 micros()
-  uint32_t gap_sum_us;         // 相邻执行间隔累计
+  uint64_t gap_sum_us;         // 长窗口累计，跨 micros() 回绕仍可求均值
   uint32_t gap_max_us;         // 最大执行间隔（抖动上界）
   uint32_t gap_min_us;         // 最小执行间隔（抖动下界）
-  uint32_t late_count;         // 迟到次数（间隔 > 1.5×名义周期 = 漏拍）
+  uint32_t late_count;         // 间隔超过名义周期 1.5 倍，不能据此判定漏执行
   uint32_t missed_count;       // 上次 flag 未消费又被 ISR 置位的次数（真正丢执行）
   uint32_t nominal_period_us;  // 名义周期
   // 2026-12-05：执行耗时直方图。只看平均和最大值会漏掉长尾——偶发 2~3ms 卡顿
   // 在平均里被稀释，却足以打乱 5ms 周期任务。桶边界见 execUsBucket()。
-  uint16_t hist[8];
+  uint32_t hist[8];
 };
 static TaskStats s_stats[MAX_TASKS] = {};
+static_assert(MAX_TASKS <= 32, "ready mask capacity");
+// ISR 发布，主循环只在短临界区清位。每轮固定候选集，新到期的一组留到下一轮。
+static volatile uint32_t s_pending = 0;
+// GuidanceRx 是 GNC 前的异步串口收件任务，可在导航计算期间到期，当轮立即取走。
+static uint32_t s_input_mask = 0;
+static uint32_t s_stats_generation = 0;
 
 /** 执行耗时归档到 8 个桶：250/500/750/1000/1500/2000/3000 us，末桶 >=3000 */
 static inline uint8_t execUsBucket(uint32_t us)
@@ -103,18 +109,26 @@ static uint32_t s_loop_max_pass_us = 0;       // taskExecutor 单轮最大耗时
 
 /**
  * @brief 清零调度统计窗口并重算各任务的名义周期
- * @note 名义周期按 interval tick × kTickUs 定点换算（×16 避免整数截断），
+ * @note 名义周期按完整 Q8 周期换算，不能取下一次调度的整数间隔，
  *       6400 Hz tick 时为 156.25 µs。`tasks` 打印完会自动调用本函数，
  *       所以连续两次 `tasks` 输出是两个独立窗口，不能直接相加。
  */
 void schedulerStatsReset()
 {
-  memset(s_stats, 0, sizeof(s_stats));
+  ++s_stats_generation;
   for (uint8_t i = 0; i < taskCount; i++)
   {
-    // 1 tick = kTickUs（6400Hz 时 156.25µs）；用 ×16 定点避免整数截断。
+    // 分任务重置，避免一次屏蔽中断清整张表。ISR 只写 missed_count。
+    noInterrupts();
+    s_stats[i] = TaskStats{};
+    interrupts();
+#ifdef BFS_TASK_FRACTIONAL_INTERVALS
     s_stats[i].nominal_period_us = static_cast<uint32_t>(
-        (static_cast<uint64_t>(tasks[i].interval) * scheduler::kTickUsTimes16) / 16ULL);
+        (uint64_t(tasks[i].interval_q8) * scheduler::kTickUsTimes16 + 2048ULL) / 4096ULL);
+#else
+    s_stats[i].nominal_period_us = static_cast<uint32_t>(
+        (uint64_t(tasks[i].interval) * scheduler::kTickUsTimes16 + 8ULL) / 16ULL);
+#endif
     s_stats[i].gap_min_us = 0xFFFFFFFFu;
     s_stats[i].last_run_us = micros();
   }
@@ -148,9 +162,9 @@ void schedulerStatsPrint(arduino::Print &out)
     }
     const char *name = tasks[i].name != nullptr ? tasks[i].name : "-";
     const uint32_t nominal_hz = st.nominal_period_us > 0 ? 1000000U / st.nominal_period_us : 0U;
-    const uint32_t actual_hz = window_ms > 0 ? st.run_count * 1000U / window_ms : 0U;
+    const uint32_t actual_hz = window_ms > 0 ? uint32_t(st.run_count * 1000ULL / window_ms) : 0U;
     const uint32_t avg_us = st.run_count > 0 ? static_cast<uint32_t>(st.exec_sum_us / st.run_count) : 0U;
-    const uint32_t avg_gap = st.run_count > 0 ? st.gap_sum_us / st.run_count : 0U;
+    const uint32_t avg_gap = st.run_count > 1 ? uint32_t(st.gap_sum_us / (st.run_count - 1)) : 0U;
     const float load_pct = window_us > 0 ? static_cast<float>(st.exec_sum_us) * 100.0f / static_cast<float>(window_us) : 0.0f;
     total_exec_us += st.exec_sum_us;
 
@@ -168,7 +182,7 @@ void schedulerStatsPrint(arduino::Print &out)
     out.print(F("   "));
     out.print(st.exec_max_us);
     out.print(F("   "));
-    out.print(st.gap_min_us);
+    out.print(st.run_count > 1 ? st.gap_min_us : 0U);
     out.print(F("   "));
     out.print(avg_gap);
     out.print(F("   "));
@@ -297,10 +311,8 @@ void timerCallback()
   static uint16_t s_imu_phase = 0;
   // ★ 2026-11-09：45686 走 FIFO 批量读，ISR 1kHz 每拍取约 3 帧（ODR 3.2k）；
   //   42688 保持 2kHz 每拍 1 帧。生产速率由芯片 ODR 决定，ISR 只决定取数节奏。
-  // ★ 2026-11-10：ISR 抽点频率直接等于采样率，由唯一真源派生（src/imu_odr_config.h）。
-  //   原来这里按型号手写 3200/2000，与 ODR 分开维护：45686 改到 1600Hz 后 ISR 仍跑
-  //   3200Hz，一半中断是空转（实测 isr_empty 约等于 isr_f），既浪费又容易掩盖失配。
-  //   现在 ISR 频率 == ODR，一拍一包；若两侧不等，health 的 isr_empty 会立刻暴露。
+  // 轮询频率由 imu_odr_config.h 单独给定。ICM45686 的 3200 Hz 轮询允许空查，
+  // 真实出帧率由 isr_f 增量计算，前台消费与积压分别看 drain_f 和 ring_drop。
   s_imu_phase += bfs_imu_odr::kIsrPollHz;
   if (s_imu_phase >= scheduler::kSchedulerTickHz)
   {
@@ -324,7 +336,8 @@ void timerCallback()
       {
         s_stats[i].missed_count++;  // 上一拍还没被主循环消费：本次到期被合并
       }
-      tasks[i].flag = true;                // 设置任务可执行标志，通知主循环执行该任务
+      tasks[i].flag = true;
+      s_pending |= uint32_t(1) << i;
       tasks[i].lastRunTime = currentCount; // 更新上次执行时间戳，为下次调度做准备
 #ifdef BFS_TASK_FRACTIONAL_INTERVALS
       tasks[i].interval = scheduler::nextIntervalTicks(tasks[i].interval_q8,
@@ -377,6 +390,9 @@ bool addTaskNamed(void (*function)(), float interval, const char *name)
   // 填充任务结构体各字段
   tasks[taskCount].function = function; // 绑定任务函数指针
   tasks[taskCount].name = name;
+  const uint32_t bit = uint32_t(1) << taskCount;
+  s_input_mask &= ~bit;
+  if (name && strcmp(name, "GuidanceRx") == 0) s_input_mask |= bit;
   // 将毫秒间隔转换为定时器滴答数
   // 计算公式：滴答数 = 间隔(ms) × kSchedulerTickHz/1000
   // 时基 6400Hz 时 1ms = 6.4 滴答；例如 5ms -> 32 滴答，0.3125ms -> 2 滴答
@@ -465,48 +481,47 @@ bool addTask(void (*function)(), float interval)
  *   - 如果 flag == false: 跳过该任务
  *
  * 关键设计：
- *   1. 使用 noInterrupts()/interrupts() 保护标志位读取和清除的原子性
+ *   1. 入口只读一次对齐的 32 位就绪掩码。防止扫描到一半时同拍释放的 GNC 越过 Navigation。
  *   2. 先清除标志再执行任务：如果任务执行期间中断再次置位，新的执行请求不会丢失
  *   3. 任务按注册顺序执行 (FIFO)，无优先级抢占机制
  *   4. 如果某个任务执行时间过长，会延迟后续任务的执行
  */
 void taskExecutor()
 {
+  const uint32_t ready = s_pending;
+  if (ready == 0U)
+  {
+    return; // 主循环空转：无任务就绪时不读取时钟、不扫描任务表
+  }
   const uint32_t t_pass0 = micros(); // 单轮耗时统计起点
+  const uint32_t generation = s_stats_generation;
 #ifdef BFS_TASK_PROFILE
   // 每 2 秒输出一次各任务执行耗时统计, 用于分析延迟瓶颈。
   static uint32_t s_profile_last_ms = 0;
   static uint32_t s_task_max_us[MAX_TASKS] = {};
   static uint64_t s_task_sum_us[MAX_TASKS] = {};
   static uint32_t s_task_count[MAX_TASKS] = {};
-  const uint32_t now_ms = millis();
 #endif
 
   // 遍历所有已注册的任务
   for (uint8_t i = 0; i < taskCount; i++)
   {
-    bool should_run = false;
-
-    noInterrupts();
-    if (tasks[i].flag)
-    {
-      tasks[i].flag = false;
-      should_run = true;
-    }
-    interrupts();
+    const uint32_t bit = uint32_t(1) << i;
+    if (!(ready & bit) && !((s_input_mask & bit) && (s_pending & bit))) continue;
 
     // 本轮预算：超过预算后，把遥测/灯效/日志等 deferrable 任务推迟到下一轮。
     // 控制/导航/IMU 任务不标记，优先级由注册顺序 + 本预算共同保证。
-    if (should_run && tasks[i].deferrable &&
+    if (tasks[i].deferrable &&
         (micros() - t_pass0) > static_cast<uint32_t>(BFS_TASK_PASS_BUDGET_US))
     {
-      noInterrupts();
-      tasks[i].flag = true;
-      interrupts();
+      // 保留待执行标志，推迟期间再次到期仍按原规则合并。
       continue;
     }
 
-    if (should_run)
+    noInterrupts();
+    s_pending &= ~bit;
+    tasks[i].flag = false;
+    interrupts();
     {
       // 统计按需开启（2026-12-05）：关闭时只执行任务本体，不做 micros 打点与累加，
       // 避免长期占用 CPU；DBG `prof on` / `tasks` 命令按需开启。
@@ -522,21 +537,17 @@ void taskExecutor()
       // → 无符号下溢 → 巨大间隔（实测 4294961991us）
       const uint32_t gap = t0 - st.last_run_us;
       st.last_run_us = t0;
-      st.gap_sum_us += gap;
-      if (gap > st.gap_max_us)
+      // 首次执行只有时间戳，没有前一帧可算间隔。
+      if (st.run_count != 0)
       {
-        st.gap_max_us = gap;
-      }
-      if (gap < st.gap_min_us)
-      {
-        st.gap_min_us = gap;
-      }
-      if (st.nominal_period_us > 0 && gap > (st.nominal_period_us * 3) / 2)
-      {
-        st.late_count++;
+        st.gap_sum_us += gap;
+        if (gap > st.gap_max_us) st.gap_max_us = gap;
+        if (gap < st.gap_min_us) st.gap_min_us = gap;
+        if (st.nominal_period_us > 0 && gap > (st.nominal_period_us * 3) / 2) ++st.late_count;
       }
 
       tasks[i].function();
+      if (generation != s_stats_generation || !g_taskProfEnabled) continue;
       const uint32_t t1 = micros();
       const uint32_t exec_us = t1 - t0;
       st.run_count++;
@@ -560,15 +571,20 @@ void taskExecutor()
 
   // 单轮最大耗时（主循环一个完整 pass 的执行时间，含所有到期任务）
   const uint32_t pass_us = micros() - t_pass0;
-  if (pass_us > s_loop_max_pass_us)
+  if (generation == s_stats_generation && pass_us > s_loop_max_pass_us)
   {
     s_loop_max_pass_us = pass_us;
   }
 
 #ifdef BFS_TASK_PROFILE
   // 周期性打印（仅 DBG 模式，避免污染遥测流）
-  if (debugProfileOutputAllowed() && now_ms - s_profile_last_ms >= 2000)
+  if (debugProfileOutputAllowed())
   {
+    const uint32_t now_ms = millis();
+    if (now_ms - s_profile_last_ms < 2000U)
+    {
+      return;
+    }
     const uint32_t window_ms = now_ms - s_profile_last_ms;
     s_profile_last_ms = now_ms;
     uint64_t total_exec_us = 0;

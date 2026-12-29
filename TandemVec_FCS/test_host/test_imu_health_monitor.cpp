@@ -50,11 +50,11 @@ int main()
   const Eigen::Vector3f accel(0.10f, -0.04f, -9.79f);
   const Eigen::Vector3f gyro(0.003f, -0.002f, 0.004f);
 
-  // T1 正常样本：10 个 2kHz 样本/5ms，振动 0.1g。
+  // T1 正常样本：10 个 2kHz 样本/5ms，持续一个 0.5s 统计窗口，振动 0.1g。
   {
     auto m = makeMonitor();
     bfs::ImuHealthStatus s;
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 100; ++i)
     {
       const Eigen::Vector3f noisy =
           accel + Eigen::Vector3f(1.0e-3f * std::sin(float(i)),
@@ -94,13 +94,32 @@ int main()
     CHECK(!m.staticAidsAllowed(), "T3 无样本禁止静止辅助");
   }
 
-  // T4 低样本率：一帧 2/10 样本 → Warning，不 Failed。
+  // T4 持续低样本率：100 帧 × 4/10 样本（800Hz < 0.5×2000Hz）→ Warning。
   {
     auto m = makeMonitor();
-    const auto s = m.update(accel, gyro, 2U, 0.005f, 0.1f, true, 50.0f);
+    bfs::ImuHealthStatus s;
+    for (int i = 0; i < 100; ++i)
+    {
+      s = m.update(accel, gyro, 4U, 0.005f, 0.1f, false, 0.0f);
+    }
     CHECK(s.state == bfs::ImuHealthState::Warning, "T4 低样本 Warning");
     CHECK((s.flags & bfs::imuHealthFlagBit(bfs::ImuHealthFlag::LowSampleRate)) != 0U,
           "T4 LowSampleRate 标志");
+    CHECK(std::fabs(s.sample_rate_hz - 800.0f) < 1.0f, "T4 窗口速率 800Hz");
+  }
+
+  // T4b 单拍抖动（99×10 + 1×4 样本，共 994 样本）不触发低采样告警，窗口平均 1988Hz。
+  {
+    auto m = makeMonitor();
+    bfs::ImuHealthStatus s;
+    for (int i = 0; i < 100; ++i)
+    {
+      s = m.update(accel, gyro, i == 37 ? 4U : 10U, 0.005f, 0.1f, false, 0.0f);
+    }
+    CHECK(s.state == bfs::ImuHealthState::Ok, "T4b 单拍抖动不报 Warning");
+    CHECK((s.flags & bfs::imuHealthFlagBit(bfs::ImuHealthFlag::LowSampleRate)) == 0U,
+          "T4b 无 LowSampleRate 标志");
+    CHECK(std::fabs(s.sample_rate_hz - 1988.0f) < 1.0f, "T4b 窗口速率 1988Hz");
   }
 
   // T5 空中精确冻结：0.1 s 后 Failed/Frozen。

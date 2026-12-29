@@ -84,6 +84,14 @@ void advanceQ4(uint64_t dq4)
 /// `delay()` 钩子：固件里 delay 期间 TIM8 中断照常跑，故这里也照常触发 tick。
 void delayHook(uint32_t us) { advanceQ4(static_cast<uint64_t>(us) * 4ULL); }
 
+// 第 31 tick 只有中间任务就绪。执行中跨到第 32 tick，导航和控制同时释放。
+static int sequence = 0;
+void navProbe() { sequence = sequence * 10 + 1; }
+void crossTick() { advanceQ4(625); }
+void gncProbe() { sequence = sequence * 10 + 2; }
+void navCrossTick() { advanceQ4(625); sequence = sequence * 10 + 1; }
+void rxProbe() { sequence = sequence * 10 + 3; }
+
 }  // namespace
 
 int main()
@@ -158,6 +166,36 @@ int main()
 
   taskExecutor();
   check(g_n200 == n200_before + 1, "delay 后单次 taskExecutor 只消费一帧（到期标志被合并）");
+
+  for (int profile = 0; profile < 2; ++profile) {
+    g_taskProfEnabled = profile != 0;
+    if (!profile) {
+      check(addTaskNamed(navProbe, 5.0f, "Navigation"), "注册导航探针");
+      check(addTaskNamed(crossTick, 5.0f, "GuidanceRx"), "注册跨 tick 探针");
+      check(addTaskNamed(gncProbe, 5.0f, "GNC"), "注册控制探针");
+    }
+    sequence = 0;
+    const uint32_t base = static_cast<uint32_t>(g_abs_q4 / 625);
+    tasks[3].lastRunTime = tasks[5].lastRunTime = base;
+    tasks[4].lastRunTime = base - 1;
+    advanceQ4(31 * 625);
+    taskExecutor();
+    check(sequence == 0, "中途同步释放，禁止 GNC 抢在同拍导航之前");
+    taskExecutor();
+    check(sequence == 12, "下一轮严格按 Navigation → GNC 消费且各一次");
+  }
+  // 导航耗时超过一个 tick，串口任务在中途到期，控制仍应看到当拍制导指令。
+  tasks[3].function = navCrossTick;
+  tasks[4].function = rxProbe;
+  const uint32_t origin = static_cast<uint32_t>(g_abs_q4 / 625);
+  tasks[3].lastRunTime = tasks[5].lastRunTime = origin - 1;
+  tasks[4].lastRunTime = origin;
+  sequence = 0;
+  advanceQ4(31 * 625);
+  taskExecutor();
+  check(sequence == 132, "导航期间到期的 GuidanceRx 在本拍 GNC 前消费");
+  taskExecutor();
+  check(sequence == 132, "串口任务同一请求只执行一次");
 
   std::printf("\n%s（失败 %d 项）\n", g_fail == 0 ? "=== 全部通过 ===" : "=== 存在失败 ===",
               g_fail);

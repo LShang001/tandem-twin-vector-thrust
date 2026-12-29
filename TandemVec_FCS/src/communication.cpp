@@ -23,6 +23,8 @@
  *          src/ano_vars.cpp、src/mavlink_bridge.cpp、test_host/test_anocom_packing.cpp
  */
 #include "communication.h"
+#include "DbgEntryScanPlan.h"   // AnoCom 残帧自愈与 DBG 文本扫描仲裁
+#include "FlyingRcIna226.h"
 #include "rc_receiver.h"
 #include "elrs_telemetry.h"
 #include "hil_link.h"     // HIL 注入链路
@@ -638,9 +640,21 @@ void handleAnoCom()
   //   QGC 上行帧（0xFD 开头）会被扫描器当 DBG 行逐字节吃掉（静默丢弃全部
   //   PARAM_REQUEST/COMMAND）。proto 切换本身在 DBG 模式完成，mavlink 模式
   //   不需要再进 DBG（重启回 anocom）。
-  // ★ 2026-09-01 修复（MAJOR）：叠加 rxStalled 门控——AnoCom 帧跨 tick 分片时
-  //   续帧字节不是 0xAB，会被扫描器当 DBG 文本吞掉（帧毁 + _rxIndex 卡死）。
-  if (!s_dbg_mode && !s_mav_active && !AnoCom.rxStalled()) {
+  // ★ 2026-09-01 修复（MAJOR）：跨 tick 分片在流期间（rxStalled 未超时）不跑 DBG 扫描，保护续帧。
+  // 2026-12-29 修复：100ms 残帧超时自愈前移到 DBG 扫描和 receiveData() 之前。
+  // 原逻辑放在 receiveData() 之后，刚满 100ms 的边界拍上 DBG\n 会先被 receiveData() 当残帧字节吞掉。
+  // 前移到此处后超时同拍先 rxReset 再扫 DBG；未超时窗口被吞的首包由 LinkHub ver 探针确认自动重发兜底。
+  // 保持 100ms 超时保护 LR24 电台跨包参数帧，仅将 rxReset 前移到扫描与 receiveData 之前同拍生效。
+  static uint32_t rx_stall_since = 0;
+  const auto dbg_scan_decision = bfs::comm::arbitrateAnoRxStall(
+      s_dbg_mode, s_mav_active, AnoCom.rxStalled(), millis(), rx_stall_since);
+  if (dbg_scan_decision.reset_rx)
+  {
+    AnoCom.rxReset();
+  }
+  rx_stall_since = dbg_scan_decision.next_stall_since_ms;
+
+  if (dbg_scan_decision.run_dbg_scan && !s_dbg_mode) {
     while (Serial6.available()) {
       int c = Serial6.peek();
       if (c == ANO_FRAME_HEAD) {
@@ -671,6 +685,7 @@ void handleAnoCom()
       }
     }
   }
+
 
 #ifdef BFS_DBG_USB_SERIAL8
   // ★ 2026-11-05：USB 调试口（Serial8）DBG 入口——没有数传接线时也能进控制台。
@@ -796,26 +811,7 @@ void handleAnoCom()
     s_ano_port = &AnoCom;
   }
 #endif
-  // ★ 2026-08-10 上行自愈：_rxIndex 半帧冻结（available()=0 时退出循环，
-  //   _rxIndex 卡 1-7 → 后续帧头错位永凑不齐 → 上行哑火，下行照发）。
-  //   冻结 >100ms 强制复位——正常半帧间隙（CLI 连续发帧）远小于此。
-  {
-    static uint32_t rx_stall_since = 0;
-    if (AnoCom.rxStalled())
-    {
-      if (rx_stall_since == 0)
-        rx_stall_since = millis();
-      else if (millis() - rx_stall_since > 100)
-      {
-        AnoCom.rxReset();
-        rx_stall_since = 0;
-      }
-    }
-    else
-    {
-      rx_stall_since = 0;
-    }
-  }
+  // （AnoCom 半帧自愈已前移到 handleAnoCom 的 DBG 扫描之前，由 DbgEntryScanPlan.h 统一仲裁）
 
   // ---- 下行发送（★ 2026-08-10 COMM-001 B1/B2 双环重构）----
   // 200Hz tick 分档：快环（IMU/欧拉/目标姿态/控制量/执行器）100Hz 奇数 tick；
@@ -1292,10 +1288,10 @@ void handleAnoCom()
         //   使 data[21]=垂直精度、data[22]=速度精度，与手册 p[21]=SACC/p[22]=VACC 相反；
         //   GCS 解码标签因此也反（变量名与内容互换，前端未消费故未暴露）
         AnoCom.sendGPSInfo1(fix_type, num_sat, lon, lat, h_msl, vn, ve, vd, pdop, sacc, vacc);
-        // 氧压（发动机控制器回传，经 0x0D 电压/电流通道承载）+ 电池电压（真实 ADC 采样）
+        // 氧压（发动机控制器回传，经 0x0D 电压/电流通道承载）+ 电池监测
         // 0x0D 电压电流（10B）：5×u16 = bat_V×100、bat_A×100、fc_V×100、fc_A×100、flags。
         // ★ 本工程 fc 两字段被占用为发动机氧压 P1/P2（`receivedP1/P2`，官方上位机忽略），
-        // 电池侧为真实 ADC 采样值。@ref PROTOCOL-001 §二.1.13 + 差异对照表（0x0D 行）
+        // 电池侧优先 INA226，离线用 ADC。@ref PROTOCOL-001 §二.1.13 + 差异对照表（0x0D 行）
         // ★ 2026-11-06：0x0D 已拆到下方 bat_tick(10Hz) 单独发，此处不再重复发送。
       }
 
@@ -1303,7 +1299,8 @@ void handleAnoCom()
       //   低压告警与氧压监控不该等 1 秒——起飞前电池掉压要立刻看见。
       if (bat_tick)
       {
-        AnoCom.sendVoltCurr(bat_voltage_mv / 1000.0f, bat_current_ca / 10.0f,
+        const auto battery = flyingrc::batteryFrame();
+        AnoCom.sendVoltCurr(battery.mv / 1000.0f, battery.discharge_a,
                             receivedP1, receivedP2, 0);
       }
 
@@ -1447,8 +1444,106 @@ void handleCrsf()
   }
 }
 
+namespace {
+// 共轴默认使用 Control 档：N4 平均、两通道各 588 µs（4.704 ms / 212.6 Hz 上限），
+// 配合独立 100 Hz 采样任务。其余机型未定义 BFS_FLYINGRC_INA226 时无任务开销。
+flyingrc::Ina226 s_meter(flyingrc::Ina226::Profile::Control);
+
+#if BFS_FLYINGRC_INA226
+// STM32duino twi.c 的 HAL_I2C_ErrorCallback 在主机 NACK 后可能重新打开从机监听。
+// MagWire 只作为主机。只退出空闲的 LISTEN，不干预传输中、锁定或其他 I2C 外设。
+static uint32_t s_listen_recoveries = 0;
+static uint32_t s_meter_hal_error = 0;
+static bool meterMasterReady(I2C_HandleTypeDef *h) {
+  if (!h || h!=MagWire.getHandle()) return false;
+  const bool listening=HAL_I2C_GetState(h)==HAL_I2C_STATE_LISTEN;
+  if (!ensureI2cMaster(MagWire)) return false;
+  if (listening) ++s_listen_recoveries;
+  return true;
+}
+
+struct BatteryBus {
+  I2C_HandleTypeDef *handle;
+  bool read(uint8_t address, uint8_t reg, uint8_t *data) const {
+    if (!meterMasterReady(handle)) return false;
+    const auto status = HAL_I2C_Mem_Read(handle, address << 1, reg, I2C_MEMADD_SIZE_8BIT, data, 2, 1);
+    s_meter_hal_error = HAL_I2C_GetError(handle);
+    return status == HAL_OK;
+  }
+  bool write(uint8_t address, uint8_t reg, const uint8_t *data) const {
+    if (!meterMasterReady(handle)) return false;
+    uint8_t bytes[] = {data[0], data[1]};
+    const auto status = HAL_I2C_Mem_Write(handle, address << 1, reg, I2C_MEMADD_SIZE_8BIT, bytes, 2, 1);
+    s_meter_hal_error = HAL_I2C_GetError(handle);
+    return status == HAL_OK;
+  }
+};
+#endif
+
+static const char *meterProfileName(flyingrc::Ina226::Profile p) {
+  switch (p) {
+  case flyingrc::Ina226::Profile::Control: return "control";
+  case flyingrc::Ina226::Profile::Fast: return "fast";
+  case flyingrc::Ina226::Profile::Smooth: return "smooth";
+  default: return "normal";
+  }
+}
+
+void debugBatteryMeter(Stream &serial) {
+  const uint32_t now = millis();
+  const char *states[] = {"idle", "io_error", "wrong_id", "config_error", "converting",
+                          "not_ready", "overflow", "range", "online", "no_vbus"};
+  serial.print(F("[DBG] ina226 enabled=")); serial.print(BFS_FLYINGRC_INA226);
+  serial.print(F(" I2C1@0x40 profile=")); serial.print(meterProfileName(s_meter.profile()));
+  serial.print(F(" state=")); serial.print(states[static_cast<unsigned>(s_meter.state())]);
+  serial.print(F(" valid=")); serial.print(s_meter.fresh(now) ? 1 : 0);
+  serial.print(F(" mfg=0x")); serial.print(s_meter.manufacturer(), HEX);
+  serial.print(F(" die=0x")); serial.print(s_meter.die(), HEX);
+  serial.print(F(" cfg=0x")); serial.print(s_meter.config(), HEX);
+  serial.print(F(" period_us=")); serial.print(s_meter.periodUs());
+  serial.print(F(" pending=")); serial.print(s_meter.pending());
+  serial.print(F(" conversions=")); serial.print(s_meter.conversions());
+  serial.print(F(" raw_bus=")); serial.print(s_meter.rawBus());
+  serial.print(F(" raw_shunt=")); serial.print(s_meter.rawShunt());
+  serial.print(F(" samples=")); serial.print(s_meter.samples());
+  serial.print(F(" errors=")); serial.print(s_meter.errors());
+#if BFS_FLYINGRC_INA226
+  serial.print(F(" hal=0x")); serial.print(HAL_I2C_GetState(MagWire.getHandle()), HEX);
+  serial.print(F(" err=0x")); serial.print(s_meter_hal_error, HEX);
+  serial.print(F(" listen_fix=")); serial.print(s_listen_recoveries);
+#endif
+  serial.print(F(" adc_mV=")); serial.print(bat_voltage_mv, 0);
+  if (s_meter.samples()) {
+    serial.print(F(" age_ms=")); serial.print(s_meter.age(now));
+  }
+  if (s_meter.fresh(now)) {
+    serial.print(F(" V=")); serial.print(s_meter.millivolts() / 1000.0f, 3);
+    serial.print(F(" A=")); serial.print(s_meter.amps(), 3);
+    serial.print(F(" W=")); serial.print(s_meter.watts(), 2);
+  }
+  serial.print(F(" mAh=")); serial.print(s_meter.mah(), 2);
+  serial.print(F(" Wh=")); serial.println(s_meter.wh(), 3);
+}
+}  // namespace
+
+flyingrc::BatteryFrame flyingrc::batteryFrame() {
+  return s_meter.frame(millis(), bat_voltage_mv);
+}
+
+flyingrc::CurrentSample flyingrc::latestCurrentSample() {
+  const uint32_t now = millis();
+  CurrentSample out{};
+  out.valid = s_meter.fresh(now);
+  out.amps = s_meter.amps();
+  out.watts = s_meter.watts();
+  out.volts = s_meter.millivolts();
+  out.sequence = s_meter.samples();
+  out.age_ms = s_meter.age(now);
+  return out;
+}
+
 /**
- * @brief 电池电压采样任务 (10Hz)
+ * @brief 电池采样任务 (10Hz)，保留独立 ADC 电压供灯效和遥测回退。
  *
  * 从 ADC_BATT (PC5) 读取电池分压电压，换算为电池真实电压 (mV)。
  * - ADC 16位 (0-65535)，参考 3.3V
@@ -1484,9 +1579,21 @@ void updateBatteryMonitor()
     s_voltage_mv += kBatteryVoltageLpfAlpha * (sample_mv - s_voltage_mv);
   }
   bat_voltage_mv = s_voltage_mv;
+}
 
-  // 电流采样未接入（ADC_CURR 无传感器），保持 0
-  bat_current_ca = 0.0f;
+/**
+ * @brief 高频电流计采样任务（100Hz，仅共轴默认启用）
+ *
+ * 与 10Hz updateBatteryMonitor 解耦：本任务只轮询 INA226；ADC 电压、低压灯与 10Hz
+ * 电压滤波仍由 BattMon 负责。每次 poll 只在新转换就绪时更新样本，未就绪不产生伪积分。
+ * 当前未接入控制；供后续控制环经 latestCurrentSample() 读取稳定时间戳的快照。
+ */
+void updateCurrentMonitor()
+{
+#if BFS_FLYINGRC_INA226
+  BatteryBus bus{MagWire.getHandle()};
+  s_meter.poll(bus, millis(), g_is_unlocked);
+#endif
 }
 
 /**
@@ -2549,8 +2656,9 @@ static void mavlinkSendTelemetry()
                        MAV_SYS_STATUS_SENSOR_GPS |
                        MAV_SYS_STATUS_SENSOR_OPTICAL_FLOW;
 
-    uint16_t vbat_mv = (uint16_t)constrain((float)bat_voltage_mv, 0.0f, 65535.0f);
-    int16_t ibat_ca = -1;     // 电流未知 (cA)
+    const auto battery = flyingrc::batteryFrame();
+    const uint16_t vbat_mv = battery.mv;
+    const int16_t ibat_ca = battery.centi_a;
 
     mavlink_msg_sys_status_pack(1, MAV_COMP_ID_AUTOPILOT1, &msg,
                                 sensors, sensors, sensors,
@@ -2739,13 +2847,14 @@ static void mavlinkSendTelemetry()
   {
     uint16_t voltages[10];
     std::fill_n(voltages, 10, UINT16_MAX);  // ★ 2026-09-01 修复：空槽协议要求 UINT16_MAX（0 会被误读 0V 电芯）
-    voltages[0] = (uint16_t)constrain((float)bat_voltage_mv, 0.0f, 65535.0f); // 真实 ADC（原硬编码 12600）
+    const auto battery = flyingrc::batteryFrame();
+    voltages[0] = battery.mv;
     uint16_t voltages_ext[4] = {0};
 
     mavlink_msg_battery_status_pack(1, MAV_COMP_ID_AUTOPILOT1, &msg,
                                     0, MAV_BATTERY_FUNCTION_ALL,
                                     MAV_BATTERY_TYPE_LIPO, INT16_MAX,
-                                    voltages, -1, -1, -1, -1, 0,
+                                    voltages, battery.centi_a, battery.mah, battery.hectojoules, -1, 0,
                                     MAV_BATTERY_CHARGE_STATE_UNDEFINED,
                                     voltages_ext, 0, 0);
     uint16_t len = mavlink_msg_to_send_buffer(buf, &msg);
@@ -3269,6 +3378,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG]   magcal fit        - 椭球拟合（硬铁+软铁），质量门通过自动应用"));
         serial.println(F("[DBG]   magcal save|load|clear|erase - 标定持久化（内部Flash）/加载/清空"));
         serial.println(F("[DBG]   i2cscan           - I2C 双总线诊断（地址应答 + 空闲电平 + WHO_AM_I）"));
+        serial.println(F("[DBG]   ina226            - 电流计状态，附加 control/fast/normal/smooth 上锁临时切档"));
   serial.println(F("[DBG]   ekfbias           - 陀螺零偏估计与静止零角速度量测统计（漂移根因）"));
         serial.println(F("[DBG]   vars              - 变量上报状态（通用变量注册表，2026-08-10）"));
         serial.println(F("[DBG]   vars list         - 全部注册变量（名称/类型/ID）"));
@@ -3430,6 +3540,21 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         }
         debugMagCalCommand(serial, magArgs);
       }
+      else if (strcmp(line, "ina226") == 0) {
+        debugBatteryMeter(serial);
+      }
+#if BFS_FLYINGRC_INA226
+      else if (strncmp(line,"ina226 ",7)==0) {
+        using Profile = flyingrc::Ina226::Profile;
+        Profile profile;
+        if (!strcmp(line+7,"control")) profile=Profile::Control;
+        else if (!strcmp(line+7,"fast")) profile=Profile::Fast;
+        else if (!strcmp(line+7,"smooth")) profile=Profile::Smooth;
+        else if (!strcmp(line+7,"normal")) profile=Profile::Normal;
+        else { serial.println(F("[DBG] usage: ina226 control|fast|normal|smooth")); return; }
+        serial.println(s_meter.select(profile,g_is_unlocked) ? F("[DBG] ina226 queued (RAM)") : F("[DBG] ina226 denied: armed"));
+      }
+#endif
       else if (strcmp(line, "i2cscan") == 0) {
         if (g_is_unlocked) {
           serial.println(F("[DBG] 已解锁，拒绝执行 i2cscan（保持飞控时序）"));
@@ -3439,8 +3564,12 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         debugI2cScan(serial);
       }
       else if (strcmp(line, "magprobe") == 0) {
+        if (g_is_unlocked) { serial.println(F("[DBG] magprobe denied: armed")); return; }
         // 运行期重新探测磁力计：用于区分「上电时序问题」与「驱动/器件问题」
-        const bool ok = magSensor.begin(&MagWire);
+        const bool ok = magSensor.begin(&magnetometerWire());
+#if defined(ARDUINO_ARCH_STM32)
+        ensureI2cMaster(magnetometerWire());
+#endif
         serial.print(F("[DBG] magprobe ret="));
         serial.print(ok ? 1 : 0);
         serial.print(F(" chip="));
@@ -3448,7 +3577,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       }
       else if (strcmp(line, "ekfbias") == 0) {
         // 陀螺零偏与静止辅助诊断：判「静止零角速度量测有没有真正在工作」。
-        // 判据：fused/attempt 应随静置持续增长（Z 轴高信任）；gbias 模长应逐步收敛；
+        // 判据：fused/attempt 应随静置持续增长（上锁时地垂线高信任）；gbias 模长应逐步收敛；
         //       gyro_consistent=0 说明门控没过（速度/重力模长/角速率/静止帧数任一条不满足）。
         serial.print(F("[DBG] gbias(dps) = ["));
         serial.print(g_nav_gyro_bias_dps[0], 4);
@@ -3589,6 +3718,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         // 任务调度统计（2026-12-05 改为按需采集）：统计默认关闭以省 CPU。
         // 首次执行自动开启并提示，2s 后再执行即可读到完整窗口。
         if (!g_taskProfEnabled) {
+          schedulerStatsReset(); // 排除开机到首次开启之间未采集的时间和启动阶段的合并计数
           g_taskProfEnabled = true;
           serial.println(F("[DBG] 任务统计已开启，2s 后再次执行 tasks 看完整窗口"));
           return;
@@ -3632,6 +3762,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
             serial.println(g_navProfEnabled ? F("on") : F("off"));
           }
         } else if (strncmp(arg, "on", 2) == 0) {
+          if (!g_taskProfEnabled) schedulerStatsReset();
           g_taskProfEnabled = true;
           serial.println(F("[DBG] 任务统计已开启"));
         } else if (strncmp(arg, "off", 3) == 0) {
@@ -4041,6 +4172,8 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(imuFrameUsAvg());
         serial.print(F(" fus_max="));
         serial.print(imuFrameUsMax());
+        serial.print(F(" trim=")); serial.print(imuTrimFrames());
+        serial.print(F(" peak=")); serial.println(imuPeakDepth());
         // ★ 2026-11-09：用探针累计值做窗口差分，算**真实帧率**。
         //   既有 imu rate= 走 sample_count/dt，实测只反映排空调用频率（200Hz），
         //   不反映实际处理帧率——3.2kHz 下会误导判据。
@@ -4083,7 +4216,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(F(" fused="));
         serial.print(baro_aid.fuse_count);
         serial.print(F(" rejected="));
-        serial.println(baro_aid.reject_count);
+        serial.print(baro_aid.reject_count);
+        serial.print(F(" innov_m=")); serial.print(baro_ekf_innovation_m, 3);
+        serial.print(F(" nis_ratio=")); serial.println(baro_ekf_test_ratio, 3);
 
         serial.print(F("[DBG] gnss fix="));
         serial.print(gnss_status.last_obs_fix_type, 0);
@@ -4131,7 +4266,13 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(F(" vel_sig="));
         serial.print(g_ekf_vel_sigma_mps, 2);
         serial.print(F(" tilt_sig="));
-        serial.println(g_nav_tilt_sigma_deg, 2);
+        serial.print(g_nav_tilt_sigma_deg, 2);
+        serial.print(F(" down_rot_sig="));
+        serial.print(nav_ekf.vertical_rotation_sigma_rad() * 57.29578f, 2);
+        serial.print(F(" yaw_sig="));
+        serial.print(nav_ekf.yaw_sigma_rad() * 57.29578f, 2);
+        serial.print(F(" body_xy_sig="));
+        serial.println(nav_ekf.body_xy_sigma_rad() * 57.29578f, 2);
 
         serial.print(F("[DBG] uplink rx="));
         serial.print(g_guidance_rx_frames);
@@ -5040,7 +5181,8 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       else if (strncmp(line, "exit", 4) == 0) {
         serial.println(F("[DBG] Debug mode OFF. Back to telemetry."));
         stopLedDebug();
-        s_dbg_port = &Serial6;   // 退出恢复数传口指针，避免下次数传进 DBG 仍读写 USB
+        // 恢复数传口指针与空闲计时，否则下次从 Serial6 进入 DBG 仍会读写 USB 口导致假死
+        s_dbg_port = &Serial6;
         s_dbg_last_activity_ms = 0;
         anoVarsListCancel();
         dbgMode = false;
@@ -5484,19 +5626,16 @@ static void magCalPrintStats(Uart &serial, const magcal::MagCalStats &st)
  * @brief I2C 总线在线诊断（DBG `i2cscan`）
  * @details 两条总线分别探测 0x08..0x77 的应答，并直接读 GPIOB->IDR 报告空闲电平
  *          （不改引脚模式，避免打断已初始化的 I2C 外设）：
- *            - 磁力计总线 Wire1（SDA=PB7 / SCL=PB6，I2C1）
+ *            - I2C1（SDA=PB7 / SCL=PB6，共轴电流计）
  *            - 气压计总线 IIC2（SDA=PB11 / SCL=PB10，I2C2）
  *          并对磁力计总线上的 0x0E 读 WHO_AM_I(0x00) 确认芯片身份。
- * @note 判据：磁力计接在 I2C1 时，I2C1 应出现 0x0E 且 WHO_AM_I=0x10，
- *          同时 I2C2 只应出现 0x77（DPS310）；两处都有则说明模块仍在 I2C2 上。
+ * @note 磁力计总线由 magnetometerWire() 选择，IST8310 应有 0x0E 且 WHO_AM_I=0x10。
  *          SDA/SCL 空闲恒低说明总线被拉住（供电缺失/线序错/器件损坏）。
  * @note 只读诊断：仅发起地址探测与 GPIO 电平读取，不写任何寄存器、不改配置。
  */
 static void debugI2cScan(Uart &serial)
 {
-    // I2C1（PB7/PB6）为待测总线：用临时 TwoWire 对象探测，扫描完 end() 释放，
-    // 不改动磁力计/气压计正在使用的 IIC2，也不会把 I2C1 长期占为固件总线。
-    // 磁力计总线由 MagWire 常驻持有（I2C1），直接扫描，无需临时对象
+    // 两个总线对象均已初始化，扫描不改变通道分配。
 
     struct BusProbe
     {
@@ -5510,8 +5649,15 @@ static void debugI2cScan(Uart &serial)
         {"I2C2 (SDA=PB11 SCL=PB10)", &IIC2, 11, 10},
     };
 
+    bool ist_present=false;
     for (const BusProbe &b : buses)
     {
+#if defined(ARDUINO_ARCH_STM32)
+        if (!ensureI2cMaster(*b.bus)) {
+            serial.print(b.tag); serial.println(F(" busy, skipped"));
+            continue;
+        }
+#endif
         // 空闲电平：I2C 传输间隙总线释放，外部上拉正常时应为高。
         const uint32_t idr = GPIOB->IDR;
         const uint8_t sda_high = (uint8_t)((idr >> b.sda_bit) & 0x1U);
@@ -5531,6 +5677,7 @@ static void debugI2cScan(Uart &serial)
             b.bus->beginTransmission(addr);
             if (b.bus->endTransmission() == 0U)
             {
+                if (addr==0x0e && b.bus==&magnetometerWire()) ist_present=true;
                 serial.print(F(" 0x"));
                 if (addr < 0x10U)
                 {
@@ -5543,9 +5690,12 @@ static void debugI2cScan(Uart &serial)
         serial.print(F(" (n="));
         serial.print(found);
         serial.println(')');
+#if defined(ARDUINO_ARCH_STM32)
+        ensureI2cMaster(*b.bus);
+#endif
     }
 
-    // 磁力计身份判据：I2C1 上的 0x0E 读 WHO_AM_I(0x00) 期望 0x10。
+    // 只在当前机型选定的磁总线上读 WHO_AM_I(0x00)。
     // 负值表示 I2C 事务失败（-1 写地址 NAK / -2 读长度不符）。
     auto read_reg = [](TwoWire &bus, uint8_t addr, uint8_t reg) -> int
     {
@@ -5561,8 +5711,12 @@ static void debugI2cScan(Uart &serial)
         }
         return (int)bus.read();
     };
-    const int ist_id = read_reg(MagWire, 0x0E, 0x00);
-    serial.print(F("[DBG] whoami IST8310[I2C1 0x0E:0x00]="));
+    // 无应答时不再向缺席器件发送寄存器指针，以免错误回调影响下一次气压采集。
+    const int ist_id = ist_present ? read_reg(magnetometerWire(), 0x0E, 0x00) : -1;
+#if defined(ARDUINO_ARCH_STM32)
+    ensureI2cMaster(magnetometerWire());
+#endif
+    serial.print(BFS_MAG_ON_IIC2 ? F("[DBG] whoami IST8310[I2C2 0x0E:0x00]=") : F("[DBG] whoami IST8310[I2C1 0x0E:0x00]="));
     if (ist_id < 0)
     {
         serial.print(ist_id);
@@ -5573,7 +5727,7 @@ static void debugI2cScan(Uart &serial)
         serial.print((uint8_t)ist_id, HEX);
     }
     serial.println(F(" (expect 0x10)"));
-    serial.println(F("[DBG] i2cscan done. 0x0E=IST8310 0x0D=QMC5883L 0x77=DPS310"));
+    serial.println(F("[DBG] i2cscan done. 0x0E=IST8310 0x0D=QMC5883L 0x77=DPS310 0x40=INA226? (DBG ina226)"));
 }
 
 /**

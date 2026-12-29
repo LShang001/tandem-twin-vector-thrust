@@ -137,9 +137,9 @@ void rcInputBegin()
  */
 void rcInputPoll()
 {
-  const uint32_t now = millis();
   if (s_rc_proto == RcProto::Mavlink)
   {
+    const uint32_t now = millis();
     mavlinkRc.loop(now);
     // ★ 回传必须同协议：ELRS RX 在 MAVLink 模式下只转发 MAVLink 帧，
     //   飞控若继续发 CRSF 遥测帧会被 RX 直接丢弃（遥控器上无数据）。

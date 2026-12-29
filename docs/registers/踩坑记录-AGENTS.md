@@ -531,3 +531,11 @@ MagMeasurementGate 全门控 + MagVectorDetailed + 跳变/多帧门）全面领�
   数字小于默认 65535），绝不能在 setup() 里清——那会抹掉默认成员初值；② 依赖默认初值、
   又参与除法的参数（如 accel_tau_s_）是隐藏雷，清零时序错了就除零；③ 性能 A/B 要在
   收敛+等负载下测，防"坏系统显得快"。
+
+## 2026-12-24 STM32 Arduino 框架追加参数覆盖工程 FPU/优化选项
+
+- **现象**：`platformio.ini` 的 `[env:unignc]` 写了 `-mfpu=fpv5-d16 -O3`，但只读 `compile_commands.json` 或 `pio run -v` 可见实际命令末尾被框架追加 `-mfpu=fpv5-sp-d16 -Os`，工程与项目库全部按单精度 FPU、`-Os` 编译。`navigation_task.cpp.o` 仍有 95 处 `bl __aeabi_dmul` 等软件双精度调用；SWD 实测 `MVFR0=0x10110221`、`CPACR=0x00f00000` 证明 H743 硬件双精度可用，纯属编译选项被覆盖。
+- **修复**：`TandemVec_FCS/tools/fw_machine_flags.py` 作为 `pre:` extra_script 包装 `SCons.Environment.Environment.Append`，对 `stm32h743` 环境把追加的 `-mfpu=fpv5-sp-d16`→`-mfpu=fpv5-d16`、`-Os`→`-O3`（CCFLAGS/CXXFLAGS/CFLAGS/ASFLAGS/LINKFLAGS）。只在 `post:` 里 Replace 当前 env 不够：框架构建器此前已 clone 了 projenv/库环境，实测主工程对象仍是旧标志。改完后必须查 `pio run -v` 和 `.o` 反汇编，不能只看 ini。
+- **效果（共轴 ICM45686，同板断动力静止）**：Navigation 平均 2147→802 µs、GNC 137→约 51–68 µs、`tasks` CPU 49.4%→21% 左右；`navigation_task.cpp.o` 的 `__aeabi_dmul` 归零，最终 ELF 全部软件双精度调用归零。
+- **同时查到的实时性热点**：`Ubx::Pump` 逐字节调用 `micros()` 且 `pumpGnssReceiver()` 主循环无条件调用；`rcInputPoll()` 在 CRSF 分支先读一次无用 `millis()`；`taskExecutor()` 无就绪任务也扫表并读 `micros()`。已分别改为每批一次微秒读取、无字节/无半帧直接返回、把 `millis()` 移入 MAVLink 分支、入口 `s_pending==0` 直接返回。`ImuHealthMonitor` 速率改为 0.5 s 窗口统计，消除单拍 1800 Hz 假值。`isr_empty≈isr_f` 是 3200 Hz 轮询 1600 Hz ODR 的设计余量，不是丢帧。
+- **边界**：定时器/串口中断与空闲轮询不进入 `tasks` 的任务耗时占比；FPU/O3 只做了宿主回归、闭环 SIL 和断动力静止验证，未做带载/系留/飞行中数值一致性；制导私有帧无 CRC 的协议风险仍在，需与上位机同步升级。

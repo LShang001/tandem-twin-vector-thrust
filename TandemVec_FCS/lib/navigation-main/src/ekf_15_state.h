@@ -284,6 +284,7 @@ namespace bfs
       float yaw_meas = 0.0f;
       float yaw_noise = 0.0f;
       bool has_static_gyro_update = false;
+      bool static_gyro_noise_ned = false;
       Eigen::Vector3f static_gyro_meas = Eigen::Vector3f::Zero();
       Eigen::Vector3f static_gyro_noise = Eigen::Vector3f::Zero();
       bool has_baro_altitude_update = false;
@@ -628,12 +629,7 @@ namespace bfs
       p_.block(3, 3, 3, 3) = init_vel_err_std_mps_ * init_vel_err_std_mps_ *
                              Eigen::Matrix<float, 3, 3>::Identity();
 
-      /* 初始水平姿态 (Roll/Pitch) 误差协方差 (由加速度计对准精度决定) */
-      p_.block(6, 6, 2, 2) = init_att_err_std_rad_ * init_att_err_std_rad_ *
-                             Eigen::Matrix<float, 2, 2>::Identity();
-
-      /* 初始航向 (Yaw) 误差协方差 (由磁力计对准精度决定) */
-      p_(8, 8) = init_heading_err_std_rad_ * init_heading_err_std_rad_;
+      // 体系右乘误差的姿态块等初始对准完成后再投影，其他交叉项已由 setZero 清空。
 
       /* 初始加速度零偏误差协方差 */
       p_.block(9, 9, 3, 3) = init_accel_bias_std_mps2_ *
@@ -715,6 +711,12 @@ namespace bfs
        */
       // 初始化阶段就把姿态矩阵缓存下来，后续传播可以直接复用上一时刻结果。
       t_b2ned = quat2dcm(quat_).transpose();
+      // @formula Pβ = Cᵀ diag(σ²_t,σ²_t,σ²_h) C，C 将 FRD 小转角变换到 NED。
+      // @ref MOD-002 §3；REF-121 §2.2.1，协方差的线性变换。
+      const float vt = init_att_err_std_rad_ * init_att_err_std_rad_;
+      const float vh = init_heading_err_std_rad_ * init_heading_err_std_rad_;
+      const Eigen::Vector3f down = t_b2ned.row(2).transpose();
+      p_.block<3, 3>(6, 6) = vt * Eigen::Matrix3f::Identity() + (vh - vt) * (down * down.transpose());
       const Eigen::Vector3f nav_frame_rate_ned =
           earthrate(safe_lla(0), bfs::AngPosUnit::RAD).cast<float>() +
           navrate(safe_ned_vel.cast<double>(), safe_lla, bfs::AngPosUnit::RAD)
@@ -1601,7 +1603,8 @@ namespace bfs
 
     MeasurementUpdateResult MeasurementUpdateStaticGyroDetailed(
         const Eigen::Vector3f &measured_gyro_radps,
-        const Eigen::Vector3f &gyro_noise_radps)
+        const Eigen::Vector3f &gyro_noise_radps,
+        const bool noise_in_ned = false)
     {
       MeasurementUpdateResult result;
       if (!IsFiniteVector(measured_gyro_radps) ||
@@ -1610,10 +1613,10 @@ namespace bfs
         return result;
       }
       result.input_valid = true;
-      result = ApplyStaticGyroUpdateDetailed(measured_gyro_radps, gyro_noise_radps);
+      result = ApplyStaticGyroUpdateDetailed(measured_gyro_radps, gyro_noise_radps, noise_in_ned);
       if (result.fused)
       {
-        RecordStaticGyroUpdateOnLatestSnapshot(measured_gyro_radps, gyro_noise_radps);
+        RecordStaticGyroUpdateOnLatestSnapshot(measured_gyro_radps, gyro_noise_radps, noise_in_ned);
       }
       return result;
     }
@@ -1692,11 +1695,10 @@ namespace bfs
      *
      * 后续接 EKF-GSF yaw、双天线航向或磁航向时，上层可以直接用该结果统计航向
      * 观测的接受率、残差和门控比。
-     * @formula y = Wrap(z − ψ)，H = C^b_n 的第三行（真航向轴在体系的分量），
-     *          S = P(8,8)+R，NIS 门限 12，残差门限 1.0 rad
+     * @formula y = Wrap(z − ψ)，Hβ = [0,C_Dy,C_Dz]/cos²θ，C 为体系到 NED 的旋转矩阵，
+     *          S = Hβ Pβ Hβᵀ+R，NIS 门限 12，残差门限 1.0 rad
      * @ref REF-120 §9.8.2 (9.8.13) p.317–322；REF-121 §7.3.1 p.255–259
-     * @note H 取 t_b2ned(2,:) 而非 [0,0,1]：大俯仰（VTOL 悬停/过渡）时真航向轴
-     *       接近机体 x 轴，不投影会把航向修正错误注入横滚（2026-08-12 审查修复）。
+     * @note 量测为机体前向轴的水平方位，投影长度平方低于 1e-6 时拒绝该标量更新。
      * @test test_host/test_ekf_15state.cpp T8；test_ekf_bias_static.cpp
      */
     MeasurementUpdateResult MeasurementUpdateYawDetailed(
@@ -1897,11 +1899,40 @@ namespace bfs
       EnsureEulerAnglesUpToDate();
       return ins_ypr_rad_(0);
     }
-    // 航向估计的 1σ 不确定度 [rad]（P(8,8) 的对角元）；供上层做
-    // “航向不可观时禁止水平位置保持”的协方差门控。
+    // @formula Var(aᵀδβᵇ) = aᵀ Pβ a。保留非对角项，避免从大方差中相减求小量。
+    // @ref MOD-002 §3；REF-121 §2.2.1。无效输入不得经 fmax(NaN,0) 变为零风险。
+    inline float attitude_variance(const Eigen::Vector3f &a) const
+    {
+      const float v = a.dot(p_.block<3, 3>(6, 6) * a);
+      return std::isfinite(v) && v >= -1e-6f ? std::fmax(v, 0.0f) : std::numeric_limits<float>::infinity();
+    }
+    // @formula ψ=atan2(C_E,x, C_N,x)，体系右扰动导数 [0, C_Dy, C_Dz]/cos²θ。
+    // @ref MOD-002 §3，3-2-1 欧拉角。前向水平投影消失时航向无定义。
+    inline bool yaw_jacobian(Eigen::Vector3f &h) const
+    {
+      const float y = t_b2ned(2, 1), z = t_b2ned(2, 2);
+      const float horizontal_sq = y*y + z*z;
+      if (!std::isfinite(horizontal_sq) || horizontal_sq < 1e-6f) return false;
+      h = Eigen::Vector3f(0.0f, y / horizontal_sq, z / horizontal_sq);
+      return true;
+    }
+    // 欧拉航向局部线性 1σ；奇异姿态返回 π，供上层有限值失效判断。
     inline float yaw_sigma_rad() const
     {
-      return std::sqrt(std::fmax(p_(8, 8), 0.0f));
+      Eigen::Vector3f h;
+      if (!yaw_jacobian(h)) return 3.14159265f;
+      const float var = attitude_variance(h);
+      return std::isfinite(var) ? std::sqrt(var) : 3.14159265f;
+    }
+    inline float vertical_rotation_sigma_rad() const
+    {
+      return std::sqrt(attitude_variance(t_b2ned.row(2).transpose()));
+    }
+    // 原地面就绪检查依赖的机体 XY 合成量，单独保留，不用它解释水平姿态。
+    inline float body_xy_sigma_rad() const
+    {
+      const float v = p_(6, 6) + p_(7, 7);
+      return std::isfinite(v) && v >= 0.0f ? std::sqrt(v) : std::numeric_limits<float>::infinity();
     }
     inline float pitch_rad() const
     {
@@ -1916,10 +1947,13 @@ namespace bfs
     inline Eigen::Vector3d lla_rad_m() const { return ins_lla_rad_m_; }
     // 直接获取 EKF 估计的四元数姿态 (FRD 机体系 → NED 导航系)
     inline Eigen::Quaternionf quat() const { return quat_; }
-    // 水平姿态（roll/pitch）1σ，供磁矢量门控在过渡/大倾斜期判断倾角补偿可信度。
+    // @formula σ²_tilt = (C Pβ Cᵀ)NN + (C Pβ Cᵀ)EE。只计改变重力方向的两个误差分量。
+    // @ref MOD-002 §3；REF-121 §2.2.1。即使 θ=±90° 仍有定义。
     inline float tilt_sigma_rad() const
     {
-      return std::sqrt(std::fmax(p_(6, 6) + p_(7, 7), 0.0f));
+      if (!(t_b2ned.row(2).squaredNorm() > 0.99f)) return std::numeric_limits<float>::infinity();
+      return std::sqrt(attitude_variance(t_b2ned.row(0).transpose()) +
+                       attitude_variance(t_b2ned.row(1).transpose()));
     }
     // 陀螺零偏三轴合成 1σ（rad/s），供无参考漂移预算：(||bg||+k·σ_b)×t。
     // 无 GNSS 时零偏不可观，σ_b 只按随机游走增长，正是预算需要的保守量。
@@ -4211,7 +4245,8 @@ namespace bfs
 
     MeasurementUpdateResult ApplyStaticGyroUpdateDetailed(
         const Eigen::Vector3f &measured_gyro_radps,
-        const Eigen::Vector3f &gyro_noise_radps)
+        const Eigen::Vector3f &gyro_noise_radps,
+        const bool noise_in_ned = false)
     {
       MeasurementUpdateResult result;
       result.input_valid = true;
@@ -4248,7 +4283,14 @@ namespace bfs
           ClampStaticGyroNoiseStd(gyro_noise_radps);
       const Eigen::Matrix3f r_gyro =
           safe_gyro_noise_radps.array().square().matrix().asDiagonal();
-      Eigen::Matrix3f s_gyro = p_.block<3, 3>(12, 12) + r_gyro;
+      // @formula z=C(ω−ω̂)，H_bg=C，S=C P_bg Cᵀ+R，K=P_bg Cᵀ S⁻¹。
+      // @ref MOD-002 §3；REF-121 §2.2.1。将残差转进量测坐标，避免在单精度下
+      // 旋转强各向异性 R 再求逆造成小特征值精度损失。默认接口仍接受机体系噪声。
+      const Eigen::Matrix3f h_bg = noise_in_ned ? t_b2ned : Eigen::Matrix3f::Identity();
+      const Eigen::Vector3f residual = h_bg * gyro_residual_body;
+      const Eigen::Matrix3f p_bg = p_.block<3, 3>(12, 12);
+      const Eigen::Matrix3f ph = p_bg * h_bg.transpose();
+      const Eigen::Matrix3f s_gyro = h_bg * ph + r_gyro;
       Eigen::Matrix3f s_gyro_inv;
       if (!InvertSymmetricPositiveDefiniteMatrix(s_gyro, &s_gyro_inv))
       {
@@ -4256,7 +4298,7 @@ namespace bfs
         return result;
       }
       const Eigen::Matrix<float, 1, 1> nis_gyro =
-          gyro_residual_body.transpose() * s_gyro_inv * gyro_residual_body;
+          residual.transpose() * s_gyro_inv * residual;
       result.test_ratio = std::isfinite(nis_gyro(0, 0))
                               ? nis_gyro(0, 0) / STATIC_GYRO_NIS_REJECT_THRESHOLD
                               : 0.0f;
@@ -4278,14 +4320,13 @@ namespace bfs
        * @ref REF-121 §8.2.3 p.291（间接法阻尼/校正必须区分状态通道，避免伪观测）；
        *      REF-121 §7.3.1 p.255–259（量测有效性）
        */
-      const Eigen::Matrix3f p_bg = p_.block<3, 3>(12, 12);
-      const Eigen::Matrix3f k_bg = p_bg * s_gyro_inv;
-      gyro_bias_radps_ += k_bg * gyro_residual_body;
-      const Eigen::Matrix3f identity3 = Eigen::Matrix3f::Identity();
+      const Eigen::Matrix3f k_bg = ph * s_gyro_inv;
+      gyro_bias_radps_ += k_bg * residual;
+      const Eigen::Matrix3f correction = Eigen::Matrix3f::Identity() - k_bg * h_bg;
       const Eigen::Matrix3f p_bg_updated =
-          (identity3 - k_bg) * p_bg * (identity3 - k_bg).transpose() +
+          correction * p_bg * correction.transpose() +
           k_bg * r_gyro * k_bg.transpose();
-      p_.block<12, 3>(0, 12) *= (identity3 - k_bg).transpose();
+      p_.block<12, 3>(0, 12) *= correction.transpose();
       p_.block<3, 12>(12, 0) = p_.block<12, 3>(0, 12).transpose();
       p_.block<3, 3>(12, 12) = p_bg_updated;
       StabilizeCovarianceAfterStaticAidUpdate();
@@ -4395,6 +4436,8 @@ namespace bfs
       MeasurementUpdateResult result;
       result.input_valid = true;
       result.attempted = true;
+      Eigen::Vector3f h_body;
+      if (!yaw_jacobian(h_body)) return result;
       float y = WrapAngleRad(measured_yaw_rad - yaw_rad());
       result.innovation_norm = std::fabs(y);
       if (std::fabs(y) > YAW_RESIDUAL_REJECT_RAD)
@@ -4404,7 +4447,10 @@ namespace bfs
       }
       const float safe_measurement_noise_rad = ClampMeasurementNoiseStd(measurement_noise_rad);
       float r = safe_measurement_noise_rad * safe_measurement_noise_rad;
-      float s = p_(8, 8) + r;
+      // @formula S=H P Hᵀ+R，与下方增益、Joseph 更新共用欧拉航向雅可比。
+      // @ref REF-121 §2.2.1；MOD-002 §3。
+      float s = attitude_variance(h_body) + r;
+      if (!std::isfinite(s)) return result;
       if (s < 1e-6f)
         s = 1e-6f;
       const float nis_yaw = y * y / s;
@@ -4418,18 +4464,7 @@ namespace bfs
       }
 
       Eigen::Matrix<float, 1, 15> h_yaw = Eigen::Matrix<float, 1, 15>::Zero();
-      /*
-       * ★ 2026-08-12 审查修复：标量航向观测的是"真航向"（世界垂直轴），
-       * 其误差在机体系的分量 = C_b^n 第三行（t_b2ned = C_b^n，NED 地轴在机体系的分量）。
-       * 水平时 C_b^n(2,:) = [0,0,1] 退化为仅观测 δβ_z（与原实现一致）；
-       * 大俯仰（VTOL 悬停/过渡，θ→90°）时真航向轴接近机体 x 轴，若不投影，
-       * 航向修正会被错误注入横滚轴（有效 yaw 修正降至 ~sin(θ) 且引入额外 roll 变化）。
-       * 推导：欧拉 yaw 旋转轴 = NED z，其在机体系 = C_n^b e_z = C_b^n(2,:)^T，
-       * 故 δψ = C_b^n(2,:) · δβ^b。
-       */
-      h_yaw(0, 6) = t_b2ned(2, 0);
-      h_yaw(0, 7) = t_b2ned(2, 1);
-      h_yaw(0, 8) = t_b2ned(2, 2);
+      h_yaw.block<1, 3>(0, 6) = h_body.transpose();
       Eigen::Matrix<float, 15, 1> k = p_ * h_yaw.transpose() / s;
       Eigen::Matrix<float, 15, 15> identity = Eigen::Matrix<float, 15, 15>::Identity();
       p_ = (identity - k * h_yaw) * p_ * (identity - k * h_yaw).transpose() +
@@ -4716,7 +4751,8 @@ namespace bfs
     }
 
     void RecordStaticGyroUpdateOnLatestSnapshot(const Eigen::Vector3f &measured_gyro_radps,
-                                                const Eigen::Vector3f &gyro_noise_radps)
+                                                const Eigen::Vector3f &gyro_noise_radps,
+                                                const bool noise_in_ned)
     {
       const int idx = LatestSnapshotIndex();
       if (idx < 0)
@@ -4726,6 +4762,7 @@ namespace bfs
       state_buffer_[idx].has_static_gyro_update = true;
       state_buffer_[idx].static_gyro_meas = measured_gyro_radps;
       state_buffer_[idx].static_gyro_noise = gyro_noise_radps;
+      state_buffer_[idx].static_gyro_noise_ned = noise_in_ned;
       OverwriteSnapshotState(idx);
     }
 
@@ -4776,6 +4813,7 @@ namespace bfs
       dst->has_static_gyro_update = src.has_static_gyro_update;
       dst->static_gyro_meas = src.static_gyro_meas;
       dst->static_gyro_noise = src.static_gyro_noise;
+      dst->static_gyro_noise_ned = src.static_gyro_noise_ned;
       dst->has_baro_altitude_update = src.has_baro_altitude_update;
       dst->baro_altitude_m = src.baro_altitude_m;
       dst->baro_noise_std_m = src.baro_noise_std_m;
@@ -4800,7 +4838,8 @@ namespace bfs
       }
       if (snapshot.has_static_gyro_update)
       {
-        ApplyStaticGyroUpdate(snapshot.static_gyro_meas, snapshot.static_gyro_noise);
+        ApplyStaticGyroUpdateDetailed(snapshot.static_gyro_meas, snapshot.static_gyro_noise,
+                                      snapshot.static_gyro_noise_ned);
       }
       if (snapshot.has_velocity_update)
       {
@@ -5342,7 +5381,7 @@ namespace bfs
 
     /* 机体系→NED 系方向余弦矩阵的转置 (= DCM 的转置 = NED→机体系旋转矩阵)。
        在 Initialize() 和每次姿态更新后同步刷新，传播中直接复用避免重复 quat2dcm()。 */
-    Eigen::Matrix3f t_b2ned;
+    Eigen::Matrix3f t_b2ned = Eigen::Matrix3f::Zero();
 
     /* EKF 估计的加速度计零偏 (m/s²)，持续被 ZUPT/GNSS 量测修正。
        传播时从原始加速度读数中扣除，使比力输入为"去偏后"的物理量。 */

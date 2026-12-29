@@ -60,8 +60,8 @@ const int LED_green = PE5;  // 绿色LED: 系统运行/任务心跳
 const int ignition = PE6;   // 点火控制: MOS管高电平触发
 
 // --- 2.5 总线引脚与对象 ---
-// 磁力计 I2C1（PB7/PB6）、气压计 I2C2（PB11/PB10），两条总线独立（2026-11-17 实测）。
-TwoWire MagWire(MAG_SDA_PIN, MAG_SCL_PIN); // 自定义 I2C 总线（磁力计）
+// 两条物理总线各一个实例。磁力计由 magnetometerWire() 按机型选择。
+TwoWire MagWire(PB7, PB6);  // I2C1，共轴专供 INA226
 TwoWire IIC2(BARO_SDA_PIN, BARO_SCL_PIN);  // 自定义 I2C 总线（气压计）
 
 // SPI引脚定义 (板载IMU)
@@ -545,9 +545,8 @@ float receivedP1 = 0.0f;                           // 接收的氧压P1数据 (M
 float receivedP2 = 0.0f;                           // 接收的氧压P2数据 (MPa)
 float receivedValveControl = 0.0f;                 // 接收的阀门控制量
 
-// 电池电压/电流监测（ADC_BATT PC5 采样）
+// 电池电压（ADC_BATT PC5 采样），独立于外置电流计。
 volatile float bat_voltage_mv = 0.0f;              // 电池电压 (mV)
-volatile float bat_current_ca = 0.0f;              // 电池电流 (0.1A)
 
 // τm 一阶观测器转速估计（flight_control.cpp mix 层更新，2026-08-10 暴露为全局
 // 供 AnoVars 通用变量上报——观测值 = 实际转速实时估计，调差速增益调试神器）

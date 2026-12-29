@@ -22,6 +22,14 @@
 #pragma once
 #include "state_data.h"
 
+#ifndef BFS_FLYINGRC_INA226
+#if defined(ARDUINO_ARCH_STM32) && defined(BFS_COAXIAL_VTVL)
+#define BFS_FLYINGRC_INA226 1
+#else
+#define BFS_FLYINGRC_INA226 0
+#endif
+#endif
+
 /**
  * @brief 查询当前是否允许周期打印任务统计
  *
@@ -129,9 +137,12 @@ void handleCrsf();
  * @brief 电池电压采样任务 (10Hz)
  *
  * 从 ADC_BATT (PC5) 读取电池分压电压并换算为真实电压。
- * 输出全局量 bat_voltage_mv，供 ELRS / AnoCom 遥测共用。
+ * 更新独立 ADC 电压和 FlyingRC INA226，遥测发送时按样本年龄选择数据源。
  */
 void updateBatteryMonitor();
+
+/// 高频电流计采样任务（共轴默认 200 Hz）：只轮询 INA226，不改 10 Hz 的 ADC 电压滤波。
+void updateCurrentMonitor();
 
 /**
  * @brief Serial8 调试遥测任务 (200Hz)

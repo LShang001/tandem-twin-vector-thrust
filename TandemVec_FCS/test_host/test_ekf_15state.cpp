@@ -69,6 +69,80 @@ static Ekf15State makeInit()
 
 int main()
 {
+  // 将同一个 NED 协方差旋转到任意机体系。交叉项不能被当成零。
+  {
+    bool invariant = true, jacobian_ok = true, singular_ok = true, nis_ok = true;
+    const Eigen::Vector3f variance(0.0001f, 0.0004f, 2.25f);
+    for (double pitch : {0.0, 35.0, -65.0, 89.0, -89.0, 90.0, -90.0}) {
+      for (double roll : {0.0, 0.83, -1.7}) {
+        Ekf15State e = makeInit();
+        const Eigen::Quaterniond q = Eigen::AngleAxisd(0.7,Eigen::Vector3d::UnitZ()) *
+            Eigen::AngleAxisd(pitch*M_PI/180.0,Eigen::Vector3d::UnitY()) *
+            Eigen::AngleAxisd(roll,Eigen::Vector3d::UnitX());
+        e.set_quaternion_for_test(q.cast<float>());
+        const Eigen::Matrix3f c = q.toRotationMatrix().cast<float>();
+        const Eigen::Matrix3f p = c.transpose()*variance.asDiagonal()*c;
+        for (int i=0;i<3;++i) for(int j=i;j<3;++j) e.set_covariance_for_test(6+i,6+j,p(i,j));
+        invariant &= std::abs(e.tilt_sigma_rad()-std::sqrt(0.0005f)) < 1e-5f &&
+                     std::abs(e.vertical_rotation_sigma_rad()-1.5f) < 2e-6f;
+        Eigen::Vector3f h;
+        if (std::abs(pitch)==90.0) {
+          singular_ok &= !e.yaw_jacobian(h) && std::isfinite(e.pitch_rad()) &&
+                         !e.MeasurementUpdateYawDetailed(0.0f,0.1f).fused && e.yaw_sigma_rad()>3;
+          continue;
+        }
+        if (!e.yaw_jacobian(h)) { jacobian_ok=false; continue; }
+        // 双精度中心差分直接扰动机体系四元数，以前向轴在水平面的方位为真值。
+        for (int i=0;i<3;++i) {
+          auto heading = [&](double eps) {
+            const Eigen::Vector3d f=(q*Eigen::AngleAxisd(eps,Eigen::Vector3d::Unit(i)))*Eigen::Vector3d::UnitX();
+            return std::atan2(f.y(),f.x());
+          };
+          const double ref=(heading(1e-7)-heading(-1e-7))/2e-7;
+          jacobian_ok &= std::abs(h(i)-ref)<0.001;
+        }
+        const float v=h.dot(p*h);
+        const auto r=e.MeasurementUpdateYawDetailed(e.yaw_rad()+0.025f,0.1f);
+        nis_ok &= r.fused && e.covariance_is_healthy() &&
+                  std::abs(r.test_ratio-0.025f*0.025f/((v+0.01f)*12.0f))<1e-7f &&
+                  std::abs(e.yaw_sigma_rad()*e.yaw_sigma_rad()-v*0.01f/(v+0.01f))<0.0007f;
+      }
+    }
+    CHECK("姿态投影：倾斜与绕地垂线方差旋转不变",invariant);
+    CHECK("欧拉航向：机体系雅可比与中心差分一致",jacobian_ok);
+    CHECK("竖直姿态：倾角有限且拒绝未定义的标量航向",singular_ok);
+    CHECK("航向更新：后验投影方差与标量解析解一致",nis_ok);
+  }
+  {
+    // 静止对准时令加速度计指向斜置的当地天向。无零偏陀螺仅量得地球转速。
+    bool prior=true, projected=true, legacy=true;
+    for (double pitch : {0.0,0.62,-1.55334,1.55334}) {
+      Ekf15State e;
+      const Eigen::Quaternionf q=Eigen::AngleAxisf(float(pitch),Eigen::Vector3f::UnitY()) *
+          Eigen::AngleAxisf(0.84f,Eigen::Vector3f::UnitX());
+      const Eigen::Vector3f down = q.conjugate()*Eigen::Vector3f::UnitZ();
+      e.init_att_err_std_rad(0.08f); e.init_heading_err_std_rad(0.2f);
+      e.init_gyro_bias_std_radps(0.007f);
+      e.Initialize(-9.793f*down,Eigen::Vector3f::Zero(),Eigen::Vector3f::UnitX(),
+                   Eigen::Vector3f::Zero(),kLla);
+      prior &= std::abs(e.tilt_sigma_rad()-0.08f*std::sqrt(2.0f))<1e-5f &&
+               std::abs(e.vertical_rotation_sigma_rad()-0.2f)<1e-5f;
+      const auto before=e.quat();
+      const Eigen::Vector3f initial_bias=e.gyro_bias_radps();
+      const Eigen::Vector3f d=before.conjugate()*Eigen::Vector3f::UnitZ();
+      const Eigen::Vector3f noise(1,1,0.0005f);
+      auto original=e;
+      const auto r=e.MeasurementUpdateStaticGyroDetailed(0.001f*d,noise,true);
+      const Eigen::Vector3f diff=e.gyro_bias_radps()-initial_bias;
+      projected &= r.fused && diff.dot(d)>0.00098f && diff.cross(d).norm()<1e-7f &&
+                   e.quat().coeffs()==before.coeffs() && e.covariance_is_healthy();
+      const auto b=original.MeasurementUpdateStaticGyroDetailed(Eigen::Vector3f(0,0,0.001f),noise);
+      legacy &= b.fused && (original.gyro_bias_radps()-initial_bias).z()>0.00098f;
+    }
+    CHECK("初始姿态块：斜置和侧放保持相同水平与竖轴先验",prior);
+    CHECK("上锁静止：沿地垂线校正零偏，不直接修改四元数",projected);
+    CHECK("原静止陀螺接口仍按机体轴解释噪声",legacy);
+  }
   // ---- T1 初始化：姿态水平、速度零、位置正确 ----
   {
     Ekf15State ekf = makeInit();
@@ -959,5 +1033,3 @@ int main()
   std::printf("\n=== 结果: %d 通过, %d 失败 ===\n", g_pass, g_fail);
   return g_fail == 0 ? 0 : 1;
 }
-
-

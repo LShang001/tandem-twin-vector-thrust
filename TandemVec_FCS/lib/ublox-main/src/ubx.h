@@ -154,6 +154,9 @@ namespace bfs
     // 解析和统计继续运行，按调用方选择是否将完整历元交给导航消费。
     enum class EpochOutput { Queue, Discard };
     bool Pump(size_t max_bytes, uint32_t receive_time_us, EpochOutput output);
+    // 是否仍有需要 Pump 推进的工作：未完成的 UBX 半帧（50ms 超时复位），或已收到
+    // 完整 NMEA 快照但尚未合成历元。为 false 且串口无字节时可跳过空转调用。
+    bool HasPendingOutput() const;
     /* 从固定队列取出最早的一帧完整 epoch；队列空或入参为空时返回 false。 */
     bool PopEpoch(UbxEpoch *epoch);
     // 切换消费来源时丢弃积压历元，保留解析上下文与累计诊断。

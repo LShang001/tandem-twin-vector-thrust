@@ -276,6 +276,10 @@ namespace bfs
     // 协议分派（2026-08-09 双协议）：kNmea 跳过 UBX 状态机，kUbx 跳过 NMEA，kAuto 双流并行。
     const bool ubx_enabled = (protocol_ != GpsProtocol::kNmea);
     const bool nmea_enabled = (protocol_ != GpsProtocol::kUbx);
+    // 一次 Pump 批次只读一次硬件时基：无字节/无半帧时由调用方直接跳过，
+    // 有字节时同一批次共用时间戳，避免高波特率下逐字节调用昂贵的 micros()。
+    uint32_t batch_us = 0U;
+    bool batch_time_valid = false;
     while (bus_->available() &&
            (max_bytes == 0U ||
             (rx_byte_count_ - before_bytes) < max_bytes))
@@ -286,8 +290,13 @@ namespace bfs
         break;  // 读到 -1：当前无更多可读字节
       }
       const uint8_t b = static_cast<uint8_t>(raw_byte);
+      if (!batch_time_valid)
+      {
+        batch_us = micros();
+        batch_time_valid = true;
+      }
       rx_byte_count_++;
-      last_rx_byte_us_ = micros();
+      last_rx_byte_us_ = batch_us;
       const bool ubx_idle_before = (parser_state_ == 0);
       if (ubx_enabled)
       {
@@ -296,7 +305,7 @@ namespace bfs
           if (HandleValidMessage(queue_output))
           {
             nmea_ubx_seen_ = true;      // kAuto 闸门：标记见过 UBX epoch
-            last_ubx_epoch_us_ = micros();  // 记录最近 UBX epoch 时刻
+            last_ubx_epoch_us_ = batch_us;  // 记录最近 UBX epoch 时刻（批次入口时基）
           }
         }
       }
@@ -317,6 +326,33 @@ namespace bfs
       TryPushNmeaEpoch(queue_output);
     }
     return queued_epoch_count_ != before_count;  // 本次是否至少入队了一个新 epoch
+  }
+
+  bool Ubx::HasPendingOutput() const
+  {
+    if (parser_state_ > 0U)
+    {
+      return true;  // UBX 半帧：仍需 Pump 检查 50ms 超时
+    }
+    if (protocol_ == GpsProtocol::kUbx || !nmea_snapshot_valid_ ||
+        !nmea_snapshot_alt_valid_)
+    {
+      return false;
+    }
+    if (nmea_snapshot_tow_ms_ / 1000U == nmea_last_fused_tow_ms_ / 1000U)
+    {
+      return false;  // 本快照已按秒去重
+    }
+    if (millis() - nmea_last_fix_ms_ > nmea_fix_timeout_ms_)
+    {
+      return false;  // NMEA 快照已过期
+    }
+    if (nmea_snapshot_pos_tow_ms_ != 0U &&
+        (nmea_snapshot_tow_ms_ - nmea_snapshot_pos_tow_ms_) > 2000U)
+    {
+      return false;  // 位置已过期
+    }
+    return true;  // 可能受 800ms 合成节流限制，交由 Ubx::TryPushNmeaEpoch 决定
   }
 
   // 从环形队列取出最早的一帧 epoch（FIFO）。队列空或入参为空返回 false。
