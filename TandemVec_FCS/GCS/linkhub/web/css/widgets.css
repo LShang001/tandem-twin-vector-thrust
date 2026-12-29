@@ -251,5 +251,15 @@
 .intrinsic-content { display:flow-root; min-width:0; }
 .intrinsic-content > :last-child { margin-bottom:0; }
 .widget[data-id="record"] .intrinsic-content .table-wrap { max-height:none !important; }
+.rec-review :is(input,select){flex:1 1 130px;min-width:0;max-width:100%}
+.rec-review [data-k=review]{color:var(--cyan);min-width:104px}
+.rec-list table{min-width:0;width:100%;table-layout:fixed}
+.rec-list :is(th,td):first-child{width:38px;text-align:center}
+.rec-list :is(th,td):nth-child(2){white-space:normal;overflow-wrap:anywhere}
+.rec-list :is(th,td):nth-child(3){width:80px}
+.rec-list :is(th,td):last-child{width:122px;white-space:normal}
+.rec-list input[type=radio]{width:18px;height:18px;accent-color:var(--cyan)}
+@media(pointer:coarse){.rec-review>*{min-height:44px}.rec-list .mini{min-height:40px}}
+@media(max-width:520px){.rec-list :is(th,td):nth-child(3){display:none}}
 .widget[data-id="device"] .intrinsic-content .toolbar,
 .widget[data-id="stats"] .intrinsic-content .toolbar { margin-bottom:5px; }
