@@ -497,9 +497,10 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
   // 仅 UART6。无周期下行，板端不等待串口；收不到回执时地面端必须停止续租。
   if (funcCode==mission::kRequest) {
     uint8_t reply[mission::kReplyBytes];
-    if (s_ano_port==&AnoCom && Serial6.availableForWrite()>=mission::kReplyBytes+8 &&
-        mission::exchange(mission::controller(),millis(),data,len,reply))
-      AnoCom.sendData(dst,mission::kResponse,reply,sizeof(reply));
+    if (s_ano_port==&AnoCom && Serial6.availableForWrite()>=mission::kReplyBytes+8) {
+      const uint8_t bytes=mission::exchange(mission::controller(),millis(),data,len,reply);
+      if (bytes) AnoCom.sendData(dst,mission::kResponse,reply,bytes);
+    }
     return;
   }
 #endif

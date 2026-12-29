@@ -43,7 +43,10 @@ TELEMETRY_FIELDS = {
     0xe3: 'dev_id hw_ver sw_ver bl_ver pt_ver',
     0xf7: ('mission_phase mission_reason mission_index mission_count mission_result '
            'mission_position_n_m mission_position_e_m mission_position_up_m '
-           'mission_target_n_m mission_target_e_m mission_target_up_m'),
+           'mission_target_n_m mission_target_e_m mission_target_up_m '
+           'mission_home_status mission_rtl mission_rtl_step mission_rtl_count '
+           'mission_home_distance mission_launch_alt mission_home_n_m mission_home_e_m mission_home_up_m '
+           'mission_destination_n_m mission_destination_e_m mission_destination_up_m'),
 }
 TELEMETRY_TOPICS = tuple(f'linkhub_{code:02x}' for code in TELEMETRY_FIELDS)
 REPLAY_TOPICS = TELEMETRY_TOPICS + (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',

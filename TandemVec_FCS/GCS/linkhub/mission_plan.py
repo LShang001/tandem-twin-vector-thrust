@@ -66,25 +66,39 @@ def _path(a, b, zones, detour):
     raise ValueError('在 30 m 范围内找不到满足余量的绕行路线')
 
 
-def plan(spec: dict) -> dict:
-    if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour', 'anchor'}:
-        raise ValueError('航线字段不受支持')
-    if 'anchor' in spec:
-        a=spec['anchor']
-        number(a,'lat',-84,84,10**7)
-        number(a,'lon',-179.99,179.99,10**7)
-        number(a,'alt',2,30)
-    points, obstacles, detour = spec.get('points'), spec.get('zones', []), spec.get('detour', True)
-    if type(points) is not list or not 1 <= len(points) <= 128:
-        raise ValueError('需要 1 至 128 个航点')
-    if type(obstacles) is not list or len(obstacles) > 4 or type(detour) is not bool:
-        raise ValueError('最多 4 个圆形禁入区，绕行开关须为布尔值')
+def checked_zones(obstacles):
+    if type(obstacles) is not list or len(obstacles) > 4:
+        raise ValueError('最多 4 个圆形禁入区')
     zones = []
     for z in obstacles:
         zone = number(z, 'n', -40, 40), number(z, 'e', -40, 40), number(z, 'radius', .5, 15)
         if math.hypot(*zone[:2]) > 40:
             raise ValueError('禁入区中心距悬停原点超过 40 m')
         zones.append(zone)
+    return zones
+
+
+def encode_return(zones):
+    """返航报文只含禁区。HOME、返航高度和实际路径均由飞控决定。"""
+    obstacles = checked_zones(zones)
+    return bytes([0, len(obstacles)]) + b''.join(
+        struct.pack('<hhH', *(round(v*100) for v in c)) for c in obstacles)
+
+
+def plan(spec: dict) -> dict:
+    if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour', 'anchor', 'return_home'}:
+        raise ValueError('航线字段不受支持')
+    if 'anchor' in spec:
+        a=spec['anchor']
+        number(a,'lat',-84,84,10**7)
+        number(a,'lon',-179.99,179.99,10**7)
+        number(a,'alt',2,30)
+    points, detour = spec.get('points'), spec.get('detour', True)
+    if type(points) is not list or not 1 <= len(points) <= 128:
+        raise ValueError('需要 1 至 128 个航点')
+    if type(detour) is not bool or type(spec.get('return_home', False)) is not bool:
+        raise ValueError('绕行和结束返航开关须为布尔值')
+    zones = checked_zones(spec.get('zones', []))
     start = (0., 0., 0.)
     route, length, duration = [], 0., 0.
     for i, p in enumerate(points, 1):

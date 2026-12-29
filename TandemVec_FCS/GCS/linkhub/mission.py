@@ -19,11 +19,12 @@ import time
 
 import anocom
 from . import twin_sil
-from .mission_plan import encode_plan
+from .mission_plan import encode_plan, encode_return
 
 OPS = ('query', 'start', 'beat', 'pause', 'resume', 'stop', 'jog')
 FAILURES = ('', '任务载荷不合法', '指令已过期，请检查授权和链路延迟', '当前阶段不接受此操作',
-            '飞控拒绝航段，请检查高度、禁入区和当前位置', '尚未停稳')
+            '飞控拒绝航段，请检查高度、禁入区和当前位置', '尚未停稳', '本次地面解锁没有可信起飞点，禁止返航',
+            '起飞点超出授权悬停点 30 m 范围', '返航净空或时间不足，原任务状态保持')
 
 
 class Console:
@@ -66,13 +67,15 @@ class Console:
             reply = self.replies.get(timeout=5 if self.last is None else 1)
         except queue.Empty as exc:
             raise RuntimeError('共轴仿真响应超时') from exc
-        if not reply or len(reply) != 5:
+        if not reply or len(reply) != (8 if payload[0] == 2 else 5):
             raise RuntimeError('仿真已结束或程序与任务版本不匹配')
         if self.last is None:
             self.last = time.perf_counter()
         data = anocom.mission_reply(bytes.fromhex(reply[1].decode('ascii')))
         if data:
-            data['truth'] = [float(v) for v in reply[2:]]
+            data['truth'] = [float(v) for v in reply[2:5]]
+            if len(reply) == 8:
+                data['truth_launch'] = [float(v) for v in reply[5:]]
         return data
 
     def close(self):
@@ -195,6 +198,18 @@ class Workstation:
         if action == 'close':
             self.close()
             return {'ok': True}
+        if action == 'return':
+            if type(data) is not dict or set(data) != {'zones'}:
+                raise ValueError('返航只接受禁入区，目标由飞控记录的起飞点确定')
+            if self.state.get('version') != 2 or self.state.get('home_status') != 1:
+                raise ValueError('飞控没有可用的起飞点或不支持返航')
+            if self.state.get('rtl') in (2, 3) or self.state['phase'] not in (1, 2, 3, 4, 5):
+                raise ValueError('当前状态不能再次返航')
+            # 已启动的航线始终沿用板内冻结的禁区。单独返航带上编辑器中的禁区。
+            zones = data['zones']
+            if self.state['phase'] in (2, 3, 4) and zones != []:
+                raise ValueError('任务中禁止替换已生效的禁区')
+            return self._send(link, 10, encode_return(zones))
         if action == 'stick':
             if (type(data) is not list or len(data)!=3 or any(type(x) is not int or abs(x)>1000 for x in data)
                     or data[0]**2+data[1]**2>1002000):
@@ -206,6 +221,10 @@ class Workstation:
         body = b''
         if action == 'start':
             body = encode_plan(data)
+            if data.get('return_home'):
+                if self.state.get('version') != 2 or self.state.get('home_status') != 1:
+                    raise ValueError('飞控没有可用的起飞点，禁止启动带返航的航线')
+                op = 11
             if not self.console and 'anchor' in data:
                 check_anchor(link,data['anchor'],self.state)
         elif action == 'jog':
@@ -220,7 +239,7 @@ class Workstation:
                 r=self._send(link,8,struct.pack('<HHH',len(body),offset,crc)+body[offset:offset+96])
                 if r['state']['phase']!=1 or r['state']['result']:
                     return r
-            return self._send(link,9,struct.pack('<H',crc))
+            return self._send(link,12 if op == 11 else 9,struct.pack('<H',crc))
         return self._send(link,op,body)
 
     def _send(self,link,op,body):
@@ -231,10 +250,24 @@ class Workstation:
             self.close()
             raise RuntimeError('状态过期，已停止续租，请飞手接管')
         self.seq += 1
-        payload = anocom.mission_payload(op, prev.get('key', 0), self.seq, prev.get('stamp', 0), body)
+        version = prev.get('version', 2)
+        payload = anocom.mission_payload(op, prev.get('key', 0), self.seq, prev.get('stamp', 0), body, version=version)
         try:
-            current = (self.console.exchange(payload) if self.console else
-                       serial_exchange(link, self.port, payload, op, self.seq))
+            if self.console:
+                current = self.console.exchange(payload)
+            else:
+                try:
+                    current = serial_exchange(link, self.port, payload, op, self.seq)
+                except RuntimeError as err:
+                    # 仅首次无副作用的查询可试探旧版，绝不重试运动指令。
+                    if op or prev or not str(err).startswith(('未收到 F7', 'MAVLink 飞控未确认')):
+                        raise
+                    self.seq += 1
+                    version = 1
+                    query = anocom.mission_payload(0, 0, self.seq, 0, version=1)
+                    current = serial_exchange(link, self.port, query, 0, self.seq)
+            if not current or current.get('version', version) != version:
+                raise RuntimeError('飞控任务回执版本不匹配')
             if current.get('echo') != self.seq or current.get('op') != op:
                 raise RuntimeError('回执与本次请求不一致')
             if not op and current['phase'] in (2, 3, 4, 5) and not prev.get('key'):

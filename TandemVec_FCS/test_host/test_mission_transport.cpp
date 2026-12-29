@@ -50,7 +50,7 @@ int main(){
   Archive db;GeoPoint point{300000000,1100000000,1200,50,400,{}};
   uint8_t row[22];point.pack(row,1);assert(!db.write(row));point.pack(row,0);assert(db.write(row));
   point.pack(row,1);assert(db.write(row));assert(db.count==2&&db.points[1].lon==1100000000);
-  Executive ctl;Observation in={{0,0,10},{},988,true,true,true,true};
+  Executive ctl;Observation in={{0,0,10},{},988,true,true,true,true,true};
   for(int i=0;i<=400;i+=5)ctl.update(i,in);
   in.permission=1900;ctl.update(405,in);assert(ctl.phase==Ready);
   uint8_t packet[118]={1,Piece},result[kReplyBytes];

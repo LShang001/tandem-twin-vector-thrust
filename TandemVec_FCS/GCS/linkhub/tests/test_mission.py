@@ -5,7 +5,9 @@
 @units m、s
 @ref PROTOCOL-001
 """
+import binascii
 import math
+import struct
 import threading
 import time
 import unittest
@@ -46,6 +48,51 @@ class Geometry(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mp.plan(spec)
         self.assertGreaterEqual(mp.plan(dict(points=[point(0, 0, 2)]))['seconds'], 8.)
+
+
+class ReturnWire(unittest.TestCase):
+    @staticmethod
+    def packet(version=2, status=1, rtl=3, phase=2, xyz=(-200, 400, -1000)):
+        raw = struct.pack('<BBBBIIIIBBB6h', version, 2, 0, phase, 11, 3000, 7, 11, 0, 0, 0,
+                          100, 0, 50, 0, 0, 0)
+        if version == 2:
+            raw += struct.pack('<BBBB6h', status, rtl, 0, 1, *xyz, -200, 400, 50)
+        return raw + struct.pack('<H', binascii.crc_hqx(raw, 65535))
+
+    def test_v1_v2_and_malformed(self):
+        self.assertNotIn('home', anocom.mission_reply(self.packet(1)))
+        frame = self.packet()
+        for invalid in (self.packet(status=0), self.packet(rtl=4), self.packet(phase=5),
+                        self.packet(xyz=(0,0,0)), frame[:-1], frame+b'0', frame[:37]):
+            self.assertFalse(anocom.mission_reply(invalid))
+        for i in range(len(frame)):
+            corrupt=bytearray(frame);corrupt[i]^=4
+            self.assertFalse(anocom.mission_reply(corrupt))
+        self.assertEqual(anocom.mission_reply(frame)['home_distance'], 5.)
+        telemetry = anocom.decode_mission_status(frame)
+        self.assertEqual(telemetry['mission_launch_alt'],10.5)
+        self.assertEqual(telemetry['mission_rtl'],3)
+        self.assertFalse({'mission_key','mission_seq','mission_echo'} & telemetry.keys())
+        with self.assertRaises(ValueError):anocom.mission_payload(10,0,0,0,version=1)
+        with self.assertRaises(ValueError):mp.plan(dict(SAMPLE,return_home=1))
+        with self.assertRaises(ValueError):mp.encode_return([dict(n=0,e=0,radius=math.nan)])
+
+    def test_legacy_probe_only_and_no_downgrade_for_motion(self):
+        ws=mission.Workstation();self.addCleanup(ws.close)
+        link=Mock()
+        def reply(link, port, p, op, seq):
+            if p[0] == 2: raise RuntimeError('未收到 F7 确认')
+            return dict(phase=1,key=1,stamp=500,result=0,seq=0,echo=seq,op=0,version=1)
+        with patch.object(mission,'serial_exchange',side_effect=reply) as tx:
+            ws.request(link,'connect',data={'confirm':'UART6'})
+            self.assertEqual([x.args[2][0] for x in tx.call_args_list],[2,1])
+            with self.assertRaises(ValueError):ws.request(link,'return',ws.sid,{'zones':[]})
+            with self.assertRaises(ValueError):ws.request(link,'start',ws.sid,dict(SAMPLE,return_home=True))
+            self.assertEqual(tx.call_count,2)
+            ws.state['version']=2;ws.state['home_status']=1
+            with self.assertRaises(RuntimeError):ws.request(link,'return',ws.sid,{'zones':[]})
+            self.assertEqual(tx.call_count,3)
+            self.assertIsNone(ws.sid)
 
 
 class GrantSafety(unittest.TestCase):
@@ -162,6 +209,20 @@ class ControlAPI(LinkHubServerTest):
             self.assertEqual(result['state']['phase'], phase, result)
         self.assertEqual(self.post(self.path, dict(sid=sid, action='close'))[0], 200)
 
+    def test_return_control_and_forbidden_override(self):
+        if not twin_sil._program('coaxial'):self.skipTest('未构建交互式共轴 SIL')
+        _,r=self.post(self.path,{'action':'simulate'})
+        def invoke(action, data=None):
+            return self.post(self.path,dict(sid=r['sid'],action=action,data=data))
+        self.assertEqual(r['state']['home_status'],1)
+        self.assertEqual(invoke('return',dict(zones=[],home=[0,0,0]))[0],400)
+        self.assertEqual(invoke('return',dict(zones=[dict(n=0,e=0,radius=1)]))[1]['state']['result'],8)
+        self.assertEqual(invoke('start',dict(SAMPLE,return_home=True))[1]['state']['rtl'],1)
+        self.assertEqual(invoke('return',dict(zones=[dict(n=5,e=0,radius=1)]))[0],400)
+        self.assertEqual(invoke('return',dict(zones=[]))[1]['state']['rtl'],2)
+        self.assertEqual(invoke('return',dict(zones=[]))[0],400)
+        self.assertEqual(invoke('stop')[1]['state']['rtl'],5)
+
     def test_serial_ack_and_replacement(self):
         if not twin_sil._program('coaxial'):
             self.skipTest('未构建交互式共轴 SIL')
@@ -232,9 +293,11 @@ class FirmwareLoop(unittest.TestCase):
         ws.console = self.sim
         ws.state = self.s
         ws.sid, ws.seq = 'test', self.seq
-        spec = {'points': [dict(point(.1*(i%3)), hold=0) for i in range(128)]}
+        spec = {'points': [dict(point(.1*(i%3)), hold=0) for i in range(128)], 'return_home': True}
         data = ws.request(None, 'start', 'test', spec)
         self.assertEqual(data['state']['count'], 128)
+        self.assertEqual(data['state']['rtl'], 1)
+        self.assertEqual(data['state']['op'], 12)
         self.assertEqual(data['state']['phase'], 2)
         self.s, self.seq = ws.state, ws.seq
         reached = set()
@@ -246,6 +309,7 @@ class FirmwareLoop(unittest.TestCase):
                 break
         self.assertEqual(self.s['phase'], 6, self.s)
         self.assertEqual(reached, set(range(128)))
+        self.assertEqual(self.s['rtl'],4)
 
     def test_manual_and_expiry(self):
         for _ in range(20):
@@ -281,6 +345,49 @@ class FirmwareLoop(unittest.TestCase):
         self.assertEqual(self.s['phase'], 6, self.s)
         self.assertGreater(self.s['count'], 1)
         self.assertGreater(nearest, 1.5)
+
+    def test_true_launch_point_instead_of_hover_origin(self):
+        start=self.s['truth_launch']
+        self.assertGreater(math.hypot(*start[:2]),5.)
+        # 首次查询先推进 20 拍，物理位置会比授权时多移动约 2 cm。
+        self.assertLess(math.hypot(*self.s['truth']),.1)
+        self.send(10,mp.encode_return([]));self.assertEqual(self.s['rtl'],2)
+        phases=set()
+        for _ in range(600):
+            self.send(2);phases.add(self.s['rtl'])
+            if self.s['phase'] in (6,7):break
+        self.assertTrue({2,3,4} <= phases)
+        self.assertEqual(self.s['phase'],6)
+        self.assertLess(math.hypot(*self.s['truth_launch'][:2]),1.6)
+        self.assertGreater(math.hypot(*self.s['truth'][:2]),5.)
+        self.assertLess(abs(self.s['truth_launch'][2]-start[2]),.5)
+        self.assertLessEqual(self.s['home_distance'],.6)
+
+    def test_return_follows_verified_reverse_legs(self):
+        spec=dict(points=[point(12,0,1)],zones=[dict(n=6,e=0,radius=1)],return_home=True)
+        self.send(11,mp.encode_plan(spec))
+        legs=set();nearest=math.inf
+        for _ in range(800):
+            self.send(2,ticks=50)
+            if self.s['rtl']==3:
+                legs.add(self.s['rtl_step']);n,e,_=self.s['truth']
+                nearest=min(nearest,math.hypot(n-6,e))
+            if self.s['phase'] in (6,7):break
+        self.assertEqual(self.s['rtl'],4)
+        self.assertGreaterEqual(len(legs),2)
+        self.assertGreater(nearest,1.5)
+        self.assertLess(math.hypot(*self.s['truth_launch'][:2]),1.6)
+
+    def test_return_manual_pause_and_timeout(self):
+        for _ in range(14):self.send(6,b'\x03')
+        self.send(6,b'\0');self.send(10,mp.encode_return([]))
+        for _ in range(18):self.send(2)
+        self.assertEqual(self.s['rtl'],3)
+        self.send(3);self.assertEqual(self.s['phase'],4)
+        for _ in range(20):self.send(2)
+        self.send(4);self.assertEqual((self.s['phase'],self.s['rtl']),(2,3))
+        self.send(0,ticks=155)
+        self.assertEqual((self.s['phase'],self.s['reason'],self.s['rtl']),(7,7,5))
 
     def test_timeout(self):
         self.send(1, mp.encode_plan(SAMPLE))

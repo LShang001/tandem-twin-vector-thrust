@@ -37,9 +37,9 @@ def ingest_mav(link, msg):
     if (msg.get_srcSystem(), msg.get_srcComponent()) != TARGET or (msg.target_system, msg.target_component) != SOURCE:
         return
     if msg.get_type() == 'TUNNEL':
-        if msg.payload_type != PAYLOAD or msg.payload_length != 37:
+        if msg.payload_type != PAYLOAD or msg.payload_length not in anocom.MISSION_REPLY_LENGTHS.values():
             return
-        raw = bytes(msg.payload[:37])
+        raw = bytes(msg.payload[:msg.payload_length])
         if not anocom.mission_reply(raw):
             return
         link._ingest_frame(anocom.encode_frame(0xf7, raw))
@@ -82,8 +82,8 @@ def control(link, data, matches):
     if len(data)>128:
         raise ValueError('控制帧过长')
     cmd = m.MAVLink_tunnel_message(*TARGET, PAYLOAD, len(data), data.ljust(128, b'\0'))
-    reply = exchange(link, cmd, lambda r:r.get_type()=='TUNNEL' and matches(bytes(r.payload[:37])), .23, 1)
-    return anocom.mission_reply(bytes(reply.payload[:37]))
+    reply = exchange(link, cmd, lambda r:r.get_type()=='TUNNEL' and matches(bytes(r.payload[:r.payload_length])), .23, 1)
+    return anocom.mission_reply(bytes(reply.payload[:reply.payload_length]))
 
 
 def ano(link, code, body, want, match):

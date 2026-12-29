@@ -387,6 +387,20 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
       Serial8.println("[Arm] EKF not initialized, defer Home Point to EKF init.");
       mavlinkSendStatustext(MAV_SEVERITY_WARNING, "Armed - EKF not ready, HP deferred");
     }
+#ifdef BFS_LINKHUB_MISSION
+    // 必须在清空旧高度之前捕获。迟到定位、空中重解锁、假原点都不能补成 HOME。
+    const bool external=nav_data_source==NavDataSource::DETA100;
+    const bool haveFix=external ? (deta100_online && millis()-deta100_last_frame_ms<500u &&
+        Status_Packet.filter_status.gnss_fix_status>=DETA100_GPS_FIX_TYPE_3D_FIX &&
+        Geodetic_Pos_Packet.latitude!=0.0 && Geodetic_Pos_Packet.longitude!=0.0 &&
+        origin_lat_rad==Geodetic_Pos_Packet.latitude && origin_lon_rad==Geodetic_Pos_Packet.longitude &&
+        origin_alt_m==Geodetic_Pos_Packet.height) : isGnssInstantValidForNav();
+    mission::launchSite().capture({origin_lat_rad,origin_lon_rad,origin_alt_m,external},
+        haveFix && isLinkUp && !failsafe_in_flight && nav_system_initialized && g_ekf_converged &&
+        nav_has_real_gnss_anchor && is_origin_lla_set && !nav_initialized_with_fake_origin &&
+        g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f,
+        estimated_height,float(INS_GNSS_Packet.velocity_down));
+#endif
     // 气压计只保留起飞点相对高度语义，不再混入激光测距离地高度。
     if (resetBaroAltitudeReference())
     {
@@ -3437,6 +3451,11 @@ void runGNCExecutive()
   auto &task = mission::controller();
   const auto centered = [](uint16_t v) { return v > 1475U && v < 1525U; };
   const float height = InsRelativeHeightUpFromNedDown(relative_down);
+  const bool external=nav_data_source==NavDataSource::DETA100;
+  const bool validHome=mission::launchSite().observe(
+      {origin_lat_rad,origin_lon_rad,origin_alt_m,external},
+      g_is_unlocked && nav_system_initialized && nav_has_real_gnss_anchor && is_origin_lla_set &&
+          !nav_initialized_with_fake_origin && (!external || deta100_online));
   task.update(millis(), {
       {relative_north, relative_east, height},
       {float(INS_GNSS_Packet.velocity_north), float(INS_GNSS_Packet.velocity_east),
@@ -3448,7 +3467,9 @@ void runGNCExecutive()
       current_mode==AUTO_POSITION && controller_inputs.attitude_mode==ATTITUDE_MODE,
       nav_system_initialized && is_origin_lla_set && !nav_initialized_with_fake_origin &&
           !g_nav_tilt_hard && !g_pos_hold_degraded && !g_pos_hold_reanchor && g_heading_hold_allowed &&
-          g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f});
+          g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f,
+      validHome && (external ? (millis()-deta100_last_frame_ms<500u &&
+          Status_Packet.filter_status.gnss_fix_status>=DETA100_GPS_FIX_TYPE_3D_FIX) : isGnssInstantValidForNav())});
   if (task.relinquish) {
     // 先丢弃旧设定值，再由本拍飞手输入/失效分支接续，禁止回追上一航段。
     if (std::isfinite(height)) target_altitude=height;

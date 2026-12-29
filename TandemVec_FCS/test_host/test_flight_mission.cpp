@@ -8,13 +8,14 @@
  */
 #include "MissionWire.h"
 #include <cassert>
+#include <array>
 #include <cstdio>
 #include <limits>
 using namespace mission;
 struct Bench {
   uint32_t t=0;
   Executive c;
-  Observation in={{0,0,10},{},988,true,true,true,true};
+  Observation in={{0,0,10},{},988,true,true,true,true,true};
   Route line{};
   void tick(unsigned dt=5) { t+=dt; c.update(t,in); }
   void grant() {
@@ -29,7 +30,81 @@ struct Bench {
     return c.command(t,op,c.ticket,c.sequence+1,t,&line,dir);
   }
 };
+static void testLaunch() {
+  LaunchSite home;
+  Reference ref{.5,1.5,100,false};
+  assert(!home.observe(ref,true));
+  home.capture(ref,false,0,0);assert(!home.observe(ref,true)); // 延迟定位不补设
+  home.capture(ref,true,.51f,0);assert(!home.observe(ref,true));
+  home.capture(ref,true,0,-.51f);assert(!home.observe(ref,true));
+  home.capture(ref,true,NAN,0);assert(!home.observe(ref,true));
+  home.capture({NAN,1.5,1,false},true,0,0);assert(!home.observe(ref,true));
+  home.capture(ref,true,.1f,.12f);assert(home.observe(ref,true));
+  assert(!home.observe({.5,1.5,100.001,false},true) && !home.observe(ref,true));
+  home.capture(ref,true,0,0);assert(!home.observe({.5,1.5,100,true},true));
+  home.capture(ref,true,0,0);assert(!home.observe(ref,false) && !home.observe(ref,true));
+}
+static void testReturn() {
+  Bench a;a.in.pos={8,-6,12};a.grant();a.line.count=0;
+  assert(a.c.homeStatus()==Available && a.c.homeOffset().e==6);
+  a.line.zones=1;a.line.avoid[0]={{-4,3,0},1};
+  assert(a.send(ReturnNow)==NoReturnPath && a.c.phase==Ready && !a.c.sequence);
+  a.line.zones=0;
+  assert(a.send(ReturnNow)==Ok && a.c.rtl==Braking && a.send(ReturnNow)==WrongState);
+  assert(a.send(Pause)==Ok);for(int i=0;i<10;++i)a.tick();assert(a.send(Resume)==Ok);
+  for(int i=0;i<120;++i)a.tick();
+  assert(a.c.rtl==Inbound && a.c.returnCount()==1 && a.c.destination().n==-8);
+  assert(a.send(Pause)==Ok && a.send(Resume)==Ok);
+  for(int i=0;i<8000 && a.c.active();++i){
+    if(i%50==0) assert(a.send(Beat)==Ok);
+    a.in.pos=a.c.target;a.tick();
+    assert(a.c.target.u==12 && norm2(a.c.target-a.in.pos)<.0038f*.0038f);
+  }
+  assert(a.c.phase==Complete && a.c.rtl==Arrived && xy2(a.c.target)==0 && !a.c.ticket);
+  Bench b;b.in.pos={31,0,10};b.grant();assert(b.send(StartWithReturn)==HomeOutside);
+  b.line.count=0;assert(b.send(ReturnNow)==HomeOutside);
+  Bench h;h.in.launchValid=false;h.grant();assert(h.send(StartWithReturn)==NoHome);
+  assert(h.send(Start)==Ok);h.line.count=0;assert(h.send(ReturnNow)==NoHome && h.c.phase==Running);
+  Bench z;z.in.pos={-8,0,10};z.grant();z.line.zones=1;z.line.avoid[0]={{7,0,0},1};
+  assert(z.send(StartWithReturn)==NoReturnPath && z.c.phase==Ready);
+  assert(z.send(Start)==Ok);z.line.count=z.line.zones=0;
+  assert(z.send(ReturnNow)==NoReturnPath && z.c.rtl==NoReturn); // 空禁区不得抹掉任务禁区
+  Bench f;f.in.pos={5,2,10};f.grant();assert(f.send(StartWithReturn)==Ok);
+  f.in.launchValid=false;f.tick();assert(f.c.reason==HomeLost && f.c.rtl==Interrupted);
+  for(int risk=0;risk<10;++risk){
+    Bench r;r.t=0xfffffc00;r.in.pos={7,-5,9};r.grant();r.line.count=0;
+    assert(r.send(ReturnNow)==Ok);
+    for(unsigned i=0;i<110;++i)r.tick();
+    assert(r.c.rtl==Inbound);
+    if(risk==0)r.in.pilot=false;
+    if(risk==1)r.in.centered=false;
+    if(risk==2)r.in.positionMode=false;
+    if(risk==3)r.in.permission=988;
+    if(risk==4)r.in.navigation=false;
+    if(risk==5)r.in.launchValid=false;
+    if(risk==6)r.in.pos.e=8;
+    if(risk==7)assert(r.send(Stop)==Ok);
+    if(risk==8)for(int j=0;j<39;++j)r.tick();
+    r.tick(risk==9?51:5);
+    assert(r.c.phase==Aborted && !r.c.ticket && r.c.relinquish && r.c.rtl==Interrupted);
+    assert(r.c.reason==Reason(std::array<int,10>{{Pilot,Stick,Mode,Switch,Navigation,HomeLost,Tracking,Cancelled,Timeout,Scheduler}}[risk]));
+    r.in={{7,-5,9},{},1900,true,true,true,true,true};r.tick();assert(!r.c.granted());
+  }
+  // 请求已通过，刹停后实测点落入规划余量，必须交还，不能从旧参考点起飞。
+  Bench q;q.in.pos={8,0,10};q.grant();q.line.count=0;q.line.zones=1;
+  q.line.avoid[0]={{0,3.1f,0},1};assert(q.send(ReturnNow)==Ok);q.in.pos.e=.4f;
+  for(int i=0;i<100;++i)q.tick();
+  assert(q.c.phase==Aborted && q.c.reason==ReturnBlocked && q.c.rtl==Interrupted);
+  Bench w;w.in.pos={6,2,10};w.grant();uint8_t p[18]={2,ReturnNow},out[kReplyBytes];
+  put32(p+2,w.c.ticket);put32(p+6,1);put32(p+10,w.t);put16(p+16,checksum(p,16));
+  assert(exchange(w.c,w.t,p,18,out)==53 && out[36]==Braking && out[35]==Available);
+  assert(read16(out+51)==checksum(out,51) && metres(out+39)==-6 && metres(out+43)==-10);
+  assert(exchange(w.c,w.t,p,18,out)==53 && out[2]==Stale);
+  p[0]=1;put16(p+16,checksum(p,16));assert(!exchange(w.c,w.t,p,18,out));
+  std::puts("return: launch latch, envelope, brake, dwell, interlocks, zones, v2 and stale tickets OK");
+}
 int main() {
+  testLaunch();testReturn();
   Bench off;
   off.in.permission=1900;off.tick();assert(!off.c.granted());
   off.in.permission=999;for (int i=0;i<100;++i) off.tick();
@@ -52,7 +127,7 @@ int main() {
       assert(b.c.reason==Timeout);
     } else b.tick();
     assert(!b.c.granted() && b.c.relinquish && b.c.phase==Aborted);
-    b.in={{0,0,10},{},1900,true,true,true,true}; b.tick();
+    b.in={{0,0,10},{},1900,true,true,true,true,true}; b.tick();
     assert(!b.c.granted() && !b.c.relinquish && b.c.command(b.t,Start,old,99,b.t,&b.line)==Stale);
   }
   Bench b;b.t=0xfffffe00;b.grant();

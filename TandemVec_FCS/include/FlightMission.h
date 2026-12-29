@@ -1,7 +1,7 @@
 /**
  * @file    FlightMission.h
  * @module  固件/定点模式局部任务
- * @brief   遥控授权、整线校验、五次时间律、实测到点驻留及失效交还
+ * @brief   遥控授权、整线校验、五次时间律、实测到点驻留、原高返航及失效交还
  * @details 只提供位置参考量。定长数组，无堆分配。接收与控制在同一协作调度线程运行。
  * @frame  NED 的 D 取反得到   北、东、上，局部原点为 CH10 授权时的悬停点
  * @units   m、m/s、ms
@@ -9,6 +9,7 @@
  * @test    test_host/test_flight_mission.cpp
  */
 #pragma once
+#include "MissionLaunch.h"
 #include <cmath>
 #include <stdint.h>
 
@@ -29,13 +30,17 @@ struct Route {
 struct Observation {
   Vec pos, vel;
   uint16_t permission;
-  bool pilot, centered, positionMode, navigation;
+  bool pilot, centered, positionMode, navigation, launchValid;
 };
 enum Phase : uint8_t { Locked, Ready, Running, Dwelling, Paused, Jogging, Complete, Aborted };
 enum Reason : uint8_t { None, Pilot, Stick, Mode, Navigation, Envelope, Switch, Timeout,
-                        Tracking, Exclusion, Cancelled, Slow, Expired, Scheduler };
-enum Command : uint8_t { Query, Start, Beat, Pause, Resume, Stop, Jog, VectorJog, Piece, Commit };
-enum Result : uint8_t { Ok, Malformed, Stale, WrongState, InvalidRoute, NotSettled };
+                        Tracking, Exclusion, Cancelled, Slow, Expired, Scheduler, HomeLost, ReturnBlocked };
+enum Command : uint8_t { Query, Start, Beat, Pause, Resume, Stop, Jog, VectorJog, Piece, Commit,
+                         ReturnNow, StartWithReturn, CommitWithReturn };
+enum Result : uint8_t { Ok, Malformed, Stale, WrongState, InvalidRoute, NotSettled,
+                        NoHome, HomeOutside, NoReturnPath };
+enum ReturnStage : uint8_t { NoReturn, AtEnd, Braking, Inbound, Arrived, Interrupted };
+enum HomeStatus : uint8_t { Unavailable, Available, Outside };
 
 // @formula 投影参数 t = clamp((c-a)·(b-a)/|b-a|²,0,1)，整段检查圆柱而非只看端点。
 // @ref PROTOCOL-001 局部任务扩展。规划多留 2 m，实时越界门使用内层半米余量。
@@ -62,12 +67,16 @@ inline uint32_t duration(Vec delta, float speed) {
       std::fmax(1.875f*length/speed, std::sqrt(5.774f*length/.35f))));
   return static_cast<uint32_t>(std::ceil(seconds*1000.f));
 }
-inline bool valid(const Route &r, float originHeight) {
-  if (!r.count || r.count>128 || r.zones>4) return false;
+inline bool validZones(const Route &r) {
+  if (r.zones>4) return false;
   for (unsigned i=0; i<r.zones; ++i) {
     const Circle &z = r.avoid[i];
     if (!(xy2(z.center)<=1600.f && z.radius>=.5f && z.radius<=15.f)) return false;
   }
+  return true;
+}
+inline bool valid(const Route &r, float originHeight, uint32_t *nominalMs=nullptr) {
+  if (!r.count || r.count>128 || !validZones(r)) return false;
   Vec a{};
   uint32_t total = 0;
   for (unsigned i=0; i<r.count; ++i) {
@@ -77,8 +86,50 @@ inline bool valid(const Route &r, float originHeight) {
     total += duration(p.offset-a,p.speed) + p.holdMs + 500u;
     a = p.offset;
   }
+  if (nominalMs) *nominalMs=total;
   return total<=600000;
 }
+
+// 平面直返优先。直线受阻时，只使用已完成航段的端点逆序回退，每段重新验净空。
+// via 保存原航线的一基下标，0 是授权悬停点，255 是地面解锁点上方。
+// 最多 127 个已飞中间点 + 授权点 + HOME。只在下令、停稳时计算，不占用每拍循环。
+struct ReturnPath {
+  uint8_t via[129]{};
+  uint8_t count=0, step=0;
+  float up=0;
+  static constexpr float speed=.75f;
+  static Vec offset(const Route &r, Vec origin, unsigned code, float u) {
+    // @formula p_HOME = (0,0,h) - p_CH10，返航保持 h，不读取地面站 HOME 航点或地图坐标。
+    // @ref PROTOCOL-001 局部任务返航。所有中间点只取水平坐标。
+    const Vec xy=code==255 ? Vec{-origin.n,-origin.e,0} : code ? r.points[code-1].offset : Vec{};
+    return {xy.n,xy.e,u};
+  }
+  bool build(const Route &r, Vec origin, Vec start, unsigned passed, uint32_t budgetMs) {
+    step=count=0;
+    up=start.u;
+    const Vec home=offset(r,origin,255,up);
+    if (!inside(home,origin.u) || !inside(start,origin.u) || passed>127 || passed>r.count || !validZones(r))
+      return false;
+    for (;;) {
+      const bool direct=clear(r,start,home,2.f);
+      const unsigned code=direct ? 255u : passed;
+      const Vec next=offset(r,origin,code,up);
+      if (!direct && !clear(r,start,next,2.f)) return false;
+      if (direct || xy2(next-start)>0.f) {
+        const uint32_t cost=duration(next-start,speed)+500u;
+        if (cost>budgetMs || count>=sizeof(via)) return false;
+        budgetMs-=cost;
+        via[count++]=uint8_t(code);
+      }
+      if (direct) return true;
+      if (!passed) {
+        // 不能用未飞过的航点试探禁区，授权点到 HOME 也必须畅通。
+        if (!clear(r,next,home,2.f)) return false;
+      } else --passed;
+      start=next;
+    }
+  }
+};
 
 class Executive {
  public:
@@ -88,6 +139,16 @@ class Executive {
   uint8_t index = 0;
   Vec origin{}, measured{}, target{};
   bool relinquish = false;
+  ReturnStage rtl=NoReturn;
+  HomeStatus homeStatus() const {
+    if (!launchValid_ || phase==Locked) return Unavailable;
+    return xy2(origin)<=900.f ? Available : Outside;
+  }
+  Vec homeOffset() const { return Vec{}-origin; }
+  bool returning() const { return rtl==Braking || rtl==Inbound; }
+  uint8_t returnStep() const { return path_.step; }
+  uint8_t returnCount() const { return path_.count; }
+  Vec destination() const { return returning() || rtl==Arrived ? inbound_.offset : target-origin; }
   bool active() const { return phase>=Running && phase<=Jogging; }
   bool granted() const { return phase==Ready || active(); }
   uint8_t count() const { return route_.count; }
@@ -98,6 +159,7 @@ class Executive {
     const uint32_t dt = now-last_;
     last_ = now;
     measured = in.pos;
+    launchValid_=in.launchValid;
     speed2_ = norm2(in.vel);
     const Reason failure = check(in);
     const bool low = in.permission>=950 && in.permission<=1250 &&
@@ -112,6 +174,8 @@ class Executive {
         if (!armedEdge_ || dt>50 || now-lastLow_>50) lowSince_=now;
         armedEdge_=true;
         phase=Locked;
+        rtl=NoReturn;
+        path_.step=path_.count=0;
         reason=Switch;
       } else if (high) {
         if (armedEdge_ && lastLow_-lowSince_>=300 && now-lastLow_<=500 && dt<=50) {
@@ -122,6 +186,8 @@ class Executive {
           index=0;
           route_.count=route_.zones=0;
           origin=target=measured;
+          rtl=NoReturn;
+          path_.step=path_.count=0;
           since_=now;
         } else if (phase==Locked) reason=Switch;
         armedEdge_=false;
@@ -141,14 +207,27 @@ class Executive {
     if (norm2(measured-target)>6.25f || speed2_>9.f) return finish(Tracking);
     if (!inside(measured-origin,origin.u)) return finish(Envelope);
     if (!clear(route_, measured-origin, measured-origin,.5f)) return finish(Exclusion);
+    if ((returning() || rtl==AtEnd) && homeStatus()!=Available) return finish(HomeLost);
     if (phase==Paused) return;
+    if (rtl==Braking) {
+      // 取消旧参考后先刹停，避免从有速度的航段直接反向。静止后按实测起点和高度再算一遍。
+      if (now-legStart_>8000u) return finish(Tracking);
+      if (speed2_>.16f || xy2(measured-target)>.36f || std::fabs(measured.u-target.u)>.35f) dwell_=now;
+      if (now-dwell_<500u) return;
+      if (!path_.build(route_,origin,measured-origin,index,900000u-(now-since_)))
+        return finish(ReturnBlocked);
+      rtl=Inbound;
+      target=measured;
+      beginLeg(now);
+      return;
+    }
     if (phase==Jogging) {
       const Vec next = target + jog_*(dt*.001f);
       if (!inside(next-origin,origin.u)) return finish(Envelope);
       target=next;
       return;
     }
-    const Point &p=route_.points[index];
+    const Point &p=leg();
     // @formula dτ/dt=r∈[0,1]，|dr/dt|≤0.25/s。|a|≤0.35r²+1·0.25≤0.6 m/s²。
     // @ref PROTOCOL-001 时间伸缩只影响参考进度。误差 0.8 m 开始减速，2 m 目标进度为零。
     // 失联、停滞、驻留、任务总超时全部使用独立的飞控时钟，不受慢放影响。
@@ -177,8 +256,19 @@ class Executive {
       phase=Dwelling;
       dwell_=now;
     } else if (now-dwell_>=500u+p.holdMs) {
-      if (index+1>=route_.count) return finish(None);
-      ++index;
+      if (rtl==Inbound) {
+        if (path_.step+1>=path_.count) {
+          rtl=Arrived;
+          return finish(None);
+        }
+        ++path_.step;
+        const Vec next=ReturnPath::offset(route_,origin,path_.via[path_.step],path_.up);
+        if (!clear(route_,measured-origin,next,2.f)) return finish(ReturnBlocked);
+      } else if (index+1>=route_.count) {
+        if (rtl!=AtEnd) return finish(None);
+        brake(now);
+        return;
+      } else ++index;
       beginLeg(now);
     }
   }
@@ -196,10 +286,35 @@ class Executive {
     if (op==Stop) {
       releasePending_=active();
       finish(Cancelled);
-    } else if (op==Start && phase==Ready) {
-      if (!plan || !valid(*plan,origin.u) || !clear(*plan,measured-origin,plan->points[0].offset,2.f))
+    } else if (op==ReturnNow) {
+      if (returning()) return WrongState;
+      if (homeStatus()!=Available) return homeStatus()==Outside ? HomeOutside : NoHome;
+      // 就绪和微调下使用本次下发的禁区。执行中只读板内已经锁定的禁区，不能中途删区。
+      const bool standalone=phase==Ready || phase==Jogging;
+      if (!plan || plan->count || (!standalone && plan->zones) || !validZones(*plan)) return InvalidRoute;
+      const Route &fence=standalone ? *plan : route_;
+      const uint32_t elapsed=phase==Ready ? 0u : now-since_;
+      ReturnPath preview;
+      if (elapsed>=900000u || !preview.build(fence,origin,measured-origin,index,900000u-elapsed))
+        return NoReturnPath;
+      if (standalone) {
+        route_.zones=fence.zones;
+        for (unsigned i=0;i<fence.zones;++i) route_.avoid[i]=fence.avoid[i];
+      }
+      if (phase==Ready) since_=now;
+      brake(now);
+    } else if ((op==Start || op==StartWithReturn) && phase==Ready) {
+      uint32_t planned=0;
+      if (!plan || !valid(*plan,origin.u,&planned) || !clear(*plan,measured-origin,plan->points[0].offset,2.f))
         return InvalidRoute;
       if (speed2_>.25f || norm2(measured-origin)>1.f) return NotSettled;
+      if (op==StartWithReturn) {
+        if (homeStatus()!=Available) return homeStatus()==Outside ? HomeOutside : NoHome;
+        ReturnPath preview;
+        const unsigned last=plan->count-1;
+        if (!preview.build(*plan,origin,plan->points[last].offset,last,900000u-planned)) return NoReturnPath;
+        rtl=AtEnd;
+      }
       route_=*plan;
       target=measured;
       since_=now;
@@ -209,9 +324,12 @@ class Executive {
       target=measured;
     } else if (op==Resume && phase==Paused) {
       if (speed2_>.25f) return NotSettled;
-      if (!clear(route_,measured-origin,route_.points[index].offset,2.f)) return InvalidRoute;
-      target=measured;
-      beginLeg(now);
+      if (rtl==Braking) brake(now);
+      else {
+        if (!clear(route_,measured-origin,leg().offset,2.f)) return InvalidRoute;
+        target=measured;
+        beginLeg(now);
+      }
     } else if ((op==Jog || op==VectorJog) && (phase==Ready || phase==Jogging)) {
       // 触屏杆量归一化，水平按圆盘限幅。分轴松杆只撤销对应方向的未跟完位移。
       if (op==Jog) {
@@ -249,22 +367,36 @@ class Executive {
   bool expired(uint32_t now) const {
     return phase==Ready ? now-since_>=20000 : now-received_>=(phase==Jogging ? 350u : 750u);
   }
+  void brake(uint32_t now) {
+    rtl=Braking;
+    phase=Running;
+    target=measured;
+    jog_={};
+    inbound_={measured-origin,ReturnPath::speed,0};
+    legStart_=dwell_=now;
+  }
+  const Point &leg() const { return rtl==Inbound ? inbound_ : route_.points[index]; }
   void beginLeg(uint32_t now) {
+    if (rtl==Inbound)
+      inbound_={ReturnPath::offset(route_,origin,path_.via[path_.step],path_.up),ReturnPath::speed,0};
     from_=target;
     legStart_=now;
     progressMs_=0.f;
     rate_=1.f;
-    legMs_=duration(origin+route_.points[index].offset-from_,route_.points[index].speed);
+    legMs_=duration(origin+leg().offset-from_,leg().speed);
     phase=Running;
   }
   void finish(Reason why) {
     relinquish=active();
+    if (returning() || rtl==AtEnd) rtl=Interrupted;
     phase=why==None ? Complete : Aborted;
     reason=why;
     ticket=0;
     armedEdge_=false;
   }
-  bool armedEdge_=false, releasePending_=false;
+  bool armedEdge_=false, releasePending_=false, launchValid_=false;
+  ReturnPath path_{};
+  Point inbound_{};
   uint32_t lowSince_=0, lastLow_=0, last_=0, since_=0, received_=0, legStart_=0, legMs_=0, dwell_=0;
   float speed2_=0, progressMs_=0, rate_=1;
   uint32_t endpoint_=0;

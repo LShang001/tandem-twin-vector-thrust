@@ -36,11 +36,15 @@ inline void step(int k, mission::Vec physical) {
     if (std::sscanf(hex+2*i,"%2x",&x)!=1) std::exit(2);
     buf[i]=uint8_t(x);
   }
-  if (!mission::exchange(mission::controller(),millis(),buf,len,reply)) std::exit(2);
+  const auto bytes=mission::exchange(mission::controller(),millis(),buf,len,reply);
+  if (!bytes) std::exit(2);
   const auto delta=physical-zero;
   std::printf("MS ");
-  for (const auto b: reply) std::printf("%02x",unsigned(b));
-  std::printf(" %.5f %.5f %.5f\n",delta.n,delta.e,delta.u);
+  for (unsigned i=0;i<bytes;++i) std::printf("%02x",unsigned(reply[i]));
+  std::printf(" %.5f %.5f %.5f",delta.n,delta.e,delta.u);
+  // 初始地面真值为 (0,0,0)，另报绝对位移，不能用授权时清零的 delta 证明回到起飞点。
+  if (buf[0]==2) std::printf(" %.5f %.5f %.5f",physical.n,physical.e,physical.u);
+  std::printf("\n");
   std::fflush(stdout);
 }
 } // namespace mission_console

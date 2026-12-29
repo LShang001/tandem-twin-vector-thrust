@@ -64,9 +64,10 @@ struct MavService {
       auto &ctl=controller();
       if (v.payload[1]!=Query && ctl.ticket && ctl.ticket==ownerTicket && (s!=ownerSys || c!=ownerComp)) return true;
       uint8_t result[128]{};
-      if (exchange(ctl,now,v.payload,v.payload_length,result)) {
+      const uint8_t bytes=exchange(ctl,now,v.payload,v.payload_length,result);
+      if (bytes) {
         if (v.payload[1]!=Query && result[2]==Ok){ownerTicket=ctl.ticket;ownerSys=s;ownerComp=c;}
-        mavlink_msg_tunnel_pack(1,1,&reply,s,c,kControlPayload,kReplyBytes,result);send(reply);
+        mavlink_msg_tunnel_pack(1,1,&reply,s,c,kControlPayload,bytes,result);send(reply);
       }
       return true;
     }

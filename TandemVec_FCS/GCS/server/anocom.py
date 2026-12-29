@@ -429,23 +429,46 @@ def reserved_mission_bytes(data: bytes) -> bool:
     return data[offset:].endswith((prefix[:1], prefix[:2]))
 
 
-def mission_payload(op: int, key: int, seq: int, stamp: int, body: bytes = b'') -> bytes:
+MISSION_REPLY_LENGTHS = {1: 37, 2: 53}
+
+
+def mission_payload(op: int, key: int, seq: int, stamp: int, body: bytes = b'', *, version=2) -> bytes:
     """F6 帧数据，stamp 来自飞控上次确认，不使用地面系统时钟。"""
-    data = struct.pack('<BBIII', 1, op, key, seq, stamp) + body
+    if version not in MISSION_REPLY_LENGTHS or not 0 <= op <= (9 if version == 1 else 12):
+        raise ValueError('任务版本或操作码不受支持')
+    data = struct.pack('<BBIII', version, op, key, seq, stamp) + body
     return data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
 
 
 def mission_reply(p: bytes) -> dict:
     """校验并拆解 F7。授权号仅在本机请求事务内使用。"""
-    if len(p) != 37 or binascii.crc_hqx(p[:35], 0xffff) != int.from_bytes(p[35:], 'little'):
+    if (not p or len(p) != MISSION_REPLY_LENGTHS.get(p[0]) or
+            binascii.crc_hqx(p[:-2], 0xffff) != int.from_bytes(p[-2:], 'little')):
         return {}
     version, op, result, phase, echo, stamp, key, seq, reason, index, count, *xyz = struct.unpack('<BBBBIIIIBBB6h', p[:35])
-    if (version != 1 or op > 9 or phase > 7 or result > 5 or reason > 13 or count > 128 or
-            index >= max(1, count) or bool(key) != (1 <= phase <= 5)):
+    if (phase > 7 or count > 128 or index >= max(1, count) or bool(key) != (1 <= phase <= 5) or
+            (version == 1 and (op > 9 or result > 5 or reason > 13)) or
+            (version == 2 and (op > 12 or result > 8 or reason > 15))):
         return {}
     coords = [c / 100 if c != -32768 else None for c in xyz]
-    return dict(op=op, result=result, phase=phase, echo=echo, stamp=stamp, key=key, seq=seq,
-                reason=reason, index=index, count=count, position=coords[:3], target=coords[3:])
+    state = dict(version=version, op=op, result=result, phase=phase, echo=echo, stamp=stamp, key=key, seq=seq,
+                 reason=reason, index=index, count=count, position=coords[:3], target=coords[3:])
+    if version == 2:
+        available, rtl, step, legs, *rest = struct.unpack('<BBBB6h', p[35:51])
+        if (available > 2 or rtl > 5 or legs > 129 or step >= max(1, legs) or
+                (rtl in (1, 2, 3) and phase not in (2, 3, 4)) or (rtl == 3 and not legs) or
+                (rtl == 4 and (phase != 6 or not legs or step + 1 != legs)) or
+                (rtl == 5 and phase != 7) or
+                (available == 1 and (-32768 in rest[:3] or rest[2] >= 0)) or
+                (available != 1 and rest[:3] != [-32768]*3)):
+            return {}
+        axes = [v / 100 if v != -32768 else None for v in rest]
+        state.update(home_status=available, rtl=rtl, rtl_step=step, rtl_count=legs,
+                     home=axes[:3] if available == 1 else None, destination=axes[3:])
+        if state['home'] and all(v is not None for v in coords[:3]):
+            state['home_distance'] = round(math.hypot(coords[0]-axes[0], coords[1]-axes[1]), 2)
+            state['launch_alt'] = round(coords[2]-axes[2], 2)
+    return state
 
 
 def decode_mission_status(p: bytes) -> dict:
@@ -454,8 +477,12 @@ def decode_mission_status(p: bytes) -> dict:
     if not state:
         return {}
     row = {f'mission_{field}': state[field] for field in ('phase', 'reason', 'index', 'count', 'result')}
-    for name in ('position', 'target'):
-        for axis, value in zip(('n', 'e', 'up'), state[name]):
+    if state['version'] == 2:
+        for key in ('home_status', 'rtl', 'rtl_step', 'rtl_count', 'home_distance', 'launch_alt'):
+            if key in state:
+                row['mission_' + key] = state[key]
+    for name in ('position', 'target', 'home', 'destination'):
+        for axis, value in zip(('n', 'e', 'up'), state.get(name) or ()):
             if value is not None:
                 row[f'mission_{name}_{axis}_m'] = value
     return row
