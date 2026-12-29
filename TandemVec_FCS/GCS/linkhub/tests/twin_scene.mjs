@@ -193,7 +193,7 @@ test('双摆、共轴和涵道区分执行器方向，时钟冻结时叶片停�
   assert.equal(upper.children[0].rotation.y,phase);
   show('coaxial',1);
   const axis=new THREE.Vector3(0,1,0).applyQuaternion(lookup('coaxial').children[0].quaternion);
-  assert.ok(axis.x>0 && axis.y>0 && axis.z>0);
+  assert.ok(axis.x<0 && axis.y>0 && axis.z>0);
   assert.equal(lookup('tandem').visible,false);
   show('edf',1);
   assert.ok(lookup('edf').visible && !lookup('coaxial').visible);
@@ -217,6 +217,34 @@ test('TVC 摆座绕双轴耳轴交点转动，固定耳板保留在机身', t=>{
   assert.ok(gimbal.position.distanceTo(new THREE.Vector3(0,-.251,0))>1e-4,'摆座位置应绕耳轴补偿');
 });
 
+test('底置共轴正滚转使桨毂向机体右摆，正俯仰方向不变，实体与叠影同向',t=>{
+  const {view,lookup}=fixture(t);
+  for(const roll of [-10,0,10]) for(const pitch of [-6,0,6]) for(const yaw of [0,90,-135]) {
+    const body={p:[3,-1,-4],rpy:[8,-7,yaw]};
+    const act={roll_deg:roll,pitch_deg:pitch,motor1_pct:36,motor2_pct:38};
+    view.render({...frame(body,body,'coaxial'),act});
+    const root=lookup('coaxial');
+    const mount=lookup('coax-gimbal');
+    const pivot=lookup('coax-outer-ring').getWorldPosition(new THREE.Vector3());
+    const center=root.worldToLocal(pivot.clone());
+    for (const id of ['coax-upper-rotor','coax-lower-rotor']) {
+      const rotor=lookup(id);
+      const v=root.worldToLocal(rotor.getWorldPosition(new THREE.Vector3())).sub(center);
+      // 只以可见桨毂和固定耳轴为准。机体显示基 +X 向右、+Z 向后，桨毂位于铰点下方。
+      assert.ok(v.y<0);
+      assert.ok(roll===0?Math.abs(v.x)<1e-6:v.x*roll>0, '桨毂横移与滚转指令反向');
+      assert.ok(pitch===0?Math.abs(v.z)<1e-6:v.z*pitch>0, '俯仰通道不应随滚转翻转');
+    }
+    const axis=new THREE.Vector3(0,1,0).applyQuaternion(mount.quaternion);
+    // 底置推力点 r=(0,0,+l)，机体 FRD 的 Mx=−l·Fy，My=l·Fx。
+    assert.ok(roll===0 || -axis.x*roll>0);
+    assert.ok(pitch===0 || -axis.z*pitch>0);
+    assert.ok(mount.quaternion.angleTo(lookup('coax-ghost-gimbal').quaternion)<1e-6);
+    assert.deepEqual(body.rpy,[8,-7,yaw]);
+    assert.equal(act.roll_deg,roll);
+  }
+});
+
 test('共轴外环只绕第一根轴转，内座两端在复合角下始终对准前后轴承',t=>{
   const {view,lookup}=fixture(t);
   view.setCamera('rotors');
@@ -229,7 +257,7 @@ test('共轴外环只绕第一根轴转，内座两端在复合角下始终对�
       checkVector(inner.localToWorld(local.clone()),outer.localToWorld(local).toArray());
     }
     const f=u*Math.PI/180,p=l*Math.PI/180;
-    const target=new THREE.Vector3(Math.sin(f),Math.cos(f)*Math.cos(p),-Math.sin(p)).normalize();
+    const target=new THREE.Vector3(-Math.sin(f),Math.cos(f)*Math.cos(p),-Math.sin(p)).normalize();
     checkVector(new THREE.Vector3(0,1,0).transformDirection(inner.matrixWorld),target.toArray());
   }
 });

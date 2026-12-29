@@ -281,7 +281,7 @@ export function createCoaxial(tint) {
     disk.rotation.x=-Math.PI/2;disk.position.y=y;disk.visible=false;mount.add(disk);
     const phase=i?1.92:-.38;
     prop.rotation.y=copy.rotation.y=phase;
-    return {sign,phase,prop,copy,disk,field:i?'rear_pct':'front_pct'};
+    return {sign,phase,prop,copy,disk,index:i,field:i?'rear_pct':'front_pct'};
   });
   let previous;
   const direction=new T.Vector3();
@@ -289,9 +289,10 @@ export function createCoaxial(tint) {
   const innerRotation=new T.Quaternion();
   const rad=x=>Number.isFinite(x)?x*DEG:0;
   function animate(act,t) {
-    // @formula 显示基方向 = (sin δf, cos δf cos δt, −sin δt)，仅重放既有指令。@ref MOD-005 §2
-    const f=rad(act?.upper_deg),p=rad(act?.lower_deg);
-    direction.set(Math.sin(f),Math.cos(f)*Math.cos(p),-Math.sin(p)).normalize();
+    // @formula 底置推力点 r=(0,0,+l)，Mx=−l·Fy，My=l·Fx。显示基 (Yb,−Zb,−Xb)。@ref MOD-002 §0
+    // δroll 正时桨毂在耳轴下方朝机体右摆，朝上的轴向指左。两种记录格式只在此处做一次显示变换。
+    const f=rad(act?.roll_deg ?? act?.upper_deg),p=rad(act?.pitch_deg ?? act?.lower_deg);
+    direction.set(-Math.sin(f),Math.cos(f)*Math.cos(p),-Math.sin(p)).normalize();
     // @formula Rx(a)Rz(b)·Y = (−sin b,cos a cos b,sin a cos b)。分解既有方向，保持两根耳轴同心。@ref MOD-002 §0
     const yz=Math.hypot(direction.y,direction.z);
     ringFrame.rotation.x=yz>1e-9?Math.atan2(direction.z,direction.y):0;
@@ -300,8 +301,8 @@ export function createCoaxial(tint) {
     mount.position.copy(pivotRoot).sub(turned.copy(pivotLocal).applyQuaternion(mount.quaternion));
     twinMount.quaternion.copy(mount.quaternion);twinMount.position.copy(mount.position);
     const dt=t-previous;previous=t;
-    for(const {field,sign,phase,prop,copy,disk} of rotors) {
-      const value=act?.[field];
+    for(const {index,field,sign,phase,prop,copy,disk} of rotors) {
+      const value=act?.[index?'motor2_pct':'motor1_pct'] ?? act?.[field];
       const level=Number.isFinite(value)?T.MathUtils.clamp(value/100,0,1):0;
       prop.rotation.y=dt>=0 && dt<.5 && level ? (prop.rotation.y+sign*dt*level*32)%TAU : phase;
       copy.rotation.y=prop.rotation.y;disk.visible=level>.025;disk.material.opacity=.19*level;
