@@ -22,6 +22,16 @@ constexpr uint8_t kPayload=104;
 constexpr uint32_t kLowDwellMs=300;
 enum Gate : uint8_t { WaitingRx, WaitingNavigation, LowerSwitches, Ready, Flying, LinkLoss };
 
+// 宿主的字节缓冲没有 STM32 HAL 外设。其余构建必须实际配置并验回 FIFO。
+inline bool &usbReady() {
+#ifdef FW_SIL_REAL_IMU
+  static bool ready=true;
+#else
+  static bool ready=false;
+#endif
+  return ready;
+}
+
 struct Receiver {
   uint32_t frames=0, lastMs=0, lowSince=0, enteredMs=0;
   uint16_t channels[16]{};

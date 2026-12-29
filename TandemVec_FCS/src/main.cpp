@@ -37,6 +37,9 @@
 #endif
 
 // ===== 模块化头文件 =====
+#ifdef BFS_PILOT_HIL_ONLY
+#include "PilotHil.h"
+#endif
 #include "state_data.h"        // 全局变量声明、枚举/结构体定义
 #include "math_utils.h"        // 纯数学工具函数 (inline header-only)
 #include "task_scheduler.h"    // 任务调度器
@@ -168,13 +171,30 @@ void setup()
   // 1. 串口初始化 (按波特率从高到低排列)
   // ====================================================================
   Serial3.begin(1500000);          // USART3: 黑匣子数据记录 (15Mbaud, 最高速)
-  // 调试串口波特率：默认 921600（CH343 USB 转串口的常规稳定档）。
+  // 调试串口使用 CH343 USB 转串口，默认速率见下方宏。
   // 测链路上限时用 -DBFS_DBG_UART_BAUD=<值> 覆盖，默认构建行为不变；
   // 详见 tools/hilmon-使用说明.md §7 与 docs/registers/固件调试工具链-2026-11-01.md。
 #ifndef BFS_DBG_UART_BAUD
 #define BFS_DBG_UART_BAUD 4000000
 #endif
   Serial8.begin(BFS_DBG_UART_BAUD); // UART8: USB Type-C 调试输出
+#if defined(BFS_PILOT_HIL_ONLY) && !defined(FW_SIL_REAL_IMU)
+  // 4 Mbit/s 每字节仅 2.5 µs。沿用 UART4 的 HAL FIFO 重装顺序；只配置专用镜像的 UART8。
+  // 保留串口原有中断优先级，不用抢占实时采样换取接收余量。设备初始化失败则拒绝进入训练。
+  auto *usb=Serial8.getHandle();
+  if (usb && usb->Instance==UART8 && usb->pRxBuffPtr && usb->RxState==HAL_UART_STATE_BUSY_RX) {
+    HAL_NVIC_DisableIRQ(UART8_IRQn);
+    uint8_t *target=usb->pRxBuffPtr;
+    HAL_StatusTypeDef st=HAL_UART_AbortReceive(usb);
+    if (st==HAL_OK) st=HAL_UARTEx_EnableFifoMode(usb);
+    if (st==HAL_OK) st=HAL_UARTEx_SetRxFifoThreshold(usb, UART_RXFIFO_THRESHOLD_1_2);
+    if (st==HAL_OK) st=HAL_UART_Receive_IT(usb,target,1U);
+    if (st!=HAL_OK) (void)HAL_UART_Receive_IT(usb,target,1U);
+    pilot_hil::usbReady()=st==HAL_OK && (UART8->CR1 & USART_CR1_FIFOEN) &&
+        usb->FifoMode==UART_FIFOMODE_ENABLE && usb->RxState==HAL_UART_STATE_BUSY_RX;
+    HAL_NVIC_EnableIRQ(UART8_IRQn);
+  }
+#endif
   beginGnssReceiverPort();
   Serial6.begin(SERIAL6_BAUDRATE);  // USART6: AnoCom/MAVLink 地面站通信 (波特率见 state_data.h SERIAL6_BAUDRATE)
   Serial5.begin(921600);           // UART5:  上位机轨迹规划接口 (921600 baud)

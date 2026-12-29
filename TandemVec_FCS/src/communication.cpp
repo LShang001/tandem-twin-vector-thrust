@@ -3346,7 +3346,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       ++arg;
     }
 #ifdef BFS_PILOT_HIL_ONLY
-    if (strcmp(arg,"pilot")==0 && &serial==&Serial8 && !g_hil_mode &&
+    if (strcmp(arg,"pilot")==0 && &serial==&Serial8 && !g_hil_mode && pilot_hil::usbReady() &&
         nav_data_source==NavDataSource::INTERNAL && !failsafe_in_flight &&
         (!isLinkUp || (pilot_hil::receiver().fresh(millis()) && pilot_hil::receiver().switchesLow())))
 #else
@@ -4098,6 +4098,8 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
 #ifdef BFS_PILOT_HIL_ONLY
         serial.print(F("[DBG] "));
         serial.println(pilot_hil::kMarker);
+        serial.print(F("[DBG] pilot_uart8_fifo="));
+        serial.println(pilot_hil::usbReady() ? 1 : 0);
 #elif defined(BFS_MISSION_HIL_ONLY)
         serial.println(F("[DBG] COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
 #endif

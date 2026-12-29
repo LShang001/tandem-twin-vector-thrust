@@ -321,7 +321,12 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
 #endif
   // 轨迹规划模式: 模式通道 > 1750 (高档) 且点火开关开启
   // 这意味着只有在制导模式档位且点火开关打开时，才允许接收上位机轨迹规划指令
+#ifdef BFS_PILOT_HIL_ONLY
+  // 飞手模式禁用了伴随机和地面制导入口。CH7 高档应进入定点，不能先选 GUIDED 再超时掉回手动。
+  trajectoryPlanningStarted = false;
+#else
   trajectoryPlanningStarted = inputs.mode_channel_val > 1750 && inputs.is_ignition_enabled;
+#endif
 
   // ========================================================================
   // 步骤 5: 解锁上升沿处理 (一次性初始化)
