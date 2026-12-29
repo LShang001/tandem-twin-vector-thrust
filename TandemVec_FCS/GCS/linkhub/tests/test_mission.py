@@ -48,6 +48,32 @@ class Geometry(unittest.TestCase):
         self.assertGreaterEqual(mp.plan(dict(points=[point(0, 0, 2)]))['seconds'], 8.)
 
 
+class GrantSafety(unittest.TestCase):
+    def test_cancel_expire_change_and_immutable_target(self):
+        from linkhub.assistant.flight import FlightGrant
+        from linkhub.assistant.context import Context
+        link=LinkCore('mock')
+        link.set_modules(['monitor','agent'])
+        host=Mock(core=link)
+        stop=threading.Event()
+        ctx=Context(host,['flight'],[],stop.is_set,lambda *args:True)
+        grants=FlightGrant()
+        route={'points':[point(2)]}
+        token=grants.grant(ctx,'simulate',route)
+        route['points'][0]['n']=12
+        self.assertEqual(grants.take(token,host)[1]['points'][0]['n'],2)
+        token=grants.grant(ctx,'simulate',route)
+        stop.set()
+        with self.assertRaises(ValueError):grants.take(token,host)
+        stop.clear()
+        token=grants.grant(ctx,'simulate',route)
+        with patch('linkhub.assistant.flight.time.monotonic',return_value=time.monotonic()+14):
+            with self.assertRaises(ValueError):grants.take(token,host)
+        token=grants.grant(ctx,'simulate',route)
+        link._reconnects+=1
+        with self.assertRaises(ValueError):grants.take(token,host)
+
+
 class IdleTimer(unittest.TestCase):
     def test_parallel_commands_remain_blocked(self):
         ws = mission.Workstation()
