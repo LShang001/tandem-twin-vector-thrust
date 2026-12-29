@@ -37,7 +37,7 @@ build_sil() {
     ext=.exe
   fi
   BIN_DIR="$out_root/tandem" bash test_host/fw_sil/build_and_run_real.sh --build-only
-  BIN_DIR="$out_root/coaxial" bash test_host/fw_sil/build_and_run_coaxial.sh --build-only
+  EXTRA_CXXFLAGS="$EXTRA_CXXFLAGS -DBFS_LINKHUB_MISSION" BIN_DIR="$out_root/coaxial" bash test_host/fw_sil/build_and_run_coaxial.sh --build-only
   # 单涵道入口构建后自行运行固定 40 s 定高场景，不支持 --build-only。
   BIN_DIR="$out_root/edf" bash test_host/fw_sil/build_and_run_singleedf.sh --build-only
   local bin

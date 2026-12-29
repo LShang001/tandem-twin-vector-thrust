@@ -28,6 +28,7 @@ anocom.py — AnoCom（匿名地面站协议）编解码
   - 遥测字段缩放与 src/communication.cpp 发送实现一致（见各解码函数注释）
 """
 import math
+import binascii
 import struct
 from dataclasses import dataclass
 
@@ -64,6 +65,8 @@ FUNC_ACTUATOR_OUT = 0xF1       # 本工程自定义（手册灵活格式帧）�
 FUNC_VARS_VALUE = 0xF2         # 本工程自定义（手册灵活格式帧）：通用变量值帧 [id u16 LE] + [float LE]
 FUNC_VARS_LIST = 0xF3          # 本工程自定义（手册灵活格式帧）：变量清单请求/应答（仿 0xE0/0xE2）
 FUNC_IMU_HEALTH = 0xF4
+FUNC_MISSION = 0xF6
+FUNC_MISSION_STATUS = 0xF7
 FUNC_LINK_DIAG = 0xF5         # 本工程自定义：链路诊断 8×u32
 FUNC_PARAM_CMD = 0xE0
 FUNC_PARAM_WRITE_READ = 0xE1
@@ -77,7 +80,7 @@ FUNC_NAMES = {
     0x0C: '回航信息', 0x0D: '电压电流', 0x0E: '外接模块状态', 0x20: 'PWM输出',
     0x21: '姿态控制输出', 0x30: 'GPS信息1', 0x40: '遥控器数据', 0xF1: '执行器输出',
     0xF2: '变量值', 0xF3: '变量清单', 0xE0: '参数命令', 0xE1: '参数读写',
-    0xE2: '参数信息', 0xE3: '设备信息',
+    0xE2: '参数信息', 0xE3: '设备信息', 0xF6: '局部任务', 0xF7: '任务状态',
 }
 
 # 参数类型（与固件 AnoDataType 枚举一致，E2 信息帧 PAR_TYPE）
@@ -411,6 +414,38 @@ def decode_device_info(p: bytes) -> dict:
             'pt_ver': pt, 'dev_name': name}
 
 
+def mission_payload(op: int, key: int, seq: int, stamp: int, body: bytes = b'') -> bytes:
+    """F6 帧数据，stamp 来自飞控上次确认，不使用地面系统时钟。"""
+    data = struct.pack('<BBIII', 1, op, key, seq, stamp) + body
+    return data + struct.pack('<H', binascii.crc_hqx(data, 0xffff))
+
+
+def mission_reply(p: bytes) -> dict:
+    """校验并拆解 F7。授权号仅在本机请求事务内使用。"""
+    if len(p) != 37 or binascii.crc_hqx(p[:35], 0xffff) != int.from_bytes(p[35:], 'little'):
+        return {}
+    version, op, result, phase, echo, stamp, key, seq, reason, index, count, *xyz = struct.unpack('<BBBBIIIIBBB6h', p[:35])
+    if (version != 1 or op > 6 or phase > 7 or result > 5 or reason > 13 or count > 12 or
+            index >= max(1, count) or bool(key) != (1 <= phase <= 5)):
+        return {}
+    coords = [c / 100 if c != -32768 else None for c in xyz]
+    return dict(op=op, result=result, phase=phase, echo=echo, stamp=stamp, key=key, seq=seq,
+                reason=reason, index=index, count=count, position=coords[:3], target=coords[3:])
+
+
+def decode_mission_status(p: bytes) -> dict:
+    """仅将状态与实测/参考位置送入波形与 ULog，排除会话控制字段。"""
+    state = mission_reply(p)
+    if not state:
+        return {}
+    row = {f'mission_{field}': state[field] for field in ('phase', 'reason', 'index', 'count', 'result')}
+    for name in ('position', 'target'):
+        for axis, value in zip(('n', 'e', 'up'), state[name]):
+            if value is not None:
+                row[f'mission_{name}_{axis}_m'] = value
+    return row
+
+
 DECODERS = {
     FUNC_IMU_DATA: decode_imu,
     FUNC_MAG_PRESS_TEMP: decode_mag,
@@ -429,6 +464,7 @@ DECODERS = {
     FUNC_ACTUATOR_OUT: decode_actuator,
     FUNC_IMU_HEALTH: decode_imu_health,
     FUNC_LINK_DIAG: decode_link_diag,
+    FUNC_MISSION_STATUS: decode_mission_status,
     FUNC_GPS_INFO1: decode_gps,
     FUNC_DEVICE_INFO: decode_device_info,
 }

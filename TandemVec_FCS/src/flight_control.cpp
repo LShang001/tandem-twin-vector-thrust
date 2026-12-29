@@ -39,6 +39,9 @@
 #include "navigation_task.h"
 #include "QuaternionMath.h"
 #include "sensor_baro.h"
+#ifdef BFS_LINKHUB_MISSION
+#include "FlightMission.h"
+#endif
 #include "sensor_imu.h"      // readIMUData()：GNC 前强制排空 IMU ring，保证用最新采样
 // 纵列双发矢量推力：推进正向映射 + 差速分配 + 物理模型逆解控制分配
 #include "TandemVec_Propulsion.h"
@@ -848,6 +851,9 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
         }
 
         // 外环：计算高度误差 -> 目标垂直速度
+#ifdef BFS_LINKHUB_MISSION
+        if (mission::controller().active()) target_altitude = mission::controller().target.u;
+#endif
         float altitude_error = target_altitude - current_altitude_for_control;
 #ifdef BFS_LONG_GNSS_OUTAGE_DESCENT
 #ifndef BFS_LONG_GNSS_OUTAGE_DESCENT_AGE_S
@@ -1326,6 +1332,12 @@ void handlePositionControl(float roll_rc_raw, float pitch_rc_raw)
     else
     {
       // 运行位置环，计算修正速度
+#ifdef BFS_LINKHUB_MISSION
+      if (mission::controller().active()) {
+        targetNorth = mission::controller().target.n;
+        targetEast = mission::controller().target.e;
+      }
+#endif
       float northError = targetNorth - currentNorth;
       float eastError = targetEast - currentEast;
       targetVelNorth = northPosPID.computeWithExternalDerivative(northError, 0, currentVelNorth, 0.005f);
@@ -3419,6 +3431,34 @@ void runGNCExecutive()
   ControlMode current_mode = determine_control_mode(controller_inputs);
   g_current_flight_mode = current_mode; // 暴露到全局供 handleAnoCom 遥测发送
   g_is_unlocked = controller_inputs.is_unlocked; // 暴露到全局供 handleAnoCom 遥测发送
+
+#ifdef BFS_LINKHUB_MISSION
+  // 只叠加到飞手已选的定点模式。独立 CH10 授权，不更改解锁、推进、限幅或原失效分支。
+  auto &task = mission::controller();
+  const auto centered = [](uint16_t v) { return v > 1475U && v < 1525U; };
+  const float height = InsRelativeHeightUpFromNedDown(relative_down);
+  task.update(millis(), {
+      {relative_north, relative_east, height},
+      {float(INS_GNSS_Packet.velocity_north), float(INS_GNSS_Packet.velocity_east),
+       float(InsVerticalVelocityUpFromNedDown(INS_GNSS_Packet.velocity_down))},
+      raw_rc_values[9],
+      isLinkUp && !failsafe_in_flight && !g_hil_mode && g_is_unlocked && controller_inputs.is_ignition_enabled &&
+          raw_rc_values[4]>1500 && raw_rc_values[5]>1500 && !controller_inputs.is_manual_tvc,
+      centered(raw_rc_values[0]) && centered(raw_rc_values[1]) && centered(raw_rc_values[2]) && centered(raw_rc_values[3]),
+      current_mode==AUTO_POSITION && controller_inputs.attitude_mode==ATTITUDE_MODE,
+      nav_system_initialized && is_origin_lla_set && !nav_initialized_with_fake_origin &&
+          !g_nav_tilt_hard && !g_pos_hold_degraded && !g_pos_hold_reanchor && g_heading_hold_allowed &&
+          g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f});
+  if (task.relinquish) {
+    // 先丢弃旧设定值，再由本拍飞手输入/失效分支接续，禁止回追上一航段。
+    if (std::isfinite(height)) target_altitude=height;
+    if (std::isfinite(relative_north) && std::isfinite(relative_east)) {
+      targetNorth=relative_north;
+      targetEast=relative_east;
+    }
+    northPosPID.reset(); eastPosPID.reset(); northVelPID.reset(); eastVelPID.reset();
+  }
+#endif
 
   // 步骤 3: 根据模式和状态，管理所有PID控制器的积分项
   manage_pid_integrals(controller_inputs, current_mode);

@@ -242,6 +242,10 @@ void AnoComProtocol::parseData(uint8_t *data, uint16_t len)
 
     // 数据解析
     uint8_t funcCode = data[3];
+#ifdef BFS_LINKHUB_MISSION
+    // LinkHub 沿用本项目地面站封装 AB 05 FF。不同地址的 F6 不交给任务回调。
+    if (funcCode == 0xF6 && (data[1] != ANO_LOCAL_ADDR || data[2] != ANO_GND_STATION_ADDR)) return;
+#endif
     // 保存源帧的校验值，供安全协议回传使用（0xE0/0xE1 参数帧 → 0x00 校验帧）
     uint8_t rxSumCheck = data[len - 2];
     uint8_t rxAddCheck = data[len - 1];

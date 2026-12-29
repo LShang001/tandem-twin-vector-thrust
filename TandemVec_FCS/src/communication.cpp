@@ -120,6 +120,9 @@ static Uart *s_dbg_port = &Serial6;
 // ★ 2026-11-06：定义必须**无条件编译**——onAnoRxFrame 在三种机型下都参与编译，
 //   曾把定义裹进 BFS_ANOCOM_ON_USB，导致共轴 env（无此宏）报 s_ano_port 未声明。
 static AnoComProtocol *s_ano_port = &AnoCom;
+#ifdef BFS_LINKHUB_MISSION
+#include "MissionWire.h"
+#endif
 // 遥测协议切换标志：false=AnoCom（GCS 默认）/ true=MAVLink v2（QGC/MP 可连）。
 // 两种设置方式：
 //   ① 编译时定默认值——platformio env 里加 -DBFS_DEFAULT_PROTO_MAVLINK，
@@ -475,6 +478,16 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
                          uint8_t rxSumCheck, uint8_t rxAddCheck)
 {
   ano_rx_total++;
+#ifdef BFS_LINKHUB_MISSION
+  // 仅 UART6。无周期下行，板端不等待串口；收不到回执时地面端必须停止续租。
+  if (funcCode==mission::kRequest) {
+    uint8_t reply[mission::kReplyBytes];
+    if (s_ano_port==&AnoCom && Serial6.availableForWrite()>=mission::kReplyBytes+8 &&
+        mission::exchange(mission::controller(),millis(),data,len,reply))
+      AnoCom.sendData(ANO_GND_STATION_ADDR,mission::kResponse,reply,sizeof(reply));
+    return;
+  }
+#endif
 
   // 需要回传校验帧的功能码 (安全协议要求: 参数写入/命令控制类帧必须返回 0x00 校验帧)
   if (funcCode == ANO_FUNC_PARAM_CMD || funcCode == ANO_FUNC_PARAM_WRITE_READ)

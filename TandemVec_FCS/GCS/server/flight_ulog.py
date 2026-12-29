@@ -41,6 +41,9 @@ TELEMETRY_FIELDS = {
            'imu_prof_delta_us imu_prof_spi_us imu_ring_drop imu_isr_empty'),
     0xf5: 'link_seq link_uptime_ms ano_skip ano_proto_drop mav_skip nav_gap_ms imu_ring_drop imu_isr_empty',
     0xe3: 'dev_id hw_ver sw_ver bl_ver pt_ver',
+    0xf7: ('mission_phase mission_reason mission_index mission_count mission_result '
+           'mission_position_n_m mission_position_e_m mission_position_up_m '
+           'mission_target_n_m mission_target_e_m mission_target_up_m'),
 }
 TELEMETRY_TOPICS = tuple(f'linkhub_{code:02x}' for code in TELEMETRY_FIELDS)
 REPLAY_TOPICS = TELEMETRY_TOPICS + (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',

@@ -94,6 +94,9 @@
 #include <limits>
 #include <random>
 #include <array>
+#if defined(BFS_LINKHUB_MISSION) && defined(FW_SIL_COAXIAL)
+#include "mission_console.h"
+#endif
 // type_traits/utility：--coax-alloc-mode 的字段探测模板（SFINAE）无条件需要，
 // 不随 EKF_NAV_TELEMETRY 开关。
 #include <type_traits>
@@ -1898,7 +1901,14 @@ static int runRealNavLoop(const RealNavConfig &cfg, int seed, float seconds,
       // 对拍轨迹必须记录**调用前**的 target_altitude：固件的垂直 loiter 状态机
       // 会在调用内修改它，若把调用后的值当输入重放，会晚一拍并双重推进。
       const float target_alt_pre_call = target_altitude;
+#if defined(BFS_LINKHUB_MISSION) && defined(FW_SIL_COAXIAL)
+      if (mission_console::enabled) raw_rc_values[9] = k<4400 ? 988 : 1900;
+#endif
       runGNCExecutive();
+#if defined(BFS_LINKHUB_MISSION) && defined(FW_SIL_COAXIAL)
+      if (mission_console::enabled)
+        mission_console::step(k,{float(p.pos[0]),float(p.pos[1]),float(-p.pos[2])});
+#endif
       if (g_trace_ctrl_file != nullptr)
       {
         std::fprintf(
@@ -2919,6 +2929,9 @@ int main(int argc, char** argv) {
     else if (std::strcmp(argv[i],"--fault-at")==0 && i+1<argc) fault_at=std::atof(argv[++i]);
     else if (std::strcmp(argv[i],"--loss")==0 && i+1<argc) loss=std::atof(argv[++i]);
     else if (std::strcmp(argv[i],"--alt")==0 && i+1<argc) target_alt=std::atof(argv[++i]);
+#if defined(BFS_LINKHUB_MISSION) && defined(FW_SIL_COAXIAL)
+    else if (std::strcmp(argv[i],"--mission-console")==0) mission_console::enabled=true;
+#endif
     else if (std::strcmp(argv[i],"--seconds")==0 && i+1<argc) seconds=std::atof(argv[++i]);
     else if (std::strcmp(argv[i],"--mask")==0 && i+1<argc) mask=std::atoi(argv[++i]);
     else if (std::strcmp(argv[i],"--gain-scale")==0 && i+1<argc) gain_scale=std::atof(argv[++i]);
