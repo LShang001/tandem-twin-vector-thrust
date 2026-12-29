@@ -6,7 +6,6 @@
 @ref PROTOCOL-001
 """
 import math
-import struct
 import unittest
 from unittest.mock import Mock
 
@@ -153,6 +152,32 @@ class FirmwareLoop(unittest.TestCase):
         self.assertEqual(self.s['target'], self.s['position'])
         self.send(6, b'\x03', 75)
         self.assertEqual((self.s['phase'], self.s['reason']), (7, 7))
+
+    def test_long_leg_slows_reference_instead_of_losing_tracking(self):
+        self.send(1, mp.encode_plan({'points': [dict(point(10), speed=1)]}))
+        worst = 0.
+        for _ in range(550):
+            self.send(2)
+            worst = max(worst, math.dist(self.s['target'], self.s['position']))
+            if self.s['phase'] in (6, 7):
+                break
+        self.assertEqual(self.s['phase'], 6, self.s)
+        self.assertLess(worst, 2.)
+        self.assertGreater(self.s['truth'][0], 9.)
+
+    def test_avoidance_flies_detour(self):
+        spec = dict(points=[point(10, 0, 1)], zones=[dict(n=5, e=0, radius=1)])
+        self.send(1, mp.encode_plan(spec))
+        nearest = math.inf
+        for _ in range(700):
+            self.send(2)
+            n, e, _ = self.s['truth']
+            nearest = min(nearest, math.hypot(n-5, e))
+            if self.s['phase'] in (6, 7):
+                break
+        self.assertEqual(self.s['phase'], 6, self.s)
+        self.assertGreater(self.s['count'], 1)
+        self.assertGreater(nearest, 1.5)
 
     def test_timeout(self):
         self.send(1, mp.encode_plan(SAMPLE))

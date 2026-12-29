@@ -59,7 +59,7 @@ inline bool inside(Vec p, float originHeight) {
 inline uint32_t duration(Vec delta, float speed) {
   const float length = std::sqrt(norm2(delta));
   const float seconds = std::fmax(1.f, std::fmax(3.75f*std::fabs(delta.u),
-      std::fmax(1.875f*length/speed, std::sqrt(5.774f*length/.6f))));
+      std::fmax(1.875f*length/speed, std::sqrt(5.774f*length/.35f))));
   return static_cast<uint32_t>(std::ceil(seconds*1000.f));
 }
 inline bool valid(const Route &r, float originHeight) {
@@ -149,14 +149,26 @@ class Executive {
       return;
     }
     const Point &p=route_.points[index];
-    const uint32_t elapsed = now-legStart_;
-    if (elapsed < legMs_) {
-      const float t=static_cast<float>(elapsed)/legMs_;
-      target=from_+(origin+p.offset-from_)*(t*t*t*(10.f+t*(-15.f+6.f*t)));
-      return;
+    // @formula dτ/dt=r∈[0,1]，|dr/dt|≤0.25/s。|a|≤0.35r²+1·0.25≤0.6 m/s²。
+    // @ref PROTOCOL-001 时间伸缩只影响参考进度。误差 0.8 m 开始减速，2 m 目标进度为零。
+    // 失联、停滞、驻留、任务总超时全部使用独立的飞控时钟，不受慢放影响。
+    if (progressMs_ < legMs_) {
+      const float distance = std::sqrt(norm2(measured-target));
+      const float requested = std::fmax(0.f,std::fmin(1.f,(2.f-distance)/1.2f));
+      const float step = .00025f*dt;
+      const float next = std::fmax(rate_-step,std::fmin(rate_+step,requested));
+      progressMs_ += .5f*(next+rate_)*dt;
+      rate_=next;
+      if (now-legStart_ > 3u*legMs_+15000u) return finish(Tracking);
+      if (progressMs_ < legMs_) {
+        const float t=progressMs_/legMs_;
+        target=from_+(origin+p.offset-from_)*(t*t*t*(10.f+t*(-15.f+6.f*t)));
+        return;
+      }
+      endpoint_=now;
     }
     target=origin+p.offset;
-    if (elapsed-legMs_ > 15000u+p.holdMs) return finish(Tracking);
+    if (now-endpoint_ > 15000u+p.holdMs) return finish(Tracking);
     // 到点判据使用导航反馈，连续满足至少 0.5 s；偏离就重新计时。
     const Vec error=measured-target;
     if (xy2(error)>.36f || std::fabs(error.u)>.35f || speed2_>.16f) {
@@ -223,6 +235,8 @@ class Executive {
   void beginLeg(uint32_t now) {
     from_=target;
     legStart_=now;
+    progressMs_=0.f;
+    rate_=1.f;
     legMs_=duration(origin+route_.points[index].offset-from_,route_.points[index].speed);
     phase=Running;
   }
@@ -235,7 +249,8 @@ class Executive {
   }
   bool armedEdge_=false, releasePending_=false, moving_=false;
   uint32_t lowSince_=0, lastLow_=0, last_=0, since_=0, received_=0, legStart_=0, legMs_=0, dwell_=0;
-  float speed2_=0;
+  float speed2_=0, progressMs_=0, rate_=1;
+  uint32_t endpoint_=0;
   Vec from_{}, jog_{};
   Route route_{};
 };

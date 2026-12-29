@@ -99,7 +99,7 @@ def plan(spec: dict) -> dict:
             # @formula 五次时间律，峰值速度 1.875 L/T、峰值加速度小于 5.774 L/T²。
             # @ref PROTOCOL-001 板端 duration 同步约束垂向速度、三维速度和加速度。
             secs = math.ceil(1000 * max(1., 1.875 * dist / speed, 3.75 * abs(u - last[2]),
-                                        math.sqrt(5.774 * dist / .6))) / 1000
+                                        math.sqrt(5.774 * dist / .35))) / 1000
             wait = hold if final else 0.
             route.append(dict(n=n, e=e, up=u, speed=speed, hold=wait, waypoint=i if final else 0,
                               start=round(duration, 3), seconds=secs))
