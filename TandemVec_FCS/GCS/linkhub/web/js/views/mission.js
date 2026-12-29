@@ -5,7 +5,7 @@
  * @units m、s、m/s
  * @ref PROTOCOL-001
  */
-import {api,toast,esc} from '../core.js';
+import {api,toast,esc,authHeaders,hasModule} from '../core.js';
 import {RouteMap,profile,preview} from '../mission-map.js';
 import {session} from '../mission-session.js';
 
@@ -57,7 +57,7 @@ export function render(container){
        <div data-m="table"></div><div class="ms-actions">${action('add','＋ 增加一行')}${action('home','回到原点')}${action('undo','撤销')}</div>
        <div data-m="zonesTable"></div><small>最多 12 个执行点，4 个禁入圆。规划留 2 m 余量。参考时长含驻留，飞控落后时会自动放慢。静态绕行不能保证实际净距。</small>
       </section>
-      <section class="ms-log"><div class="ms-bar"><b>执行记录</b>${action('log','导出轨迹 CSV')}</div><ol data-m="events"></ol></section>
+      <section class="ms-log"><div class="ms-bar"><b>执行记录</b><div class="ms-actions">${action('store','存入记录库')}${action('log','导出轨迹 CSV')}</div></div><ol data-m="events"></ol></section>
     </div></div>`;
   const $=k=>root.querySelector('[data-m="'+k+'"]');
   const map=new RouteMap($('map'));
@@ -65,8 +65,9 @@ export function render(container){
   try{const file=localStorage.getItem(key);if(file)spec=readFile(file);}catch{}
   const serialized=()=>JSON.stringify({format:'unignc.local.v1',...spec},null,2);
   const flight=session(root,()=>({valid:!!plan,spec,plan}),receive);
+  // 界面也会用上一条回执锁住编辑区。只把新回执记成轨迹样本。
   function receive(s,running){
-    if(s){
+    if(s && s!==live){
       if(!live || (s.phase===1&&live.phase!==1 &&live.phase!==0)){
         map.fit(spec,plan);
         track=[];$('events').replaceChildren();cursor=0;$('seek').value=0;paintProfile();
@@ -76,7 +77,10 @@ export function render(container){
         const li=document.createElement('li');li.textContent=`${(s.stamp/1000).toFixed(2)} s　${$('phase').textContent}　${$('progress').textContent}`;
         $('events').prepend(li);
       }
-      if(s.phase>=1)track.push(s);
+      if(s.phase>=1){
+        if(track.at(-1)?.stamp===s.stamp)track[track.length-1]=s;
+        else track.push(s);
+      }
       if(track.length>6000)track.shift();
       const extent=Math.max(...[s.position,s.target,s.truth].filter(Boolean)
         .flatMap(([n,e])=>[Math.abs(n-map.n),Math.abs(e-map.e)]));
@@ -85,6 +89,7 @@ export function render(container){
     if(running && !root.classList.contains('ms-flying') && !s?.truth && s?.count)root.scrollIntoView({block:'start'});
     root.classList.toggle('ms-flying',running);
     live=s;$('log').disabled=!track.length;
+    $('store').disabled=running||!track.length||!hasModule('record');
     for(const b of root.querySelectorAll('.ms-editor input,.ms-editor button,[data-m=demo],[data-m=load],[data-m=clear],[data-m=points],[data-m=zones]'))b.disabled=running;
     $('undo').disabled=running||!before.length;
     $('add').disabled=$('home').disabled=running||spec.points.length>=12;
@@ -185,14 +190,35 @@ export function render(container){
     }catch(e){toast(e.message,'bad');}
   };
   $('save').onclick=()=>{if(plan)download('LinkHub-route.json',serialized(),'application/json');else toast('请先通过规划检查');};
-  $('log').onclick=()=>{
+  function csv(){
     const rows=['t_ms,phase,reason,index,n_m,e_m,up_m,target_n_m,target_e_m,target_up_m,truth_n_m,truth_e_m,truth_up_m'];
-    for(const s of track)rows.push([s.stamp,s.phase,s.reason,s.index,...s.position,...s.target,...(s.truth||[null,null,null])].join(','));
-    download('LinkHub-'+(track[0]?.truth?'SIL':'UART6')+'-track.csv',rows.join('\n'),'text/csv');
+    // 毫秒时钟回绕时保持 CSV 单调，方便记录库按时间定位。
+    let wrap=0,last=0;
+    for(const s of track){
+      if(s.stamp<last)wrap+=4294967296;
+      rows.push([wrap+s.stamp,s.phase,s.reason,s.index,...s.position,...s.target,...(s.truth||[null,null,null])].join(','));
+      last=s.stamp;
+    }
+    return rows.join('\n');
+  }
+  const trackName=()=>('LinkHub-'+(track[0]?.truth?'SIL':'UART6')+'-track-'+Date.now()+'.csv');
+  $('log').onclick=()=>download(trackName(),csv(),'text/csv');
+  $('store').onclick=async()=>{
+    if(!track.length||flight.active())return;
+    $('store').disabled=true;
+    const data=new FormData();
+    data.append('file',new Blob([csv()],{type:'text/csv'}),trackName());
+    try{
+      const r=await fetch('/api/record/upload',{method:'POST',headers:authHeaders(),body:data});
+      const result=await r.json();
+      if(!r.ok||!result.ok)throw new Error(result.error||'轨迹保存失败');
+      toast('已存入记录与回放 · '+result.name);
+    }catch(e){toast(e.message,'bad');}
+    finally{$('store').disabled=flight.active()||!track.length;}
   };
   const refresh=()=>{draw();paintProfile();};
   const resized=new ResizeObserver(refresh);resized.observe(cv);resized.observe($('profile'));
   window.addEventListener('theme',refresh);
-  choose('points');rebuild();$('log').disabled=true;map.fit(spec);void replan(true);
+  choose('points');rebuild();$('store').disabled=$('log').disabled=true;map.fit(spec);void replan(true);
   return ()=>{closed=true;flight.dispose();resized.disconnect();window.removeEventListener('theme',refresh);};
 }

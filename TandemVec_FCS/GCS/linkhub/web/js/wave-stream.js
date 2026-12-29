@@ -21,7 +21,10 @@ export function createWaveStream(ctx, onGap) {
   }
   function receive(msg) {
     if (msg.replay !== !!state.status?.replay?.on || !matches(msg)) return;
-    if (generation !== msg.gen) clear();
+    if (msg.gen != null) {
+      if (generation != null && generation !== msg.gen) clear();
+      generation = msg.gen;
+    }
     if (msg.reset) onGap();
     for (const {k, r} of msg.f) {
       for (let col = 0; col < k.length; col++) {
@@ -62,7 +65,7 @@ export function createWaveStream(ctx, onGap) {
       reconnect();
     },
     take() {
-      if (generation !== state.status?.wave_gen) clear();
+      if (state.status?.wave_gen != null && generation !== state.status.wave_gen) clear();
       if (!size) return null;
       const batch = pending;
       pending = Object.create(null);

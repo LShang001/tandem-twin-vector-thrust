@@ -3,7 +3,11 @@
 @frame NED 垂直取反的局部坐标系 @units m、秒
 @ref PROTOCOL-001
 """
+import csv
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from playwright.sync_api import sync_playwright, expect
 from server_fixture import LinkHubServerTest
 
@@ -12,6 +16,8 @@ class MissionUI(LinkHubServerTest):
     def test_workstation(self):
         link = self.service.core = self.service.LinkCore('fixture')
         link.set_modules(['monitor', 'record'])
+        tmp = self.enterContext(TemporaryDirectory(dir=Path(__file__).resolve().parents[4] / 'tmp'))
+        self.enterContext(patch.object(self.service, 'OUTPUT_DIR', Path(tmp)))
         self.addCleanup(self.service.mission_station.close)
         self.addCleanup(link.stop)
         with sync_playwright() as pw:
@@ -70,6 +76,20 @@ class MissionUI(LinkHubServerTest):
                 page.keyboard.press('Escape')
                 expect(ui('phase')).to_have_text('已交还')
                 page.wait_for_timeout(300)
+                with page.expect_download() as download:
+                    ui('log').click()
+                with download.value.path().open(encoding='utf8') as stream:
+                    rows = list(csv.DictReader(stream))
+                times = [int(r['t_ms']) for r in rows]
+                self.assertEqual(times, sorted(set(times)))
+                with page.expect_response('**/api/record/upload') as upload:
+                    ui('store').click()
+                name = upload.value.json()['name']
+                self.assertTrue(name.startswith('LinkHub-SIL-'))
+                _, replay = self.post('/api/record/replay', {'file': name, 'speed': 0})
+                self.assertEqual(replay['total'], len(times))
+                self.post('/api/record/replay_stop')
+                self.assertTrue({1, 2, 4, 7} <= {int(r['phase']) for r in rows})
                 ui('simulate').click()
                 expect(ui('phase')).to_have_text('就绪')
                 ui('manual').locator('summary').click()

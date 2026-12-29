@@ -67,9 +67,11 @@ export function session(root,read,update){
       const reply=await post(action,sid,payload);
       if(dead||epoch!==generation){if(!sid)post('close',reply.sid).catch(()=>{});return;}
       opening=starting=false;sid=reply.sid;sim=reply.simulated;state=reply.state;
+      // 以本条已确认的方向为准，松手前发出的旧回执不能把界面提前切到保持。
+      if(reply.rejection&&action==='jog'){detach(reply.rejection+'，已停止手动续租');return;}
       const msg=reply.rejection||reasons[state.reason]||({
         1:'授权有效 20 秒。可启动航线或按住方向键微调。',2:'正在跟踪航段，按 Esc 交还控制。',3:'核验到点距离、速度与驻留时间。',
-        4:'暂停并保持当前位置，仍需要前台心跳。',5:dir?'手动平移，松开停移。':'手动保持，退出后重新接入可执行航线。',
+        4:'暂停并保持当前位置，仍需要前台心跳。',5:payload?(dir?'手动平移，松开停移。':'正在确认停止移动…'):'手动保持，退出后重新接入可执行航线。',
         6:'全部航点已达，已交还定点控制。'}[state.phase]||'');
       if(queued==='start'&&state.phase!==1)queued='';
       starting=queued==='start';
