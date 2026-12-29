@@ -1,6 +1,6 @@
 ---
 name: "ground-station-telemetry-hub"
-description: "在 Windows 本机搭或改地面站链路中枢（串口独占 + UDP 多路分发 + 模块化 Web 监控面板）时使用：覆盖模块注册与能力自描述、relay-only/monitor/full 模式预设、收发 socket 拆分规避 Windows UDP 10054、峰值类统计必须用 max(|vmin|,|vmax|)、无数据不误报、窄屏降级、模式往返与提交核验等已实测做法。触发词：地面站、中转脚本、串口转发、UDP 分发、遥测面板、linkhub、relay-only、峰因素、10054、串口释放。"
+description: "Use when 修改或验证 LinkHub 地面站的串口转发、波形延迟、遥测录放或任务飞行。"
 ---
 
 ## When to Use
@@ -12,9 +12,9 @@ description: "在 Windows 本机搭或改地面站链路中枢（串口独占 + 
 ## Prerequisites
 
 - 先确认串口归属：谁持串口、其余消费者走哪几个 UDP 端口（本工作区实现＝LinkHub 持串口 + 三路 UDP 分发）。
-- 本工作区已有可参考实现：`TandemVec_FCS/GCS/linkhub/`（commit 184745ae；modules.py / core.py / server.py / cli.py / app.py + web/ 面板 + 启动LinkHub.vbs）。同类需求先读它再动手，不要另起一套。
+- 当前入口在 `TandemVec_FCS/GCS/linkhub/`。桌面主线为 `desktop/src-tauri` 和 Python 服务，核对 `modules.py`、`core.py`、`server.py`、`web/js/core.js`。任务控制还需读固件 AGENTS、`FlightMission.h` 和 PROTOCOL-001 中的局部任务扩展。
 - 自测条件：能起本地测试服务、能开浏览器看控制台、能查端口与串口占用。
-- 改文件按用户要求逐处手动改（读 → 改 → 读回核对），脚本只用于只读统计与校验。
+- 回归先隔离 APPDATA、配置和输出目录，端口由系统分配。模拟串口与真实串口分别验收，保存测试时所用源和版本。
 
 ## Procedure
 
@@ -38,7 +38,7 @@ description: "在 Windows 本机搭或改地面站链路中枢（串口独占 + 
 8. 桌面壳（pywebview/WebView2）与浏览器是同一套前端同一个服务，"两边不一样"先查两件事：窗口宽度触发了不同屏形布局（正常），以及 WebView2 缓存了旧 JS/CSS。无构建 ES 模块文件名不带版本号，必须给静态响应加 `Cache-Control: no-cache`（带 ETag 回源校验，没变 304），否则桌面窗永远旧、浏览器永远新。
 9. WScript 读 .vbs 默认按 ANSI：UTF-8 无 BOM 或 ASCII 写入会把中文路径读成 `???`，`sh.CurrentDirectory` 报 8007007B 并弹错误框静默中止，看起来像"启动器坏了"。含中文的 .vbs 必须存 UTF-16 LE 带 BOM（pwsh `Set-Content -Encoding Unicode`）；VBS 里双引号用 Chr(34) 拼，单引号不需要转义。
 10. 本机实测 pythonw.exe / pyw.exe 在标准句柄为 NULL（真无控制台，如 wscript 拉起）时起不来，连 `-S -c` 最小脚本都静默退出；有控制台或重定向句柄才正常。无控制台启动器的可行做法：隐藏 cmd（窗口样式 0）提供句柄并把输出重定向到日志，`sh.Run "cmd /c pyw -3.12 -m linkhub.app >> log 2>&1", 0, False`；用户只看到 WebView 窗口。配套：pythonw 下 sys.stdout/stderr 为 None，所有 print 必须-guard，报错改弹 MessageBox。
-11. 实时曲线别用 WS 推送快照（10Hz）画：15s 窗只有 150 点铺几百像素，必然折线台阶。改读后端每帧时序缓冲（实测 100Hz），按像素列聚合「均值画线 + min/max 画抖动包络」，再对聚合后的列做 5 点加权平滑（按原始点平滑在 550Hz 下只覆盖几毫秒＝没做）；插值用单调三次（Fritsch–Carlson）防过冲造出假峰值。多通道各自量程归一化，y 轴刻度只单通道时标，多条靠图例读数。平滑只做显示、可开关，原始数据不动。
+11. 实时波形走 `wave_sub` 增量，低频 `tick` 仅作快照。订阅按可见通道合并，按源代号在切串口、定位、退出回放时清空游标。按时间桶保留极值和断档，平滑只作用于显示。禁止用总重绘次数代替样本推进率。帧率、最近样本年龄、主线程用时分别测，GPU 进程 CPU 用时不能当 GPU 使用率。
 12. 桌面壳"文字不能框选"先查壳配置再怀疑前端：pywebview `text_select=False` 会全局禁选，且它只在 `debug=True` 时开右键菜单（`AreDefaultContextMenusEnabled = _state['debug']`）；配 `webview.settings['OPEN_DEVTOOLS_IN_DEBUG']=False` 可只要菜单/F12 不自动弹 devtools 窗。Tauri/wry 默认也关右键菜单，需 `with_webview` 拿 `platform.controller().CoreWebView2().Settings()` 显式 `SetAreDefaultContextMenusEnabled(true)`；注意 `AreBrowserAcceleratorKeysEnabled` 不在 `ICoreWebView2Settings` 上（编译报 E0599），别写。
 13. Tauri 壳管 Python 子进程：`frontendDist` 相对 **src-tauri** 解析（web 在上一级的上一级就写 `../../web`）；子进程 stdout/stderr 必须接管道（NULL 句柄下 Python 起不来，见 Pitfall 10），`creation_flags(CREATE_NO_WINDOW)` 去黑窗；关窗先通过本机 `/api/shutdown` 关闭 CSV 录制和链路，等待子进程自行退出，超时再终止。发行包可用 `--offline` 和隔离的 AppData 验证窗口、服务版本、关窗后进程退出及端口释放。串口释放须在实际连接过设备的验证中确认可重新打开。根仓库 `.gitignore` 的 `*.lock` 会挡 Cargo.lock，二进制应用要在子目录 `.gitignore` 写 `!src-tauri/Cargo.lock` 并 `git add -f`。
 14. 验证 WebView2 右键菜单不能用主窗 printwindow/截图：菜单是独立弹窗 HWND，主窗捕获不到，会误判"菜单没开"。用全屏 OCR（scope=desktop）查「复制」；验证框选复制用 Ctrl+A→Ctrl+C 后读系统剪贴板（ctypes 必须设 `GetClipboardData.restype=c_void_p`、`GlobalLock.restype/argtypes=c_void_p`，否则 64 位句柄被截断访问违规）。
@@ -53,6 +53,9 @@ description: "在 Windows 本机搭或改地面站链路中枢（串口独占 + 
 - 前端：全部页面 + 独立窗口 + 手机视口，控制台零报错、零横向溢出。
 - 布局：桌面 / 平板竖 / 平板横 / 手机各档实测「短内容面板 scrollHeight−clientHeight ≤2」（列表型面板本就该滚动，不算裁切）、首屏面板数、页高≈视口高；拖拽后顺序与尺寸持久化、✕ 隐藏→菜单恢复闭环各跑一遍。
 - 曲线：单通道看刻度与平滑、多通道看归一化与包络；关平滑应回到原始跳变（证明平滑只影响显示）。
-- 启动器：双击 .vbs 后查监听端口归属进程名（pythonw）与窗口标题、cmd 宿主 MainWindowTitle 为空（真隐藏）、静态响应带 no-cache。
+- 波形回归运行 `py -3.12 TandemVec_FCS/GCS/linkhub/tests/check_wave_controls.py`，覆盖横轴、分轨纵轴、拖动、冻结和退订。用已录数据检查横竖屏，取曲线有效绘图区的样本，排除刻度标签。
+- 录放回归对照 `test_record_replay.py`、`test_wave_stream.py`。用独立 pyulog 对照接收帧计数和各主题时间。地面 ULog 保存已解码主题，CSV 为限频快照，MAVLink tlog 存原帧。板载 PWM 是微秒，0x20 是 0.01% 原始输出值。氧压单独放液体火箭选装面板。
+- 飞行控制先用 Git Bash 从仓库根运行 `bash TandemVec_FCS/GCS/linkhub/build_twin_sil.sh`，再执行 `py -3.12 TandemVec_FCS/GCS/linkhub/tests/check_mission.py` 和 `test_mission.py`。检查实测驻留、真值误差、切页停止续租、飞手优先、断链和会话失效。普通监测、回放、天枢均不发任务控制帧。不要自动烧录或以仿真代替飞行放行。
+- 发行包使用 `desktop/build-windows.ps1`，验证其内置服务支持 `--offline`，核对打包后的页面、三机型 SIL、记录与启动/退出。源码服务通过不等于打包产物通过。
 - 提交核验：`git show HEAD --stat` 能看到目标文件与关键改动，文件数与行数与自报一致。
 - 收尾：记录并停掉自己拉起的测试服务 PID，复查端口与串口释放；未拿到肯定结果就如实写未释放，不写成已释放。

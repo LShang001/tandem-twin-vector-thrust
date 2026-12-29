@@ -133,7 +133,36 @@ def count_verify_items() -> int:
     return len(planner(include_sil=False, include_host=False))
 
 
+def mission_constant(pattern: str) -> int:
+    """定点任务的容量与续租门限取自实际执行头文件。"""
+    header = ROOT / 'TandemVec_FCS' / 'include' / 'FlightMission.h'
+    match = re.search(pattern, header.read_text(encoding='utf-8'))
+    if not match:
+        raise ValueError(f'未找到局部任务约束 {pattern}')
+    return int(match.group(1))
+
+
 FACTS = [
+    {
+        'name': '局部航线执行点容量',
+        'actual': lambda: mission_constant(r'Point points\[(\d+)\]'),
+        'patterns': [r'最多 (\d+) 个执行点'],
+    },
+    {
+        'name': '局部航线禁入圆容量',
+        'actual': lambda: mission_constant(r'Circle avoid\[(\d+)\]'),
+        'patterns': [r'最多 (\d+) 个禁入圆'],
+    },
+    {
+        'name': '自动航线心跳失效毫秒',
+        'actual': lambda: mission_constant(r'phase==Jogging \? \d+u : (\d+)u'),
+        'patterns': [r'自动及暂停的续租超时为 (\d+) ms'],
+    },
+    {
+        'name': '手动微调心跳失效毫秒',
+        'actual': lambda: mission_constant(r'phase==Jogging \? (\d+)u : \d+u'),
+        'patterns': [r'自动及暂停的续租超时为 \d+ ms，手动为 (\d+) ms'],
+    },
     {
         'name': '板载日志浮点通道数',
         'actual': lambda: nand_constant('W25N01GV_log.h', r'#define W25N01GV_LOG_CHANNELS (\d+)'),
