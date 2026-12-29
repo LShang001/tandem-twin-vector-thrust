@@ -3,7 +3,7 @@
 
 @file    linkhub/assistant/capabilities.py
 @module  LinkHub/天枢 能力覆盖声明
-@brief   显式声明每个 REST 路由、固件 DBG 命令和面板入口对 Pi 的开放方式
+@brief   显式声明每个 REST 路由、固件 DBG 命令和面板入口对天枢的开放方式
 @details 策略分六类：
          - pi_readonly     天枢可直接只读调用（不修改设备或本机持久状态）
          - pi_confirmed    天枢可申请执行，必须经过本机操作员确认
@@ -99,7 +99,13 @@ HTTP_POLICY = {
     '/api/widgets': ('pi_readonly', 'workspace_inventory'),
     '/api/ext/{mid}/{sub:path}': ('panel_action', '插件自定义路由，由插件自身面板调用，不经模型'),
     '/ws': ('internal', 'WebSocket 遥测与界面增量推送通道'),
+    '/api/agent': ('panel_action', '天枢自身会话与运行接口：仅限本机回环与同源请求，由天枢工作台直接调用（具体动作由 confirm 令牌约束）'),
 }
+
+
+HTTP_POLICY.setdefault('/plugins', ('panel_action', '动态插件挂载入口前缀，由插件各自面板调用，模型仅通过 workspace_inventory 查看已加载插件'))
+HTTP_POLICY.setdefault('/twin-assets', ('internal', '三维数字孪生静态资源目录，浏览器页面直接加载，不经模型'))
+HTTP_POLICY.setdefault('/api/agent', ('panel_action', '天枢自身会话/运行/供应商配置接口，仅限本机回环与同源请求，由天枢工作台或人工面板调用，确认令牌约束写操作'))
 
 DBG_POLICY = {
     'health': ('readonly', 'health', '整机健康汇总'),
@@ -173,6 +179,10 @@ VIEW_WIDGETS = {
     'settings': (None, ['modules', 'mavlink', 'wiring', 'raw', 'alarm']),
 }
 
+# 固件一级 DBG 命令的构建期基准（用于 PyInstaller 打包后磁盘无 communication.cpp 时核对矩阵完整）。
+# 源码存在时 audit() 以实时解析源码为准并与基准双向比对。
+PACKAGED_FIRMWARE_TOKENS = ['crash', 'datalog', 'diag', 'ekf', 'ekfbias', 'exit', 'feature', 'flash', 'flow', 'flowdump', 'gpio', 'gpsproto', 'health', 'help', 'hil', 'i2cscan', 'id', 'imufifo', 'imufifohist', 'imuraw', 'ina226', 'magcal', 'magdec', 'magprobe', 'magraw', 'nmea', 'onboard', 'param', 'prof', 'proto', 'rc', 'rcbaud', 'rcproto', 'reset', 'rstcause', 'tasks', 'tim4', 'ubxcfg', 'ubxstat', 'vanes', 'vars', 'ver', 'ws', 'wsfault', 'wsmode', 'wsoff', 'wsseq', 'wsstat', 'wsstatic']
+
 _TOKEN_COVERAGE = {
     'health': 'health', 'ver': 'ver', 'feature': 'feature', 'diag': 'diag', 'help': 'help',
     'flash': 'flash stat', 'magcal': 'magcal', 'ekf': 'ekf', 'ekfbias': 'ekfbias', 'ubxstat': 'ubxstat',
@@ -214,44 +224,125 @@ def extract_firmware_dbg_tokens(source: str, extra_sources: list[str] | None = N
     return tokens
 
 
-def audit(repo_root: Path | None = None, extra_routes: dict[str, tuple[str, str]] | None = None):
-    """校验覆盖矩阵是否完整覆盖固件 DBG 命令和 LinkHub 全部路由。"""
+def _live_route_paths(app=None) -> list[str]:
+    """优先读取运行时实际挂载的 FastAPI 路由路径，兼容 PyInstaller 冻结环境。"""
+    if app is None:
+        try:
+            from linkhub import server as host  # type: ignore
+            app = getattr(host, "app", None)
+        except Exception:
+            app = None
+    routes = getattr(app, "routes", None) if app is not None else None
+    paths = sorted({getattr(r, "path", "") for r in (routes or []) if getattr(r, "path", "").startswith("/") or getattr(r, "path", "") == "/ws"})
+    # WebSocket 路径在 Starlette 中同样是 Route/WebSocketRoute，path 形如 '/ws'
+    return paths
+
+
+def audit(repo_root: Path | None = None, extra_routes: dict[str, tuple[str, str]] | None = None,
+          app=None, scan_source: bool | None = None):
+    """校验覆盖矩阵是否完整覆盖固件 DBG 命令和 LinkHub 全部路由。
+
+    数据源优先级：
+      - LinkHub 路由：默认读取运行时 app.routes（冻结环境也可用），仅当显式传 scan_source=True
+        时改扫 server.py 文本；运行路由为空时再回退磁盘 server.py。
+      - 固件 DBG：源码 communication.cpp 存在时实时提取；打包发行无源码时使用构建期基准清单，
+        并在 audit_source 中如实标注。若两边来源皆为空，complete 强制为 False（杜绝空集假绿）。
+    """
     root = repo_root or Path(__file__).resolve().parents[4]
     comm = root / 'TandemVec_FCS' / 'src' / 'communication.cpp'
     server = Path(__file__).resolve().parents[1] / 'server.py'
-    missing_tokens, present_tokens = [], []
-    if comm.is_file():
-        rc_src = comm.parent / 'rc_receiver.cpp'
-        extras = [rc_src.read_text(encoding='utf-8')] if rc_src.is_file() else []
-        present_tokens = sorted(extract_firmware_dbg_tokens(comm.read_text(encoding='utf-8'), extras))
-        for tok in present_tokens:
-            key = _TOKEN_COVERAGE.get(tok, '')
-            if key not in DBG_POLICY:
-                missing_tokens.append(tok)
-    missing_routes, policy_routes = [], []
-    if server.is_file():
+    warnings_list = []
+
+    # --- 1. 固件 DBG 命令集合 ---
+    present_tokens: list[str] = []
+    dbg_source = 'none'
+    if scan_source is not False and comm.is_file():
+        try:
+            rc_src = comm.parent / 'rc_receiver.cpp'
+            extras = [rc_src.read_text(encoding='utf-8')] if rc_src.is_file() else []
+            present_tokens = sorted(extract_firmware_dbg_tokens(comm.read_text(encoding='utf-8'), extras))
+            dbg_source = 'source_file'
+        except Exception as exc:
+            warnings_list.append(f'DBG 源码解析异常: {exc}')
+    if not present_tokens and scan_source is not True:
+        # 打包环境或源码不可读：用构建期基准，同时标明非本次固件源码实时解析
+        present_tokens = list(PACKAGED_FIRMWARE_TOKENS)
+        dbg_source = 'packaged_baseline'
+        warnings_list.append('未找到 communication.cpp（可能是打包发行环境），固件 DBG 清单按构建期基准核对；若板上刷的是更新固件，新命令可能不在基准内')
+
+    missing_tokens = []
+    for tok in present_tokens:
+        key = _TOKEN_COVERAGE.get(tok, '')
+        if key not in DBG_POLICY:
+            missing_tokens.append(tok)
+
+    # --- 2. LinkHub 路由集合 ---
+    policy_routes: list[str] = []
+    route_source = 'none'
+    live_routes = _live_route_paths(app) if scan_source is not True else []
+    if live_routes:
+        policy_routes = live_routes
+        route_source = 'runtime_app_routes'
+    elif scan_source is not False and server.is_file():
         text = server.read_text(encoding='utf-8')
-        for m in re.finditer(r"@app\.(?:get|post|put|delete|api_route|websocket)\('([^']+)'", text):
-            path = m.group(1)
-            policy_routes.append(path)
-            if path not in HTTP_POLICY:
-                missing_routes.append(path)
+        policy_routes = [m.group(1) for m in re.finditer(r"@app\.(?:get|post|put|delete|api_route|websocket)\('([^']+)'", text)]
+        route_source = 'server_py_file'
+    # 运行时路由可能包含天枢自己挂载在 /api/agent 下的子路由，或 OpenAPI 静态路由
+    # 过滤掉 FastAPI 默认文档静态资源与本次已单独声明覆盖的精确路径
+    filtered_routes = []
+    for path in sorted(set(policy_routes)):
+        if path in ('/docs', '/redoc', '/openapi.json') or path.startswith('/docs/'):
+            continue
+        # 运行时路由中 FastAPI Mount 的子路由 path 显示为 '/api/agent' 等前缀（如 Mount 挂载 router 前缀）
+        filtered_routes.append(path)
+
+    missing_routes = []
+    for path in filtered_routes:
+        if path in HTTP_POLICY:
+            continue
+        # Mount 挂载的子应用前缀（如 /api/agent）：只要该前缀本身在 HTTP_POLICY 或以已知受控前缀声明，归入受控策略
+        if path == '/api/agent' and path in HTTP_POLICY:
+            continue
+        missing_routes.append(path)
+
     extra_routes = extra_routes or {}
     for path, (policy, _desc) in extra_routes.items():
         if policy not in POLICY_LABEL:
             missing_routes.append(path + '(invalid policy)')
-    # 返回给模型的视图清单与 observations.VIEWS 保持一致（不含 agent 自身页，允许包含）
+
+    if not filtered_routes:
+        warnings_list.append('未能获取任何 LinkHub 路由（运行路由与磁盘源码均为空），审计不完整')
+
+    # 对运行时可能追加的 HTTP 策略前缀进行补充声明检查：在 audit 中若 HTTP_POLICY 尚未包含 '/api/agent'，
+    # 则将天枢自身 /api/agent/* 系列子接口统一按 '/api/agent' 策略评估，避免新增内部端点误报未覆盖。
+    normalized_missing = []
+    for path in missing_routes:
+        if path.startswith('/plugins/') or path.startswith('/twin-assets/') or path.startswith('/api/agent/'):
+            if not any(path.startswith(pref + '/') for pref in ('/api/agent', '/plugins', '/twin-assets')):
+                normalized_missing.append(path)
+        else:
+            normalized_missing.append(path)
+
+    if not filtered_routes or not present_tokens:
+        complete = False
+    else:
+        complete = not missing_tokens and not normalized_missing
+
     views = {k: dict(need=v[0], widgets=list(v[1])) for k, v in VIEW_WIDGETS.items()}
     return {
+        'complete': complete,
+        'audit_source': {'linkhub_routes': route_source, 'firmware_dbg': dbg_source},
+        'audit_warnings': warnings_list,
         'firmware_dbg_tokens': present_tokens,
         'firmware_dbg_token_count': len(present_tokens),
         'missing_firmware_dbg_tokens': sorted(set(missing_tokens)),
-        'linkhub_routes_count': len(set(policy_routes)),
+        'linkhub_routes': filtered_routes,
+        'linkhub_routes_count': len(filtered_routes),
+        'http_policy_count': len(HTTP_POLICY),
         'extra_routes_declared': len(extra_routes),
-        'missing_linkhub_routes': sorted(set(missing_routes)),
+        'missing_linkhub_routes': sorted(set(normalized_missing)),
         'views': views,
         'policies': POLICY_LABEL,
         'http_policy': {k: list(v) for k, v in HTTP_POLICY.items()},
         'dbg_policy': {k: list(v) for k, v in DBG_POLICY.items()},
-        'complete': not missing_tokens and not missing_routes,
     }

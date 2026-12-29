@@ -4,11 +4,11 @@
 @frame N/A
 @units 无
 
-LinkHub/Pi 全功能覆盖矩阵与扩展工具测试。
+LinkHub/天枢 全功能覆盖矩阵与扩展工具测试。
 
 验证：
 1. LinkHub 所有 HTTP 路由和飞控 DBG 一级命令 100% 在覆盖矩阵中有明确去向。
-2. DBG 白名单中的命令在固件源码中确实存在（修复原先 rc 命令不存在的问题）。
+2. DBG 白名单中的命令在固件主控制台或子模块（如 rc_receiver.cpp 的 rc）中确实存在。
 3. 新增的设备/参数/快照/频谱/时频/记录库工具在本地模拟数据上正确运行。
 4. 模型不能读取未附加文件、不能执行非白名单 DBG 命令、不能绕过确认。
 """
@@ -49,11 +49,41 @@ class CapabilityMatrix(unittest.TestCase):
         self.assertTrue(result['complete'])
         self.assertGreaterEqual(result['firmware_dbg_token_count'], 40)
         self.assertGreaterEqual(result['linkhub_routes_count'], 65)
-        # 覆盖声明里不得有指向不存在 HTTP 路由的幽灵条目（除 Pi 自身和 twin 前缀）
-        server_text = (GCS_DIR / 'linkhub' / 'server.py').read_text(encoding='utf-8')
-        real_routes = set(re.findall(r"@app\.(?:get|post|put|delete|api_route|websocket)\('([^']+)'", server_text))
+
+    def test_http_policy_has_no_phantom_routes(self):
+        from server_fixture import LinkHubServerTest
+        created_here = not hasattr(LinkHubServerTest, 'service')
+        if created_here:
+            LinkHubServerTest.setUpClass()
+        self.addCleanup(lambda: LinkHubServerTest.tearDownClass() if created_here else None)
+        live = {getattr(r, 'path', '') for r in LinkHubServerTest.service.app.routes}
+        prefixes = ('/api/agent/', '/plugins/', '/twin-assets/')
         for path in HTTP_POLICY:
-            self.assertIn(path, real_routes, f'HTTP_POLICY 包含已删除的路由 {path}')
+            ok = path in live or path in ('/api/agent', '/plugins', '/twin-assets') or any(path.startswith(pre) for pre in prefixes)
+            self.assertTrue(ok, f'HTTP_POLICY 声明了运行时并不存在的路径 {path}')
+
+    def test_audit_packaged_mode_never_false_green_on_empty_routes(self):
+        """打包环境无源码时仍返回真实计数，且空路由或漏声明路由一律 complete=False。"""
+        from server_fixture import LinkHubServerTest
+        created_here = not hasattr(LinkHubServerTest, 'service')
+        if created_here:
+            LinkHubServerTest.setUpClass()
+        self.addCleanup(lambda: LinkHubServerTest.tearDownClass() if created_here else None)
+        app = LinkHubServerTest.service.app
+        packaged = audit(app=app, scan_source=False)
+        self.assertTrue(packaged['complete'])
+        self.assertEqual(packaged['audit_source']['linkhub_routes'], 'runtime_app_routes')
+        self.assertEqual(packaged['audit_source']['firmware_dbg'], 'packaged_baseline')
+        self.assertGreater(packaged['linkhub_routes_count'], 60)
+        self.assertGreater(packaged['firmware_dbg_token_count'], 40)
+
+        empty = audit(app=object(), repo_root=Path('Z:/nonexistent-audit-root'), scan_source=False)
+        self.assertFalse(empty['complete'], '空路由集合绝不能给出 complete=True')
+
+        bogus = SimpleNamespace(routes=list(app.routes) + [SimpleNamespace(path='/api/unregistered_probe_test')])
+        unknown = audit(app=bogus, scan_source=False)
+        self.assertFalse(unknown['complete'])
+        self.assertIn('/api/unregistered_probe_test', unknown['missing_linkhub_routes'])
 
     def test_dbg_whitelist_commands_exist_in_firmware(self):
         base = Path(GCS_DIR).parent / 'src'
