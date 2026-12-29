@@ -1,0 +1,5 @@
+# 规划与标称模型计算，仅孪生扩展需要。地面站和 Web RK4 仿真仍可单独运行。
+-r ../requirements.txt
+numpy>=1.26
+scipy>=1.12
+clarabel>=0.9

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>飞行数字孪生 · LinkHub</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2370d6ff'/%3E%3Cpath d='M5 17h5l4-10 4 18 4-11 2 3h3' fill='none' stroke='%230d1722' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/twin.css">
+  <script type="module" src="js/twin/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" title="返回 LinkHub 工作台">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path d="M5 17h5l4-10 4 18 4-11 2 3h3" fill="none" stroke="#0d1722" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <b>LinkHub</b><span>飞行数字孪生</span>
+    </a>
+    <nav aria-label="数据来源">
+      <button data-source="studio">模型机库</button>
+      <button data-source="live">实时遥测</button><button data-source="virtual">物理仿真</button>
+      <button data-source="sil">SIL</button><button data-source="hil">HIL</button><button data-source="plan">规划与制导</button><button data-source="external">外部仿真</button>
+    </nav>
+    <div class="files"><button id="load" title="导入制导联仿 CSV 或孪生 JSON">导入</button><input hidden id="file" type="file" accept=".json,.csv,application/json,text/csv">
+      <button id="save" disabled>导出</button><button id="full" title="全屏显示" aria-label="全屏显示"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 7V2h5m6 0h5v5m0 6v5h-5m-6 0H2v-5"/></svg></button></div>
+  </header>
+  <form id="settings">
+    <label id="vehicleField">机型<select id="vehicle"><option value="coaxial">共轴双桨</option><option value="tandem">纵列双发</option><option value="edf">单涵道</option></select></label>
+    <label id="plannerField">规划<select id="planner"><option value="minsnap">Minimum Snap</option><option value="convex">凸优化</option></select></label>
+    <label id="trackerField">跟踪<select id="tracker"><option value="mpc">MPC</option><option value="none">仅规划</option></select></label>
+    <label id="scenarioField">场景<select id="scenario"></select></label>
+    <label id="altField"><span id="altLabel">目标高度</span><input id="altitude" type="number" min="2" max="30" step="0.5" value="8" required>m</label>
+    <label id="payloadField">附加载荷<input id="payload" type="number" min="0" max="150" value="0" required>g</label>
+    <label id="windField" title="20 至 25 秒施加东向等效加速度">东向扰动<input id="wind" type="number" min="0" max="2" step="0.1" value="0" required>m/s²</label>
+    <label id="seedField">种子<input id="seed" type="number" min="1" max="2147483647" value="1" required></label>
+    <label id="secondsField">时长<input id="seconds" type="number" min="5" max="60" value="30" required>s</label>
+    <button id="run" type="submit" class="primary">运行仿真</button>
+    <span id="context"></span>
+  </form>
+  <main>
+    <section class="stage" aria-label="飞行三维场景">
+      <div id="viewport"></div>
+      <div class="overlay"><div id="status" role="status" class="badge">正在加载</div><div class="cameras" aria-label="观察视角">
+        <button data-camera="follow" aria-pressed="true">跟随</button><button data-camera="orbit">环绕</button><button data-camera="top">俯视</button><button data-camera="ground">地面</button><button id="home">复位</button>
+      </div></div>
+      <div id="notice" role="alert" hidden></div>
+      <div id="plate"><small>UNIGNC &nbsp; / &nbsp; VTVL</small><b></b><span></span></div>
+      <div class="model-tools">
+        <button id="spin" aria-pressed="false">双桨慢转</button>
+        <label><input id="hangarSweep" type="checkbox">TVC 摆动</label>
+        <button id="bareMotor" aria-pressed="false" hidden>拆桨检视</button>
+        <button id="center">复位视角</button>
+      </div>
+      <div id="summary"><b id="identity"></b><span id="origin"></span></div>
+      <span id="hint">拖动旋转 · 滚轮或双指缩放</span>
+    </section>
+    <aside id="inspector" aria-label="机体检视">
+      <div class="section-head">
+        <h1>机体检视</h1>
+        <div class="hangar-models" role="group" aria-label="机库机型">
+          <button data-hangar-model="coaxial" aria-pressed="true">共轴双桨</button>
+          <button data-hangar-model="tandem" aria-pressed="false">纵列双发</button>
+        </div>
+      </div>
+      <div id="presets">
+        <button data-camera="profile"><i>01</i><span></span></button>
+        <button data-camera="battery"><i>02</i><span></span></button>
+        <button data-camera="electronics"><i>03</i><span></span></button>
+        <button data-camera="chassis"><i>04</i><span></span></button>
+        <button data-camera="rotors"><i>05</i><span></span></button>
+      </div>
+      <p>两款模型均用于外观演示，遮挡处为近似结构。桨叶慢转和 TVC 摆动仅示意运动方式。</p>
+      <button class="primary" id="coaxRun">进入共轴 SIL</button>
+      <button id="glb" disabled>导出三维模型 · GLB</button>
+    </aside>
+    <aside>
+      <div class="section-head"><h1>飞行状态</h1><span id="time"></span></div>
+      <div id="metrics"></div>
+      <div id="details"></div>
+    </aside>
+    <section class="timeline">
+      <div class="section-head">
+        <select id="metric" aria-label="曲线通道"></select>
+        <div class="legend"><span id="referenceKey">规划</span><span id="truthKey">真值</span><span id="estimateKey">估计</span></div>
+        <output id="stats"></output>
+      </div>
+      <canvas id="chart" aria-label="同一时间轴上的飞行曲线，点按可定位帧"></canvas>
+      <div class="playbar">
+        <button id="play" class="primary">播放</button><button id="step" title="向前一帧">单帧</button>
+        <select id="rate" aria-label="播放倍速"><option>0.25×</option><option>0.5×</option><option selected>1×</option><option>2×</option><option>4×</option></select>
+        <input id="seek" type="range" min="0" max="0" step="any" value="0" aria-label="回看时间">
+        <output id="clock">0.00 / 0.00 s</output><button id="edge">回到实时</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

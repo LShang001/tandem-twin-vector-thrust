@@ -1050,6 +1050,7 @@ function paletteCommands() {
       if(name)cmds.push({name:`专注查看 · ${name}`,kw:`focus ${card.dataset.id}`,group:'查看',fn:()=>comparison.show([card])});
     }
   }
+  cmds.push({name:'打开飞行数字孪生',kw:'twin sil hil 三维 3d 虚拟仿真',group:'查看',fn:()=>$('flightTwin').click()});
   cmds.push({name:'打开 AR 空间卡片',kw:'pico webxr 头显',group:'查看',fn:()=>$('liveAR').click()});
   cmds.push({name:'自定义指标栏',kw:'pin 固定 读数 趋势 排序',group:'查看',fn:()=>$('pinSetup').click()});
   cmds.push({name:'我的工作区',kw:'workspace 收藏 切换 布局',group:'查看',fn:()=>$('workspaceOpen').click()});
@@ -1290,6 +1291,10 @@ async function boot() {
   $('sideClose').addEventListener('click', toggleSide);
   if($('compareOpen'))import('./compare.js').then(({setupComparison})=>{
     comparison=setupComparison(requestResize,closeDrawer,toast);
+  });
+  $('flightTwin')?.addEventListener('click', () => {
+    closeDrawer();
+    openExternal(new URL('/twin.html', location.href).href);
   });
   $('liveAR')?.addEventListener('click', () => {
     closeDrawer();

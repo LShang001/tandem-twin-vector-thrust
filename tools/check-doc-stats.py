@@ -264,7 +264,7 @@ def _is_history_line(line: str) -> bool:
 
 def iter_markdown():
     for p in ROOT.rglob("*.md"):
-        if any(part in SKIP_PARTS or part.startswith(".") for part in p.parts):
+        if any(part in SKIP_PARTS or part.startswith(".") for part in p.parts) or 'desktop/release' in p.as_posix():
             continue
         yield p
 

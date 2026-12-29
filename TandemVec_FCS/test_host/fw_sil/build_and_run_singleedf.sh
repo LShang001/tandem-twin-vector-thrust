@@ -45,5 +45,10 @@ $CXX -std=c++17 -O2 -DTANDEMVEC_FIRMWARE -DBFS_SINGLE_EDF_4VANE \
 OUT="$OUT_BASE"
 if [ -f "$OUT_BASE.exe" ]; then OUT="$OUT_BASE.exe"; fi
 
+if [ "${1:-}" = "--build-only" ]; then
+  echo "built: $OUT"
+  exit 0
+fi
+
 echo "== 运行真实固件 SIL（单涵道，40 s，200 Hz） =="
 "$OUT" "$@"

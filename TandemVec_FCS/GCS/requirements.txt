@@ -1,4 +1,5 @@
 fastapi>=0.110
+pydantic>=2.6     # 数字孪生的严格类型与有限数值校验
 python-multipart>=0.0.9    # /api/upload_log 的 File() 路由需要；缺失会导致后端启动即失败
 uvicorn>=0.27
 pyserial>=3.5

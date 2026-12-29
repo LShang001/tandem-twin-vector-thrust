@@ -54,6 +54,7 @@ from . import __version__ as APP_VERSION  # noqa: E402
 from .core import LinkCore  # noqa: E402
 from . import discovery  # noqa: E402
 from . import maps  # noqa: E402
+from . import twin  # noqa: E402
 from . import modules as M  # noqa: E402
 from . import plugins as PL  # noqa: E402
 from . import mavlink_out as MAV  # noqa: E402
@@ -1641,6 +1642,7 @@ for _p in PL.HOST.describe():
                   name=f'plugin_{_p["id"]}')
 
 
+twin.install(app)
 from .assistant.routes import install as install_pi
 agent_hub = install_pi(sys.modules[__name__])
 app.mount('/', StaticFiles(directory=str(WEB_DIR), html=True), name='web')
@@ -1654,7 +1656,7 @@ async def _web_no_cache(request, call_next):
     resp = await call_next(request)
     p = request.url.path
     if request.method == 'GET' and (p == '/' or p.endswith('.html')
-                                    or p.startswith(('/js/', '/css/'))):
+                                    or p.startswith(('/js/', '/css/', '/twin-assets/', '/api/twin/'))):
         resp.headers['Cache-Control'] = 'no-cache'
     return resp
 
@@ -1741,6 +1743,7 @@ def build_parser(description: str = 'UniGNC LinkHub（AnoCom / MAVLink 链路中
     ap.add_argument('--poll-ms', type=float, default=1.0)
     ap.add_argument('--open-browser', action='store_true',
                     help='服务就绪后用系统默认浏览器打开界面（浏览器版启动器用）')
+    ap.add_argument('--open-twin', action='store_true', help='在系统浏览器打开飞行数字孪生工作台')
     return ap
 
 
@@ -1848,11 +1851,13 @@ def main() -> int:
     args = build_parser().parse_args()
     setup_logging()
     info = bootstrap(args, log=lambda m: print(m, flush=True))
-    if args.open_browser:
+    if args.open_browser or args.open_twin:
         # 浏览器版：控制台是可见的服务管理器（关控制台即停服务释放串口），
         # 界面交给系统浏览器——标签页/多窗口/开发者工具/扩展全都可用
         import webbrowser
         url = f'http://127.0.0.1:{info["http_port"]}/'
+        if args.open_twin:
+            url += 'twin.html'
         threading.Timer(1.2, webbrowser.open, args=(url,)).start()
     server = make_server(args.host, info['http_port'])
     try:

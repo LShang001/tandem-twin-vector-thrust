@@ -99,6 +99,11 @@ HTTP_POLICY = {
     '/api/widgets': ('pi_readonly', 'workspace_inventory'),
     '/api/ext/{mid}/{sub:path}': ('panel_action', '插件自定义路由，由插件自身面板调用，不经模型'),
     '/ws': ('internal', 'WebSocket 遥测与界面增量推送通道'),
+    '/api/twin/status': ('pi_readonly', 'twin_status（孪生/外部仿真状态）'),
+    '/api/twin/{source}': ('pi_readonly', 'twin_frames（sim/hil/external 最近观测帧）'),
+    '/api/twin/sil': ('pi_confirmed', 'twin_sil_start（在本机运行指定机型固件 SIL）'),
+    '/api/twin/plan': ('pi_confirmed', 'twin_plan（在本机求解仿真规划，不写飞控）'),
+    '/': ('internal', 'LinkHub 前端静态资源根目录，由浏览器加载'),
     '/api/agent': ('panel_action', '天枢自身会话与运行接口：仅限本机回环与同源请求，由天枢工作台直接调用（具体动作由 confirm 令牌约束）'),
 }
 
@@ -225,17 +230,36 @@ def extract_firmware_dbg_tokens(source: str, extra_sources: list[str] | None = N
 
 
 def _live_route_paths(app=None) -> list[str]:
-    """优先读取运行时实际挂载的 FastAPI 路由路径，兼容 PyInstaller 冻结环境。"""
+    """读取运行时真实路由路径，递归展开 FastAPI 0.163+ 的延迟 _IncludedRouter。
+
+    新版 FastAPI 的 include_router() 在 app.routes 里放入 _IncludedRouter 包装器（path 为空），
+    真实路由存于 original_router.routes；不展开会漏掉全部通过 include_router 挂载的子路由。
+    """
     if app is None:
         try:
             from linkhub import server as host  # type: ignore
             app = getattr(host, "app", None)
         except Exception:
             app = None
-    routes = getattr(app, "routes", None) if app is not None else None
-    paths = sorted({getattr(r, "path", "") for r in (routes or []) if getattr(r, "path", "").startswith("/") or getattr(r, "path", "") == "/ws"})
-    # WebSocket 路径在 Starlette 中同样是 Route/WebSocketRoute，path 形如 '/ws'
-    return paths
+    out = set()
+
+    def walk(routes):
+        for r in routes or []:
+            orig = getattr(r, 'original_router', None)
+            if orig is not None:
+                walk(getattr(orig, 'routes', None))
+                continue
+            if type(r).__name__ == 'Mount':
+                p = getattr(r, 'path', '')
+                if p or p == '':
+                    out.add(p or '/')
+                continue
+            p = getattr(r, 'path', '') or getattr(r, 'path_format', '') or ''
+            if p.startswith('/') or p == '/ws':
+                out.add(p)
+
+    walk(getattr(app, "routes", None) if app is not None else None)
+    return sorted(out)
 
 
 def audit(repo_root: Path | None = None, extra_routes: dict[str, tuple[str, str]] | None = None,

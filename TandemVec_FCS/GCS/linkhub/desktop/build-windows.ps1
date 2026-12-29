@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [switch]$TwinPortable
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,7 @@ $workDir = Join-Path $desktopDir 'build/service'
 $desktopDir = [System.IO.Path]::GetFullPath($desktopDir)
 $linkhubDir = [System.IO.Path]::GetFullPath($linkhubDir)
 $gcsDir = [System.IO.Path]::GetFullPath($gcsDir)
+$repoDir = [System.IO.Path]::GetFullPath((Join-Path $gcsDir '../..'))
 $tauriDir = [System.IO.Path]::GetFullPath($tauriDir)
 $serviceDir = [System.IO.Path]::GetFullPath($serviceDir)
 $distDir = [System.IO.Path]::GetFullPath($distDir)
@@ -22,10 +24,28 @@ $tauriConfig = Get-Content -LiteralPath (Join-Path $tauriDir 'tauri.conf.json') 
 $portableDir = Join-Path $distDir "UniGNC-LinkHub-Portable-$($tauriConfig.version)"
 $appExe = Join-Path $tauriDir 'target/release/linkhub-desktop.exe'
 
+# 独立便携测试包复用已构建的 Tauri 壳，所有输出均使用新目录，保持已有发行版可运行。
+if ($TwinPortable) {
+    $suffix = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $portableDir = Join-Path $distDir "LinkHub-Twin-$suffix"
+    $workDir = Join-Path $repoDir "tmp/linkhub-twin-package-$suffix"
+    $serviceDir = Join-Path $portableDir 'resources/linkhub-service'
+    if ((Test-Path -LiteralPath $portableDir) -or !(Test-Path -LiteralPath $appExe)) {
+        throw 'A new output directory and an existing Tauri shell are required.'
+    }
+    Push-Location $gcsDir
+    try {
+        & py -3.12 -B -c "from linkhub.twin_sil import sil_status; from linkhub.twin_planner import plan_status; import sys; sys.exit(0 if len(sil_status()['vehicles']) == 3 and 'convex' in plan_status()['planners'] and 'mpc' in plan_status()['trackers'] else 1)"
+        if ($LASTEXITCODE -ne 0) { throw 'Build all three SIL programs and install planner dependencies first.' }
+    } finally {
+        Pop-Location
+    }
+}
+
 # Keep the previous release available while its desktop and service are running.
 $portableExe = Join-Path $portableDir 'linkhub-desktop.exe'
-if (Get-Process -Name linkhub-desktop -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $portableExe -or $_.Path -eq $appExe }) {
+if (!$TwinPortable -and (Get-Process -Name linkhub-desktop -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $portableExe -or $_.Path -eq $appExe })) {
     throw "Close the running copy of this build before replacing it: $portableExe"
 }
 
@@ -47,7 +67,7 @@ if ($LASTEXITCODE -ne 0) {
     throw 'PyInstaller is missing. Install it with py -3.12 -m pip install pyinstaller.'
 }
 
-if (Test-Path -LiteralPath $serviceDir) {
+if (!$TwinPortable -and (Test-Path -LiteralPath $serviceDir)) {
     $resolvedServiceDir = (Resolve-Path -LiteralPath $serviceDir).Path
     if (-not $resolvedServiceDir.StartsWith($tauriDir, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to replace a path outside the Tauri project: $resolvedServiceDir"
@@ -85,6 +105,19 @@ $arguments = @(
     '--paths', (Join-Path $gcsDir 'server'),
     '--add-data', "$(Join-Path $linkhubDir 'web');linkhub/web",
     '--add-data', "$(Join-Path $linkhubDir 'plugins');linkhub/plugins",
+    '--add-data', "$(Join-Path $gcsDir 'web/vendor/three-r170');linkhub/twin-assets/three",
+    '--add-data', "$(Join-Path $repoDir 'simulations/vector-thrust-lab/src/core');linkhub/twin-assets/physics",
+    '--add-data', "$(Join-Path $repoDir 'TandemVec_FCS/test_host/fw_sil/minsnap_planner.py');linkhub/planner_assets",
+    '--add-data', "$(Join-Path $repoDir 'TandemVec_FCS/test_host/fw_sil/mpc_tracker.py');linkhub/planner_assets",
+    '--hidden-import', 'scipy.optimize',
+    '--hidden-import', 'scipy.sparse',
+    '--hidden-import', 'clarabel',
+    '--exclude-module', 'jax',
+    '--exclude-module', 'jaxlib',
+    '--exclude-module', 'sklearn',
+    '--exclude-module', 'pytest',
+    '--exclude-module', 'numba',
+    '--exclude-module', 'sympy',
     '--add-data', "$piBundleDir;linkhub/pi",
     '--add-binary', "$nodeExe;linkhub/pi",
     '--collect-submodules', 'linkhub.assistant',
@@ -116,6 +149,17 @@ $arguments = @(
 )
 $arguments = @($arguments[0..($arguments.Length - 2)] + $serverModules + $arguments[-1])
 
+# 只收录指定机型的宿主程序。未构建的机型在孪生页显示为不可用。
+foreach ($relative in 'tandem/fw_real.exe', 'coaxial/fw_coax.exe', 'edf/fw_sedf.exe') {
+    if (Test-Path -LiteralPath (Join-Path $repoDir 'tmp/linkhub-sil/FAILED_OR_BUILDING')) {
+        throw 'SIL build is incomplete. Finish build_twin_sil.sh before packaging.'
+    }
+    $binary = Join-Path $repoDir "tmp/linkhub-sil/$relative"
+    if (Test-Path -LiteralPath $binary -PathType Leaf) {
+        $arguments = @('--add-binary', "$binary;linkhub/sil_bin") + $arguments
+    }
+}
+
 Push-Location $gcsDir
 try {
     & py -3.12 -m PyInstaller @arguments
@@ -128,6 +172,13 @@ try {
 
 if (-not (Test-Path -LiteralPath (Join-Path $serviceDir 'linkhub-service.exe'))) {
     throw 'The bundled LinkHub service executable was not produced.'
+}
+
+if ($TwinPortable) {
+    Copy-Item -LiteralPath $appExe -Destination $portableDir
+    Copy-Item -LiteralPath (Join-Path $linkhubDir '启动飞行数字孪生.bat') -Destination $portableDir
+    Write-Host "Flight Twin portable app: $portableDir"
+    return
 }
 
 Push-Location $desktopDir

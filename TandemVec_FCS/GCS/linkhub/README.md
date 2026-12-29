@@ -31,6 +31,8 @@
 
 ## 快速开始
 
+三维飞行和仿真可直接双击 [启动飞行数字孪生.bat](启动飞行数字孪生.bat)。该入口跳过串口探测，只在本机打开浏览器。已运行 LinkHub 时，点侧栏的「飞行数字孪生」即可共用现有连接。详见[孪生工作台与数据接口](飞行数字孪生.md)。
+
 Windows 桌面主线为 **Tauri 版**。安装版运行 `desktop/release/*-setup.exe`，安装后从开始菜单打开 **UniGNC LinkHub**。便携版双击 `desktop/release/UniGNC-LinkHub-Portable-<版本>/linkhub-desktop.exe`，移动时请保留整个便携目录。两个发行包均内置 LinkHub 服务、Python 运行时和前端资源。Go 版作为历史备份保留。
 
 构建机安装 Python 3.12、Rust、Node.js 和 pnpm 后，可从 `TandemVec_FCS/GCS/linkhub/desktop` 运行以下命令。
