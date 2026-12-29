@@ -58,6 +58,10 @@ $CXX -std=c++17 -O2 -DTANDEMVEC_FIRMWARE \
 
 OUT="$OUT_BASE"
 if [ -f "$OUT_BASE.exe" ]; then OUT="$OUT_BASE.exe"; fi
+if [ "${1:-}" = "--build-only" ]; then
+  echo "制导联仿构建完成：$OUT"
+  exit 0
+fi
 
 echo "== 运行制导联合仿真（60 s，200 Hz；UDP rx=${1:-7001} tx=${2:-7002}） =="
 "$OUT" "${1:-7001}" "${2:-7002}"

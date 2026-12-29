@@ -3,6 +3,10 @@
 @file    hil_runner.py
 @brief   HIL 台架主程序：Serial8 注入 IMU、回读执行器与状态
 @module  tools/hil/hil-runner
+@details 开环注入静止 IMU，闭环用本拍校验通过的 0x81 推进 plant。
+         启用 --linkhub 时，额外复制本拍的只读观测供本机显示。
+@frame   存档系 {A} 姿态，位置与速度为 {I} NED。@ref MOD-002 §0
+@units   时间 s，位置 m，速度 m/s，姿态 rad，摆角 deg，电机输出 %。
 
 链路（与固件 hil_link.h 对应）：
     电脑 --AA55/01 IMU--> 飞控（200Hz 注入）
@@ -19,7 +23,7 @@
 - 串口 4 Mbaud：上行 30B@200Hz = 6 KB/s、下行 46B@50Hz = 2.3 KB/s，
   合计 8.3 KB/s，占 4M 的 2%，余量足够。
 - 只写 Serial8，Serial4 全程不碰（用户约束：Serial4 接真实设备）。
-- plant 默认用简化刚体模型；要精确对标可用 --plant fw_sil 走 C++ 移植版（后续）。
+- 闭环默认用 --plant dll 调用固件 SIL 模型，--plant simple 使用简化刚体模型。
 """
 
 from __future__ import annotations
@@ -235,6 +239,8 @@ class FwSilPlant:
 
 # ------------------------------------------------------------------ runner
 class HilRunner:
+    """管理 HIL 串口与增量解析器，每拍仅返回本次新解码的最后一帧 0x81。"""
+
     def __init__(self, port: str, baud: int = 4000000, rc_proto: str = "custom"):
         self.port = port
         self.baud = baud
@@ -382,7 +388,20 @@ class HilRunner:
         }
 
 
+def _linkhub_observer(url: str):
+    """只在显式启用时加载 HTTP 模块，在枚举串口前完成回环地址校验。"""
+    if __package__:
+        from .linkhub_stream import LinkHubStream
+    else:
+        from linkhub_stream import LinkHubStream
+    try:
+        return LinkHubStream(url)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("只接受带端口的 HTTP 回环地址，例如 http://127.0.0.1:8765") from exc
+
+
 def main(argv):
+    """运行一次 HIL，观测线程仅在显式指定 --linkhub 时启动。"""
     ap = argparse.ArgumentParser(description="HIL 台架（Serial8 注入）")
     ap.add_argument("--port", default="AUTO", help="COM 口，AUTO 自动找")
     ap.add_argument("--baud", type=int, default=4000000)
@@ -410,6 +429,8 @@ def main(argv):
     ap.add_argument("--gnss-hz", type=float, default=10.0, help="GNSS 注入频率 Hz")
     ap.add_argument("--origin", type=str, default="28.2,112.9,50",
                     help="起飞点纬度°,经度°,高度m（默认长沙附近）")
+    ap.add_argument("--linkhub", type=_linkhub_observer, metavar="URL",
+                    help="只读输出至本机 LinkHub，例如 http://127.0.0.1:端口（默认关闭）")
     args = ap.parse_args(argv)
 
     port = args.port
@@ -460,6 +481,13 @@ def main(argv):
             plant = RigidBodyPlant()
             print("  plant：内置简化模型（仅验证闭环成立，不外推）")
     dt = 1.0 / args.rate
+    stream = args.linkhub
+    if stream is not None:
+        try:
+            stream.start()
+        except RuntimeError as exc:
+            print(f"  LinkHub 观测线程启动失败，继续 HIL：{exc}")
+            stream = None
     t0 = time.time()
     last = t0
     timing_samples = [] if args.timing else None
@@ -521,6 +549,10 @@ def main(argv):
                             lat, lon, alt, (vn, ve, vd),
                             acc=(0.5, 1.0, 0.1), fix=3, num_sv=16))
                         gnss_sent += 1
+                if stream is not None:
+                    # 取本拍已校验的 0x81 和推进后的快照。时间沿用主循环相对秒，
+                    # 未收到新状态的拍不会推进 plant，也不重复上次估计。
+                    stream.observe(now - t0, plant, st)
                 if frames % int(args.rate) == 0:
                     print(
                         f"  t={now - t0:5.1f}s  vaneF={st.tvc_front_deg:+6.2f} "
@@ -532,6 +564,9 @@ def main(argv):
     finally:
         s = r.stats()
         r.close()
+        if stream is not None:
+            stream.close()
+            print(f"  LinkHub 只读观测：已确认 {stream.delivered}/{frames} 帧")
 
     print(f"\n统计: IMU {s['sent']} 帧、遥控 {s['rc_sent']} 帧、"
           f"GNSS {gnss_sent} 帧、气压 {baro_sent} 帧、收到状态 {s['recv']} 帧、"

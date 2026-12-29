@@ -27,13 +27,30 @@ docs/04-数学建模/代码理论核查/SOCP制导联合仿真-2026-11-03.md。
 
 """
 import argparse
+import math
 import os
+from pathlib import Path
 import socket
 import struct
 import sys
 import time
 
 import numpy as np
+
+
+def observation(state, r_ref, v_ref, planner, tracker):
+    """@brief 从本次 SIL 上行状态和同拍参考量构造独立的显示帧。
+    @formula [N,E,D] = [r[2],r[1],-r[0]]，上行机体角由弧度转度。
+    @ref MOD-002 §0、fw_sil_guidance_main.cpp::send_state
+    """
+    def ned(uen):
+        return [float(uen[2]), float(uen[1]), -float(uen[0])]
+
+    return {'t': state['t'], 'vehicle': 'tandem', 'plant': 'external',
+            'planner': planner, 'tracker': tracker,
+            'truth': {'p': ned(state['r']), 'v': ned(state['v']),
+                      'rpy': [math.degrees(x) for x in state['att']]},
+            'reference': {'p': ned(r_ref), 'v': ned(v_ref)}}
 
 
 def load_gnc(gnc_dir):
@@ -178,7 +195,7 @@ class Bridge:
         a_cmd = np.clip(a_cmd, -6.0, 6.0)
         return a_cmd, r_ref, v_ref, float(t_rel)
 
-    def run(self, duration, out_csv):
+    def run(self, duration, out_csv, observer=None):
         t_start = time.time()
         while time.time() - t_start < duration:
             state = self.recv_state()
@@ -217,6 +234,8 @@ class Bridge:
                         r_ref[0], r_ref[1], r_ref[2],
                         a_cmd[0], a_cmd[1], a_cmd[2],
                     ])
+                    if observer is not None:
+                        observer.publish(observation(state, r_ref, v_ref, self.planner_kind, self.tracker))
 
         os.makedirs(os.path.dirname(out_csv) or ".", exist_ok=True)
         with open(out_csv, "w", encoding="utf-8") as fh:
@@ -259,6 +278,7 @@ def main():
     ap.add_argument("--tracker", default="pd", choices=["pd", "mpc"],
                     help="跟踪律：pd=前馈+PD；mpc=线性模型预测跟踪")
     ap.add_argument("--out", default="tmp/guidance_joint.csv")
+    ap.add_argument("--linkhub", help="可选，把同拍参考和 SIL 真值送到本机 LinkHub 外部仿真页，填写 HTTP 根地址")
     a = ap.parse_args()
 
     gnc = load_gnc(a.gnc_dir) if a.gnc_dir else None
@@ -276,7 +296,18 @@ def main():
           f"target={a.target} planner={kind}"
           + (f" path={a.path}" if kind == "minsnap" else "")
           + (f" drop={a.drop}" if a.drop else ""))
-    br.run(a.duration, a.out)
+    stream = None
+    if a.linkhub:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools' / 'hil'))
+        from linkhub_stream import LinkHubStream
+        stream = LinkHubStream(a.linkhub, source='external')
+        stream.start()
+    try:
+        br.run(a.duration, a.out, stream)
+    finally:
+        if stream:
+            stream.close()
+            print(f'[linkhub] delivered={stream.delivered}')
 
 
 if __name__ == "__main__":
