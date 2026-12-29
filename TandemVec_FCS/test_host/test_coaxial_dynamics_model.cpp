@@ -18,13 +18,14 @@
  *          摆角与姿态 rad（舵机速率限幅 servo_rate_dps=300 deg/s，转 rad/s 后钳位）、能量 J
  *
  * 覆盖：kT 反标定/悬停转速、推力平方律、反扭（ω² 与 Jp·ω̇ 两项）、
- *       陀螺耦合符号与等速反转抵消、摆座力矩、半隐式 6DOF 积分、
+ *       陀螺耦合符号与等速反转抵消、摆座力矩、RK4 六自由度积分、
  *       自由落体能量守恒、地面弹簧-阻尼/摩擦、舵机速率限幅、非有限输入。
  */
 
 #include <cmath>
 #include <cstdio>
 
+#include <initializer_list>
 #include "coaxial_dynamics_model.h"
 
 using namespace bfs::coax;
@@ -114,13 +115,22 @@ int main()
     expect(w_gyro.gyro_moment_nm.y < 0.0f,
            "differential rotor + roll rate -> My negative");
 
-    // ---- 摆座几何：δf→+Mx、δt→+My，推力向 +x/+y 偏转 ----
+    // ---- 底置摆座几何：δf→+Mx、δt→+My，对应推力向 +x/−y 偏转 ----
     const Wrench w_servo = computeWrench(p, wh, wh, 0.0f, 0.0f, 0.10f, 0.10f,
                                          zeroRate());
     expect(w_servo.moment_body.x > 0.0f, "servo_f -> +Mx");
     expect(w_servo.moment_body.y > 0.0f, "servo_t -> +My");
     expect(w_servo.force_body.x > 0.0f, "servo_t -> +Fx");
-    expect(w_servo.force_body.y > 0.0f, "servo_f -> +Fy");
+    expect(w_servo.force_body.y < 0.0f, "servo_f -> -Fy");
+    // @formula M=r×F，r=(0,0,l)，两转子等速，无反扭和陀螺项。@ref MOD-005 §2
+    for (float roll : {-0.2f,0.f,0.2f}) {
+        for (float pitch : {-0.17f,0.f,0.17f}) {
+            const auto w=computeWrench(p,wh,wh,0.f,0.f,roll,pitch,zeroRate());
+            const auto m=cross(Vec3{0.f,0.f,p.lever_m},w.force_body);
+            expectNear(w.moment_body.x,m.x,1e-6f,"offset thrust roll = (r cross F).x");
+            expectNear(w.moment_body.y,m.y,1e-6f,"offset thrust pitch = (r cross F).y");
+        }
+    }
 
     // ---- 非有限输入 ----
     const Wrench w_nan = computeWrench(p, NAN, wh, 0.0f, 0.0f, 0.0f, 0.0f,

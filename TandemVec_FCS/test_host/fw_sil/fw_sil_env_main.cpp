@@ -639,12 +639,13 @@ static SixDOFWrench computeCoaxialWrench(const Plant &p)
   const float pitch = p.servo_t;
   SixDOFWrench w;
   w.Fx = thrust * std::cos(roll) * std::cos(pitch);
-  w.Fy = thrust * std::sin(roll);
+  // @formula 底置共轴 r×F 在 FRD 有 Mx=−l·Fy，旧 SIL 存储 w.Mz=−Mx。@ref MOD-005 §2
+  w.Fy = -thrust * std::sin(roll);
   w.Fz = thrust * std::sin(pitch);
   // --coax-yaw-scale：差速偏航力矩乘子（默认 1.0f，×1.0 精确不改基线）
   w.Mx = g_coax_yaw_nm_per_norm * g_coax_yaw_scale * diff;      // body Mz = -w.Mx（差速反向）
   w.My = g_coax_lever_m * thrust * std::sin(pitch); // body My
-  w.Mz = -g_coax_lever_m * thrust * std::sin(roll); // body Mx = -w.Mz
+  w.Mz = g_coax_lever_m * w.Fy; // body Mx = -w.Mz
   return w;
 }
 

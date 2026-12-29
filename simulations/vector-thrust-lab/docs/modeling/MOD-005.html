@@ -79,11 +79,17 @@ L1，<strong>不是实机辨识值</strong>。</p>
 <li>摆座角与固件通道一致：δt（俯仰通道）绕 y_b、δf（滚转通道）绕
 x_b：</li>
 </ul>
-<pre><code>F_b = T · [ sin δt,  sin δf,  −cos δf · cos δt ]ᵀ
+<pre><code>F_b = T · [ sin δt,  −sin δf,  −cos δf · cos δt ]ᵀ
 M_b = [ l·T·sin δf ,  l·T·sin δt ,  −Q_net ]ᵀ</code></pre>
 <p><code>l = 0.15 m</code> 为 CG 到推力作用点沿 z_b 的距离（ARCH
-存档值）。δf、δt 的通道方向沿用
-SIL/固件已标定的极性（δf→+Mx、δt→+My）；符号回归测试见 §5。</p>
+存档值）。δf、δt 的通道方向沿用 SIL
+与固件约定的极性（δf→+Mx、δt→+My）。</p>
+<p>底置摆座的作用点在重心下方，存档 FRD 中 <code>r=(0,0,+l)</code>。按
+<code>M=r×F</code>，
+<code>Mx=−l·Fy</code>，<code>My=l·Fx</code>。正滚转指令对应桨毂右移、推力向左。2026-12-30
+依据真遥控训练的 动画反馈修正了 L1、L2 的横向力和 LinkHub
+摆座显示，飞控执行器指令、姿态与旧记录保持原值。
+下文历史轨迹包含修正前的横向力，旧数值不能作为现行模型的标定。宿主回归对九组正负复合角逐项核对叉积。</p>
 <h2 id="3-旋翼反扭与电机">3. 旋翼、反扭与电机</h2>
 <p>单旋翼（准稳态叶素/动量理论的一阶近似）：</p>
 <pre><code>T_i = kT · ω_i²
@@ -342,5 +348,5 @@ plant 口径改变了闭环历史。</li>
 <li>标定完成后，再决定是否把 <code>T_est</code> 改成 <code>T(u)</code>
 曲线并切换默认 plant 口径。</li>
 </ol>
-<footer class="provenance">源文件 <code>docs/04-数学建模/MOD-005-共轴双桨VTVL动力学模型.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/04-数学建模/MOD-005-共轴双桨VTVL动力学模型.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 02:51</footer></article></body>
 </html>

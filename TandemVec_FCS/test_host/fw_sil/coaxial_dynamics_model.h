@@ -7,7 +7,7 @@
  *          ① 推力平方律 T = kT·ω²（旧模型是平均转速的线性映射）；
  *          ② 反扭力矩 τ = kQ·ω² + Jp·ω̇（含加减速惯性项，不是固定系数×差速）；
  *          ③ 双转子角动量陀螺耦合 M = −Ω×(Jp·(ω1−ω2)·n)（等速反转时严格抵消）；
- *          ④ 独立 6DOF 积分器（半隐式、子步），含可选气动阻尼与地面法向/摩擦接触。
+ *          ④ 独立 6DOF 积分器（RK4、子步），含可选气动阻尼与地面法向/摩擦接触。
  *
  * @frame   机体系 FRD（固件存档系）：z_b=推力轴=机身纵轴（悬停竖直指地，推力沿
  *          −z_b 朝上），x_b/y_b 为横向轴；δf 绕 x_b→Mx（滚转）、δt 绕 y_b→My（俯仰）、
@@ -19,7 +19,7 @@
  *
  * @note    坐标系：机体系 FRD（口径见上 @frame：z_b=推力轴，悬停竖直指地）；
  *          NED 惯性系（z 下）。推力轴在零摆角时沿 −z_b（向上）。摆座角定义与固件一致：
- *            F_b = T·[sin δt, sin δf, −cos δf·cos δt]ᵀ
+ *            F_b = T·[sin δt, −sin δf, −cos δf·cos δt]ᵀ
  *          δt 绕机体系 y（俯仰通道）、δf 绕 x（滚转通道）；力矩符号沿用
  *          SIL/固件已标定的通道方向（δf→Mx、δt→My、差速→−Mz），并附
  *          物理来源注释，避免"公式对了符号反了"的假验证。
@@ -30,7 +30,7 @@
  *          **不是共轴实机辨识值**。kQ/kT=0.027 沿用纵列实机经验值；Jp=2e-4 kg·m²
  *          为同量级估计。上机前必须台架辨识 kT/kQ/Jp/τ_m。
  *
- * @ref THY-002 §3–§6（反扭、电机一阶滞后、陀螺力矩）、MOD-005（待建）
+ * @ref THY-002 §3–§6（反扭、电机一阶滞后、陀螺力矩）、MOD-005 §2
  * @test test_host/test_coaxial_dynamics_model.cpp
  */
 
@@ -210,12 +210,11 @@ inline Wrench computeWrench(const Params &p, const float wf, const float wt,
     const float ct = std::cos(servo_t);
     const float st = std::sin(servo_t);
 
-    // 推力方向：δt→+x_b、δf→+y_b（与固件/SIL 已标定的通道方向一致）。
-    out.force_body = Vec3{thrust * st, thrust * sf, -thrust * cf * ct};
-
-    // 摆座力臂力矩：δf→+Mx、δt→+My（旧 SIL 的标定方向）。
-    out.moment_body.x = p.lever_m * thrust * sf;
-    out.moment_body.y = p.lever_m * thrust * st;
+    // @formula 底置摆座 r=(0,0,+l)，M=r×F=(−l·Fy,l·Fx,0)。@ref MOD-005 §2
+    // 正滚转的桨毂向右，推力向左。力和力矩共用同一组分量，保持原分配器的两轴力矩极性。
+    out.force_body = Vec3{thrust * st, -thrust * sf, -thrust * cf * ct};
+    out.moment_body.x = -p.lever_m * out.force_body.y;
+    out.moment_body.y = p.lever_m * out.force_body.x;
 
     // 反扭：两旋翼反转，净反扭 ∝ (ω1²−ω2²) 与转速导数差；符号与旧 SIL
     // 的“wf>wt → −Mz”一致。
