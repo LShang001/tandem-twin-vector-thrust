@@ -42,6 +42,19 @@ constexpr uint8_t kTypeUpRc = 0x02;
 constexpr uint8_t kTypeUpGnss = 0x03;
 constexpr uint8_t kTypeUpCrsf = 0x04;  ///< CRSF 原始字节透传（长度可变）
 constexpr uint8_t kTypeUpBaro = 0x05;  ///< 气压高度（float，相对起飞点向上为正）
+#ifdef BFS_MISSION_HIL_ONLY
+#if !defined(BFS_LINKHUB_MISSION) || !defined(BFS_COAXIAL_VTVL) || defined(BFS_SINGLE_EDF_BENCH_AUTONOMY)
+#error "Mission HIL requires the isolated coaxial LinkHub build"
+#endif
+constexpr uint8_t kTypeUpMag=0x06; // 机体系已标定磁场，三轴 µT
+constexpr uint8_t kTypeDownMission=0x84;
+// 隔离注入磁场，不写入物理传感器的标定参数或最近一次样本。
+struct BenchMag {
+  float field[3]{};
+  uint32_t seq=0, stamp=0;
+};
+inline BenchMag &benchMag() { static BenchMag mag; return mag; }
+#endif
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kTypeDownDiag = 0x82;   ///< 垂直环诊断（10 x float32）
 constexpr uint8_t kTypeDownRc = 0x83;     ///< 遥控注入诊断（10 x float32）
@@ -161,6 +174,10 @@ struct UpFrame
   GnssFrame gnss;
   CrsfFrame crsf;
   BaroFrame baro;
+#ifdef BFS_MISSION_HIL_ONLY
+  float mag[3];
+  bool mag_valid;
+#endif
   /// 收到 ASCII 文本 "hil off" 时为真：HIL 模式下 Serial8 是二进制口，
   /// 没有这条通道就只能接线到 Serial6 才能退出，否则要拔电复位。
   bool exit_requested;
@@ -381,6 +398,16 @@ inline UpFrame poll(SerialT &serial)
         out.crsf.len = s.need;
         out.crsf.valid = true;
       }
+#ifdef BFS_MISSION_HIL_ONLY
+      else if (calc==recv && s.type==kTypeUpMag && s.need==12) {
+        out.mag_valid=true;
+        for (int i=0;i<3;++i) {
+          out.mag[i]=readF32(s.buf+i*4);
+          out.mag_valid=out.mag_valid && std::isfinite(out.mag[i]);
+        }
+        if (!out.mag_valid) ++s.drop;
+      }
+#endif
       else if (calc == recv && s.type == kTypeUpBaro && s.need == 4)
       {
         out.baro.alt_up_m = readF32(&s.buf[0]);

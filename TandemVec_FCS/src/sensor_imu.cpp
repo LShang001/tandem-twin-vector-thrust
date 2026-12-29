@@ -26,6 +26,9 @@
  */
 
 #include "sensor_imu.h"
+#ifdef BFS_MISSION_HIL_ONLY
+#include "navigation_task.h"
+#endif
 #include "hil_link.h"     // HIL 注入链路
 #include "hil_gnss_input.h"
 #include "math_utils.h"
@@ -238,6 +241,10 @@ static void discardHardwareImu()
 void resetHilImuInput()
 {
   discardHardwareImu();
+#ifdef BFS_MISSION_HIL_ONLY
+  // 专用测试镜像切换两侧都要重新对准，避免把仿真姿态带回任意放置方向的实物板。
+  resetMissionBenchNavigation();
+#endif
   // 注入和物理采集都只在协作任务内更新这些量，ISR 只写独立的硬件队列。
   acc_sum_x=acc_sum_y=acc_sum_z=0.f;
   gyro_sum_x=gyro_sum_y=gyro_sum_z=0.f;
@@ -912,6 +919,13 @@ void handleImuTask()
       // 串口轮询在 HIL 中停用；没有新字节时仍要执行 CRSF 的原有超时检查。
       crsf.injectBytes(nullptr, 0);
     }
+#ifdef BFS_MISSION_HIL_ONLY
+    if (f.mag_valid) {
+      auto &mag=hil_link::benchMag();
+      for(int i=0;i<3;++i) mag.field[i]=f.mag[i];
+      mag.stamp=micros();++mag.seq;
+    }
+#endif
     if (f.baro.valid)
     {
       // 气压注入：语义同 baro_altitude（相对起飞点向上为正）。

@@ -227,3 +227,8 @@ void handleVerticalEstimation();
  *   `relative_north/east` 与 `INS_GNSS_Packet` 速度（纯加速度积分会漂移）
  */
 void handleHorizontalEstimation();
+
+#ifdef BFS_MISSION_HIL_ONLY
+/// 仅在专用无输出镜像进出 HIL 时重置导航对准门。
+void resetMissionBenchNavigation();
+#endif

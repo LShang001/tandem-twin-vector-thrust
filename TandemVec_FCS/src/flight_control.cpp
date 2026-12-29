@@ -41,6 +41,10 @@
 #include "sensor_baro.h"
 #ifdef BFS_LINKHUB_MISSION
 #include "FlightMission.h"
+#ifdef BFS_MISSION_HIL_ONLY
+#include "hil_link.h"
+#include "MissionWire.h"
+#endif
 #endif
 #include "sensor_imu.h"      // readIMUData()：GNC 前强制排空 IMU ring，保证用最新采样
 // 纵列双发矢量推力：推进正向映射 + 差速分配 + 物理模型逆解控制分配
@@ -298,7 +302,11 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
   // ========================================================================
   // 步骤 4: 同步状态标志
   // ========================================================================
+#ifdef BFS_MISSION_HIL_ONLY
+  isDatalogging = false; // 虚拟架次不能覆盖已有板载记录
+#else
   isDatalogging = inputs.is_unlocked; // 解锁时启动黑匣子数据记录
+#endif
   // 轨迹规划模式: 模式通道 > 1750 (高档) 且点火开关开启
   // 这意味着只有在制导模式档位且点火开关打开时，才允许接收上位机轨迹规划指令
   trajectoryPlanningStarted = inputs.mode_channel_val > 1750 && inputs.is_ignition_enabled;
@@ -466,7 +474,11 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
 #endif
   // 点火控制 (ignition 引脚)
   // 条件：必须已解锁 (isUnlocked 为 true) 且点火开关已打开 (isIgnitionEnabled 为 true)
+#ifdef BFS_MISSION_HIL_ONLY
+  digitalWrite(ignition, LOW); // 台架二进制任何模式均禁止点火
+#else
   digitalWrite(ignition, (inputs.is_unlocked && inputs.is_ignition_enabled) ? HIGH : LOW);
+#endif
 }
 
 /**
@@ -3452,6 +3464,14 @@ void runGNCExecutive()
   const auto centered = [](uint16_t v) { return v > 1475U && v < 1525U; };
   const float height = InsRelativeHeightUpFromNedDown(relative_down);
   const bool external=nav_data_source==NavDataSource::DETA100;
+#ifdef BFS_MISSION_HIL_ONLY
+  // 此构建始终无硬件输出，且只能在 Serial8 持续注入时进入任务模式。
+  const bool allowedSource=g_hil_mode && g_hil_last_imu_ms && g_hil_last_baro_ms &&
+      millis()-g_hil_last_imu_ms<=hil_link::kImuTimeoutMs &&
+      millis()-g_hil_last_baro_ms<=hil_link::kBaroTimeoutMs;
+#else
+  const bool allowedSource=!g_hil_mode;
+#endif
   const bool validHome=mission::launchSite().observe(
       {origin_lat_rad,origin_lon_rad,origin_alt_m,external},
       g_is_unlocked && nav_system_initialized && nav_has_real_gnss_anchor && is_origin_lla_set &&
@@ -3461,7 +3481,7 @@ void runGNCExecutive()
       {float(INS_GNSS_Packet.velocity_north), float(INS_GNSS_Packet.velocity_east),
        float(InsVerticalVelocityUpFromNedDown(INS_GNSS_Packet.velocity_down))},
       raw_rc_values[9],
-      isLinkUp && !failsafe_in_flight && !g_hil_mode && g_is_unlocked && controller_inputs.is_ignition_enabled &&
+      isLinkUp && !failsafe_in_flight && allowedSource && g_is_unlocked && controller_inputs.is_ignition_enabled &&
           raw_rc_values[4]>1500 && raw_rc_values[5]>1500 && !controller_inputs.is_manual_tvc,
       centered(raw_rc_values[0]) && centered(raw_rc_values[1]) && centered(raw_rc_values[2]) && centered(raw_rc_values[3]),
       current_mode==AUTO_POSITION && controller_inputs.attitude_mode==ATTITUDE_MODE,
@@ -3566,6 +3586,26 @@ void runGNCExecutive()
   update_online_identification(controller_inputs, controller_outputs);
 #endif
 
+#ifdef BFS_MISSION_HIL_ONLY
+  // 200 Hz 实板反馈只送注入口，不等待串口。回传限幅后的四个输出百分比，不复用纵列语义。
+  if (g_hil_mode && Serial8.availableForWrite()>=70) {
+    uint8_t frame[70]={hil_link::kHead0,hil_link::kHead1,hil_link::kTypeDownMission,64};
+    const uint32_t flags=(g_is_unlocked?1u:0u) | (g_ekf_converged?2u:0u) |
+      (g_heading_hold_allowed?4u:0u) | (nav_initialized_with_fake_origin?8u:0u) |
+      (nav_has_real_gnss_anchor?16u:0u) | (isLinkUp?32u:0u) | (validHome?64u:0u) |
+      (g_pos_hold_degraded?128u:0u) | (uint32_t(current_mode)<<8) | (uint32_t(task.phase)<<16) |
+      (uint32_t(task.rtl)<<20) | (uint32_t(task.reason)<<24);
+    mission::put32(frame+4,micros()); mission::put32(frame+8,flags);
+    const float values[13]={ch1_output,ch2_output,ch3_output,ch4_output,relative_north,relative_east,height,
+      float(AHRS_Packet.Roll),float(AHRS_Packet.Pitch),float(AHRS_Packet.Heading),
+      g_gnss_outage_age_s,g_imu_health_sample_rate_hz,g_imu_health_no_sample_s};
+    memcpy(frame+12,values,sizeof(values));
+    mission::put32(frame+64,hil_link::parserState().drop);
+    const uint16_t crc=hil_link::crc16(frame+2,66);
+    frame[68]=uint8_t(crc>>8);frame[69]=uint8_t(crc);
+    Serial8.write(frame,sizeof(frame));
+  }
+#endif
   // --- 3. 清理工作 ---
   // 清除新指令标志，确保每个新指令只被处理一次
   if (new_guidance_command_received)

@@ -181,4 +181,13 @@ hil off     # 回 DBG 文本控制台
 
 - **导航 GNSS 来源**：内置 GNSS 模式下，HIL 只向导航交付 Serial8 注入的历元。UART4 继续解析以保留接收诊断，期间不向导航队列入队。每帧注入仅供导航消费一次，超过 500 ms 无新帧按 GNSS 失联处理；退出后等真实接收机的新历元恢复。DETA100 直出路径仍按上电选择工作。
 - **plant 默认用 fw_sil 同款**：`plant_dll.cpp` 直接编译固件的 `SilBody6Dof` 与 `computeWrench`，与 SIL 逐位同源；`--plant simple` 才用内置简化模型。5° 开环摆角在 1 秒内会把 0.7 kg / Ix=0.0021 的机体滚到 150° 以上，属真实物理响应，不是 plant 发散。
-- **台架覆盖**：共轴 STM32H743 已在锁定状态下验证 Serial8 注入、真实 CRSF 解析、停发断链、复链和退出再进入。共轴机型匹配的硬件闭环、ELRS 空口与 Serial1 实接收、飞行验证仍待完成。见 [VER-014 台架记录](../../docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md)。
+- **台架覆盖**：共轴 STM32H743 已在锁定状态下验证 Serial8 注入、真实 CRSF 解析、停发断链、复链和退出再进入。共轴六自由度硬件闭环已单独验证返航。ELRS 空口与 Serial1 实接收、飞行验证仍待完成。见 [VER-014 台架记录](../../docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md)。
+
+## 共轴任务 HIL（无输出专用镜像）
+
+该构建仅用于拆除动力、断开电机与舵机的台架。开发机选择 `CoaxialVTVL_ICM45686` 并附加 `-DBFS_LINKHUB_MISSION -DBFS_MISSION_HIL_ONLY -DBFS_HEADING_AID_MODE=0`。不得用于飞行。编译后核对机型、镜像散列和 `health` 的 `PWM_DISABLED IGNITION_LOW` 标识。该镜像从上电开始屏蔽 PWM 与点火输出，不自动记录到 NAND，不走 Serial5 制导。常规任务镜像必须去掉台架宏，进入 HIL 时拒绝任务控制。
+
+- 在仓库根用 `g++ -std=c++17 -O2 -static -shared -I TandemVec_FCS/include -I TandemVec_FCS/test_host/fw_sil tools/hil/coaxial_plant.cpp -o tmp/coaxial_plant.dll` 构建 Windows 动力学库。主机端需 Python 3.12 或更高和 pyserial。`py -3.12 -m unittest tools.tests.test_mission_bench` 检查模型、分片和结果判据。
+- `tools/hil/mission_bench.py` 必须显式传入 `--plant`、`--port`、`--serial` 与新的 `--output` 文件，先静止注入。只有已确认物理隔离的专用板才运行 `--closed`。调试口 Serial8 上行 IMU 1600 Hz（每批 2 帧）、GNSS 20 Hz、气压和遥控 50 Hz、磁场 100 Hz。新增 0x06 为机体 FRD 三轴磁场 3×f32 µT。0x84 下行 200 Hz，64 B 小端 `<II13fI` 依次为板时 µs、标志、限幅后虚拟 1–4 通道百分比、北东上位置、姿态、GNSS 年龄、IMU 频率与缺样时间、累计上行丢弃。按 [任务协议](../../TandemVec_FCS/docs/PROTOCOL-001-AnoCom官方通信协议.md) 从独立 UART6 端发航线，Serial8 不发飞行任务。
+- 从零速起始，按实板反馈推算旋翼和舵机动态、六自由度和传感器。脚本打印 `READY_FOR_UART6` 后 16 s 内从 LinkHub 任务页进入并发送带结束返航的实验航线。`--noisy` 加入可复现的假设噪声、偏置和振动。`--fault` 与 `--fault-at` 以本次任务实际启动为基准，故障要在已进入返程后出现，心跳断流需由 UART6 端主动停止。`--seconds` 是整个试验时限。台架入口非飞行操作授权，不允许加载未知来源的 DLL。
+- 用 `phase`、`rtl`、`reason` 和 `true_n_m/true_e_m` 核实返程与终态。末端真实位置误差按地面真值检查，不能用授权点代替。故障早于返程、无真实执行段、连续丢帧、注入丢弃或末态不符均保留记录并报错。退出必须确认重新锁定、HIL OFF、无注入卫星残留和物理传感器恢复。试验结束后恢复正常任务镜像并核对两个 Flash 分区。任何单项通过均不表示适航。

@@ -1228,6 +1228,32 @@ static bool magReferenceValidForCurrentOrigin()
   return distance_km <= 50.0f;
 }
 
+#ifdef BFS_MISSION_HIL_ONLY
+void resetMissionBenchNavigation()
+{
+  // 实板可能以任意角度放在桌上，不能把物理 IMU 初始化的四元数传给虚拟机体。
+  // 清除对准和来源状态，后续由生产 Initialize、静止检测和融合门重新建立，不注入姿态真值。
+  hil_link::benchMag()=hil_link::BenchMag{};
+  nav_system_initialized=false;
+  nav_initialized_with_fake_origin=true;
+  nav_has_real_gnss_anchor=false;
+  is_origin_lla_set=false;
+  g_ekf_converged=false;g_ekf_converged_s=0;
+  g_heading_aiding_valid=false;g_heading_aiding_age_s=-1.f;
+  g_gnss_outage_age_s=1.0e5f;s_gnss_last_epoch_us=0u;
+  relative_north=relative_east=relative_down=0.f;
+  estimated_height=estimated_velocity=0.f;
+  INS_GNSS_Packet.velocity_north=INS_GNSS_Packet.velocity_east=INS_GNSS_Packet.velocity_down=0.f;
+  for (unsigned i=0;i<16;++i) raw_rc_values[i]=0;
+  g_imu_static_calibrated=false;g_static_calib_s=0;
+  g_heading_hold_allowed=false;g_pos_hold_degraded=true;g_pos_hold_reanchor=false;
+  aid_tracker=bfs::AidSourceStatusTracker{};
+  s_heading_aiding_gate.reset();s_gnss_consistency.reset();
+  s_mag_last_consumed_seq=0;s_mag_last_attempt_us=0;
+  Icm45686StaticDetectorReset(static_det);
+}
+#endif
+
 /**
  * @brief 导航主任务（200 Hz）：取 IMU → 静止检测 → EKF 初始化/预测 →
  *        静止/AHRS 辅助 → GNSS/光流/气压量测 → 输出桥
@@ -1874,23 +1900,33 @@ void handleNavigationSystem()
   // 获取磁力计数据（真实路径优先，失败回退伪磁）
   // MagSensor 已完成芯片系→FRD 对齐、椭球标定与标定有效性校验；
   // 这里只做初始化前的粗量程检查，完整门控在 EKF 运行阶段执行。
-  mag_sample = magSensor.sampleFRD();
   const uint32_t mag_now_us = micros();
-  const bool mag_present = magSensor.isPresent();
-  const bool mag_cal_valid = magSensor.calValid();
+  bool mag_present = magSensor.isPresent();
+  bool mag_cal_valid = magSensor.calValid();
+  float mag_cal_scale_ut = magSensor.calParams().scale;
+  bool mag_fresh = magSensor.fresh();
+  mag_sample = magSensor.sampleFRD();
+#ifdef BFS_MISSION_HIL_ONLY
+  if (g_hil_mode) {
+    const auto &mag=hil_link::benchMag();
+    mag_sample={mag.field[0],mag.field[1],mag.field[2],mag.seq,mag.stamp};
+    mag_fresh=mag.seq && mag_now_us-mag.stamp<100000u;
+    mag_present=mag_cal_valid=mag_fresh;
+    mag_cal_scale_ut=bfs::kDefaultMagReference.total_ut;
+  }
+#endif
   const bool mag_ref_valid = magReferenceValidForCurrentOrigin();
   const float mag_norm_ut = std::sqrt(
       mag_sample.x * mag_sample.x + mag_sample.y * mag_sample.y +
       mag_sample.z * mag_sample.z);
   mag_status.present = mag_present;
-  mag_status.fresh = magSensor.fresh();
+  mag_status.fresh = mag_fresh;
   mag_status.cal_valid = mag_cal_valid;
   mag_status.ref_valid = mag_ref_valid;
   mag_status.seq = mag_sample.seq;
   mag_status.norm_ut = mag_norm_ut;
   // 显示口径与模长偏差门一致：优先标定拟合场强，无效时回退站点总场
   // （见 mag_measurement_gate.h note；避免 ndev 显示与门控判据两套参考）。
-  const float mag_cal_scale_ut = magSensor.calParams().scale;
   const float mag_norm_ref_ut =
       (mag_cal_valid && std::isfinite(mag_cal_scale_ut) && mag_cal_scale_ut > 5.0f)
           ? mag_cal_scale_ut
@@ -2032,7 +2068,12 @@ void handleNavigationSystem()
   //   这条门会一并禁掉 ZUPT、静止重力辅助、静态陀螺零偏与静止零位移保持。
   //   真实飞行不会自由落体，HIL 外的行为不变。
   bool is_static_confirmed =
+#ifdef BFS_MISSION_HIL_ONLY
+      // 只在专用台架上锁且有新鲜注入时允许静止对准。虚拟飞行仍禁止静止辅助。
+      (!g_hil_mode || (!g_is_unlocked && g_hil_last_imu_ms && mag_fresh && isGnssInstantValidForNav())) &&
+#else
       !g_hil_mode &&
+#endif
       (static_det.confirmed_static || prelaunch_align_ok) &&
       s_imu_health.staticAidsAllowed();
   // 诊断镜像：静止检测状态（DBG `ekfbias` 读，判「静止校准有没有真正触发」）
@@ -2463,7 +2504,11 @@ void handleNavigationSystem()
     //   参考：@ref REF-120 §9.9 p.322–338（对准与可观测性）、
     //        notes/06 §1（φ_U≈ε_E/(ω_ie·cosL)）；P0(8,8)=0.2 rad 只是把
     //        “伪磁确定性初始化”的 1σ 写成 0.2（≈11.5°），不是真实航向精度。
-    if (is_static_confirmed)
+    if (is_static_confirmed
+#ifdef BFS_MISSION_HIL_ONLY
+        && (!g_hil_mode || (gnss_instant_valid_for_nav && mag_real_for_init))
+#endif
+       )
     {
       Serial8.println("[Nav] Static Detected. Attempting EKF Init...");
 
@@ -3338,7 +3383,7 @@ void handleNavigationSystem()
         gate_input.last_consumed_seq = s_mag_last_consumed_seq;
         gate_input.cal_valid = mag_cal_valid;
         // 模长偏差门参考优先用标定拟合场强（见 mag_measurement_gate.h note）
-        gate_input.cal_scale_ut = magSensor.calParams().scale;
+        gate_input.cal_scale_ut = mag_cal_scale_ut;
         gate_input.ref = &bfs::g_mag_reference;
         gate_input.c_n_b = bfs::quat2dcm(nav_ekf.quat());
         gate_input.gnss_course_valid = gnss_course_valid;

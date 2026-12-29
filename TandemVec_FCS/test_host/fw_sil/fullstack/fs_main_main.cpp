@@ -212,6 +212,9 @@ void verifyGnssSourceSwitch()
   feedConsole("hil off\n");
   check(!g_hil_mode && !isGnssDataFreshForNav() && !gnss_status.has_obs && !g_is_unlocked,
         "退出 HIL 清除注入快照并保持锁定");
+  check(gnss_status.last_obs_fix_type==0 && gnss_status.last_obs_num_sv==0 &&
+            gnss_status.last_obs_h_acc_m<0 && gnss_status.last_obs_lla_rad_m.isZero(),
+        "退出 HIL 不向 health 呈报已过期的注入 fix、星数、精度和位置");
   feedLiveGnss(42500);
   stepMs(40);
   check(isGnssInstantValidForNav() && gnss_status.fix3d_count == count_before_hil + 12 &&

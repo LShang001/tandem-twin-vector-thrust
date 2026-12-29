@@ -642,6 +642,13 @@ void resetHilGnssInput()
   gnss_status.has_last_tow = false;
   gnss_status.has_last_epoch_tow = false;
   gnss_status.has_obs = false;
+  // health、调试变量也读取数值快照，进出 HIL 不能保留另一来源的 fix 和精度。
+  gnss_status.last_obs_fix_type=gnss_status.last_obs_num_sv=0.f;
+  gnss_status.last_obs_h_acc_m=gnss_status.last_obs_v_acc_m=gnss_status.last_obs_s_acc_mps=-1.f;
+  gnss_status.last_obs_p_dop=-1.f;
+  gnss_status.last_obs_vel_n_mps=gnss_status.last_obs_vel_e_mps=gnss_status.last_obs_vel_d_mps=0.f;
+  gnss_status.last_obs_lla_rad_m.setZero();
+  gnss_status.last_measurement_age_s=0.f;
 }
 MagRuntimeStatus mag_status;
 bool g_heading_aiding_valid = false;
