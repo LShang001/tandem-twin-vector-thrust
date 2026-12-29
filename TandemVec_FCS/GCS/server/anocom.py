@@ -414,6 +414,19 @@ def decode_device_info(p: bytes) -> dict:
             'pt_ver': pt, 'dev_name': name}
 
 
+def reserved_mission_bytes(data: bytes) -> bool:
+    """禁止旁路发送任务帧或拆分头；对已完成的正常帧跳过整个载荷。"""
+    prefix = bytes((FRAME_HEAD, LOCAL_ADDR, GND_ADDR))
+    offset = 0
+    while (i := data.find(prefix, offset)) >= 0:
+        if len(data) < i + 6 or data[i + 3] in (FUNC_MISSION, FUNC_MISSION_STATUS):
+            return True
+        offset = i + 8 + int.from_bytes(data[i + 4:i + 6], 'little')
+        if offset > len(data) or offset > i + 264:
+            return True
+    return data[offset:].endswith((prefix[:1], prefix[:2]))
+
+
 def mission_payload(op: int, key: int, seq: int, stamp: int, body: bytes = b'') -> bytes:
     """F6 帧数据，stamp 来自飞控上次确认，不使用地面系统时钟。"""
     data = struct.pack('<BBIII', 1, op, key, seq, stamp) + body

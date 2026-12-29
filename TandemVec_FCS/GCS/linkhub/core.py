@@ -525,6 +525,8 @@ class LinkCore:
         """
         host = str(sender[0]) if isinstance(sender, (tuple, list)) and sender else ''
         is_local = host.startswith('127.')
+        if anocom.reserved_mission_bytes(data):
+            return False
         frames, consumed = anocom.extract_frames(data)
         tail = data[consumed:]
         for f in frames:

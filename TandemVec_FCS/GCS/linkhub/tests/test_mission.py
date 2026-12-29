@@ -1,0 +1,160 @@
+"""@file test_mission.py
+@module LinkHub/任务飞行回归
+@brief 量化及绕行、回环服务、串口回执隔离和可选的真实共轴固件 SIL。
+@frame NED 垂向取反的北东上
+@units m、s
+@ref PROTOCOL-001
+"""
+import math
+import struct
+import unittest
+from unittest.mock import Mock
+
+from server_fixture import LinkHubServerTest
+from linkhub.core import LinkCore, anocom
+from linkhub import mission, mission_plan as mp, twin_sil
+
+
+def point(n=3, e=0, up=0):
+    return dict(n=n, e=e, up=up, speed=.75, hold=.5)
+
+
+SAMPLE = {'points': [point(up=.5), point(e=3), point(0)]}
+
+
+class Geometry(unittest.TestCase):
+    def test_detour(self):
+        spec = dict(points=[point(10, 0, 1)], zones=[dict(n=5, e=0, radius=1)])
+        with self.assertRaises(ValueError):
+            mp.plan(dict(spec, detour=False))
+        plan = mp.plan(spec)
+        self.assertGreater(len(plan['route']), 1)
+        self.assertEqual(plan['route'][-1]['up'], 1)
+        path = [(0, 0)] + [(p['n'], p['e']) for p in plan['route']]
+        for a, b in zip(path, path[1:]):
+            self.assertGreater(mp.distance(a, b, (5, 0)), 3)
+        self.assertEqual(len(mp.encode_plan(spec)), 8 + 8 * len(plan['route']))
+
+    def test_validation(self):
+        for p in (point(math.nan), point(25, 25), point(up=-6), point(e=True),
+                  dict(point(), speed=0), dict(point(), hold=21)):
+            with self.assertRaises(ValueError):
+                mp.plan(dict(points=[p]))
+        for spec in [dict(points=[]), dict(points=[point()]*13), dict(points=[point(30), point(-30)]),
+                     dict(SAMPLE, zones=[dict(n=0, e=0, radius=1)])]:
+            with self.assertRaises(ValueError):
+                mp.plan(spec)
+        self.assertGreaterEqual(mp.plan(dict(points=[point(0, 0, 2)]))['seconds'], 8.)
+
+
+class ControlAPI(LinkHubServerTest):
+    def setUp(self):
+        self.link = LinkCore('mock')
+        self.link.set_modules({'monitor'})
+        self.service.core = self.link
+        self.addCleanup(self.service.mission_station.close)
+        self.path = '/api/mission/control'
+
+    def test_route_and_guards(self):
+        self.assertEqual(self.post('/api/mission/plan', SAMPLE)[1]['length'], 10.33)
+        self.assertEqual(self.post(self.path, {'action': 'connect'})[0], 400)
+        self.assertEqual(self.post(self.path, {'action': 'jog'})[0], 409)
+        self.link._ser = Mock(is_open=True)
+        cmd = anocom.encode_frame(0xf6, anocom.mission_payload(6, 42, 42, 42, b'\x01'))
+        self.assertFalse(self.link.uplink_frame_allowed(cmd, ('127.0.0.1', 1)))
+        for frame in (cmd, cmd[:2], cmd[:5], anocom.cmd_read_param_count() + cmd):
+            self.assertEqual(self.post('/api/raw', {'hex': frame.hex()})[0], 403)
+        self.assertEqual(self.post('/api/send', {'func': 246})[0], 403)
+        self.link._ser.write.assert_not_called()
+
+    def test_simulation_and_owner(self):
+        if not twin_sil._program('coaxial'):
+            self.skipTest('未构建交互式共轴 SIL')
+        status, r = self.post(self.path, {'action': 'simulate'})
+        self.assertEqual(status, 200, r)
+        self.assertNotIn('key', r['state'])
+        sid = r['sid']
+        self.assertEqual(self.post(self.path, {'action': 'simulate'})[0], 409)
+        self.assertEqual(self.post(self.path, {'action': 'start', 'sid': 'other', 'data': SAMPLE})[0], 409)
+        for action, phase, data in [('start', 2, SAMPLE), ('pause', 4, None), ('resume', 2, None), ('stop', 7, None)]:
+            _, result = self.post(self.path, dict(sid=sid, action=action, data=data))
+            self.assertEqual(result['state']['phase'], phase, result)
+        self.assertEqual(self.post(self.path, dict(sid=sid, action='close'))[0], 200)
+
+    def test_serial_ack_and_replacement(self):
+        if not twin_sil._program('coaxial'):
+            self.skipTest('未构建交互式共轴 SIL')
+        sim = mission.Console()
+        self.addCleanup(sim.close)
+        commands = []
+
+        def write(raw):
+            cmd = anocom.find_frames(raw)[0]
+            self.assertTrue(cmd.valid)
+            self.assertEqual(cmd.func, 0xf6)
+            commands.append(cmd.payload[1])
+            sim.process.stdin.write(f'20 {cmd.payload.hex()}\n'.encode())
+            sim.process.stdin.flush()
+            reply = bytes.fromhex(sim.replies.get(timeout=3)[1].decode())
+            corrupted = reply[:10] + b'\xff\xff' + reply[12:]
+            self.link._ingest_frame(anocom.encode_frame(0xf7, corrupted))
+            self.link._ingest_frame(anocom.encode_frame(0xf7, reply))
+            return len(raw)
+
+        self.link._ser = Mock(is_open=True, write=write)
+        r = self.post(self.path, dict(action='connect', data={'confirm': 'UART6'}))[1]
+        self.assertFalse(r['simulated'], r)
+        self.assertNotIn('truth', r['state'])
+        for code in (1, 1, 0):
+            state = self.post(self.path, dict(sid=r['sid'], action='jog', data=code))[1]['state']
+            self.assertEqual(state['phase'], 5)
+        self.assertEqual(self.link._latest[0xf7]['mission_phase'], 5)
+        self.link._ser = Mock(is_open=True)
+        self.assertEqual(self.post(self.path, dict(sid=r['sid'], action='jog', data=1))[0], 409)
+        self.link._ser.write.assert_not_called()
+        self.assertEqual(commands, [0, 6, 6, 6])
+
+
+class FirmwareLoop(unittest.TestCase):
+    def setUp(self):
+        if not twin_sil._program('coaxial'):
+            self.skipTest('未构建交互式共轴 SIL')
+        self.sim = mission.Console()
+        self.addCleanup(self.sim.close)
+        self.seq = 0
+        self.s = dict(key=0, stamp=0)
+        self.send(0)
+        self.assertEqual(self.s['phase'], 1)
+
+    def send(self, op, body=b'', ticks=20):
+        self.seq += 1
+        p = anocom.mission_payload(op, self.s['key'], self.seq, self.s['stamp'], body)
+        self.s = self.sim.exchange(p, ticks)
+        self.assertEqual(self.s['echo'], self.seq)
+
+    def test_closed_loop(self):
+        self.send(1, mp.encode_plan(SAMPLE))
+        arrived = set()
+        for _ in range(600):
+            self.send(2)
+            if self.s['phase'] == 3:
+                arrived.add(self.s['index'])
+            if self.s['phase'] in (6, 7):
+                break
+        self.assertEqual(arrived, {0, 1, 2})
+        self.assertEqual(self.s['phase'], 6, self.s)
+        self.assertLess(math.hypot(*self.s['truth']), 1.6)
+
+    def test_manual_and_expiry(self):
+        for _ in range(20):
+            self.send(6, b'\x03')
+        self.assertGreater(self.s['target'][1], .8)
+        self.send(6, b'\0')
+        self.assertEqual(self.s['target'], self.s['position'])
+        self.send(6, b'\x03', 75)
+        self.assertEqual((self.s['phase'], self.s['reason']), (7, 7))
+
+    def test_timeout(self):
+        self.send(1, mp.encode_plan(SAMPLE))
+        self.send(2, ticks=160)
+        self.assertEqual((self.s['phase'], self.s['reason']), (7, 7))
