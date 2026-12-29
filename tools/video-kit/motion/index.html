@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:">
+<title>流光 · 动效预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:18px;background:#0a101c;color:#e5f1ff;font:15px/1.55 'Microsoft YaHei UI',sans-serif;color-scheme:dark}
+main{max-width:1220px;margin:auto}section,header,footer,label{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}strong{font-size:18px}label{gap:7px;color:#b5cbe1}
+canvas{display:block;width:auto;max-width:100%;height:auto;max-height:calc(100dvh - 235px);margin:16px auto;border-radius:9px;box-shadow:0 10px 34px #0004}
+input,button,select{border:1px solid #37506a;background:#112031;font:inherit;border-radius:7px;padding:6px 10px}input[type=color]{height:38px;width:42px;padding:3px}button,select,input[type=color]{cursor:pointer}
+input[type=text]{width:140px}input[type=number]{width:82px}#bar{flex:1;min-width:130px;accent-color:#62efee}button:hover{background:#244361}#go{background:#56f2ff;color:#101724;border:0;min-width:82px;font-weight:650}
+output{font:16px Consolas,monospace}footer{margin-top:14px;color:#9fb8ce;font-size:13px}#music{max-width:256px}#note{color:#ffc481}section{justify-content:center}
+@media(max-width:800px){body{padding:10px}header{gap:9px;justify-content:center}strong{display:none}label{font-size:13px}canvas{max-height:58dvh}#bar{flex-basis:100%;order:-1}}
+</style>
+</head>
+<body><main>
+  <header><strong>动效预览</strong><label>片名 <input id="title" type="text" maxlength="18" value="流光"></label>
+    <label>画幅 <select id="orientation"><option value="landscape">横屏 16∶9</option><option value="portrait">竖屏 9∶16</option></select></label>
+    <label>帧率 <input id="fps" type="number" min="1" max="240" value="30" required></label>
+    <label>BPM <input id="bpm" type="number" min="40" max="240" value="120" required></label>
+    <label>前段 <input type="color" id="primary" value="#56f2ff"></label><label>后段 <input type="color" id="accent" value="#ff9057"></label>
+  </header>
+  <canvas id="art" aria-label="三叶结曲线的非匀速绘制过程"></canvas>
+  <section><button id="go">播放</button><button id="back">上一帧</button><button id="next">下一帧</button>
+    <input type="range" id="bar" min="0" step="1" value="0" aria-label="跳转到指定帧"><output id="stamp"></output></section>
+  <footer><label>本地配乐 <input type="file" id="music" accept="audio/*"></label><label>音频包络 <input type="file" id="env" accept=".json"></label>均可留空，截取开头 6 秒。转场按 BPM，包络控制光效。<span id="note" role="status"></span></footer>
+</main>
+<script src="motion.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const fields=['title','orientation','fps','bpm','primary','accent'];
+let film,index=0,playing=false,start=0,track=null,audioURL=null,request=0,generation=0,envelope=null;
+function show(i){
+  index=Math.max(0,Math.min(i,film.count-1));film.draw(index);$('bar').value=index;
+  $('stamp').textContent=`${(index/film.options.fps).toFixed(2)} s · ${index+1}/${film.count}`;
+}
+function pause(){generation++;cancelAnimationFrame(request);playing=false;track?.pause();$('go').textContent='播放';}
+function configure(){
+  pause();if(!fields.every(k=>$(k).reportValidity()))return;
+  const values=Object.fromEntries(fields.map(k=>[k,$(k).type==='number'?$(k).valueAsNumber:$(k).value]));
+  const ratio=film?index/(film.count-1):0;
+  try{film=Motion.create($('art'),{...values,envelope});}
+  catch(e){envelope=null;$('env').value='';$('note').textContent=e.message;film=Motion.create($('art'),values);}
+  $('bar').max=film.count-1;show(Math.round((film.count-1)*ratio));
+}
+$('env').onchange=async()=>{
+  pause();const file=$('env').files[0];$('note').textContent='';
+  try{const value=file?JSON.parse(await file.text()):null;if(file!==$('env').files[0])return;
+    if(file && (!value || !Array.isArray(value.frames)))throw Error('没有 frames 数组');envelope=value;}
+  catch(e){envelope=null;$('env').value='';$('note').textContent='包络无效，'+e.message;}
+  configure();
+};
+function step(){
+  if(!playing)return;
+  const t=track?track.currentTime:(performance.now()-start)/1000;
+  const i=Math.floor(t*film.options.fps);
+  if(i!==index)show(i);
+  if(t>=6 || track?.ended){show(film.count-1);pause();return;}
+  request=requestAnimationFrame(step);
+}
+$('go').onclick=async()=>{
+  if(playing){pause();return;}
+  if(!fields.every(k=>$(k).reportValidity()))return;
+  if(index===film.count-1)show(0);
+  const t=index/film.options.fps, current=++generation;
+  playing=true;$('go').textContent='暂停';
+  if(track){track.currentTime=t;try{await track.play()}catch{if(generation===current){pause();$('note').textContent='无法播放这段配乐'}return;}}
+  if(generation!==current)return;
+  start=performance.now()-t*1000;request=requestAnimationFrame(step);
+};
+$('bar').oninput=()=>{pause();show(+$('bar').value)};
+$('next').onclick=()=>{pause();show(index+1)};$('back').onclick=()=>{pause();show(index-1)};
+$('music').onchange=()=>{
+  pause();track=null;if(audioURL)URL.revokeObjectURL(audioURL);audioURL=null;
+  const file=$('music').files[0];$('note').textContent='';$('go').disabled=false;
+  if(!file)return;
+  const url=audioURL=URL.createObjectURL(file),a=new Audio();$('go').disabled=true;
+  const fail=msg=>{if(audioURL!==url)return;$('note').textContent=msg;$('music').value='';$('go').disabled=false;track=null;};
+  a.onloadedmetadata=()=>{
+    if(audioURL!==url)return;
+    if(!(a.duration>=6 && Number.isFinite(a.duration)))return fail('配乐时长不足 6 秒，未加载。');
+    track=a;show(0);$('go').disabled=false;
+  };
+  a.onerror=()=>fail('本浏览器无法解码该音频。');a.src=url;
+};
+for(const id of fields)$(id).onchange=configure;
+if(!location.search.includes('render=1'))configure();
+</script>
+</body></html>

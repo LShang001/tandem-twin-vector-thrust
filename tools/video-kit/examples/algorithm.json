@@ -1,0 +1,34 @@
+{
+  "title": "归航 · 算法篇 / 复盘用章节目次",
+  "fps": "30", "size": [1920,1080], "frames": 1500, "audio": true,
+  "bpm": 120, "phase_s": 0,
+  "shots": [
+    {"start":0, "end":60, "name":"实飞开场", "source":"实拍", "focus":"火光与静态结构都保留纹理"},
+    {"start":60, "end":120, "name":"部件匹配", "source":"三维示意", "focus":"主体中心和运动方向一致"},
+    {"start":120, "end":240, "name":"片名", "source":"数字模型", "focus":"机体和标题分居左右"},
+    {"start":240, "end":360, "name":"航点", "source":"计算结果", "focus":"区分折线和连续曲线"},
+    {"start":360, "end":480, "name":"目标函数", "source":"计算与公式", "focus":"符号出现时同量曲线同时变化"},
+    {"start":480, "end":600, "name":"路径展开", "source":"平动仿真", "focus":"高亮前沿和标记在弯道仍相合"},
+    {"start":600, "end":720, "name":"矩阵", "source":"求解记录", "focus":"非零项与收敛残差有数值来源"},
+    {"start":720, "end":840, "name":"滚动预测", "source":"平动仿真", "focus":"公式和窗口不重叠"},
+    {"start":840, "end":885, "name":"近景", "source":"数字模型", "focus":"交代切换参照物"},
+    {"start":885, "end":960, "name":"机载转分屏", "source":"实拍混剪", "focus":"竖横裁切不切断主体"},
+    {"start":960, "end":1080, "name":"轨迹和误差", "source":"标称模型", "focus":"明确仿真层级和误差单位"},
+    {"start":1080, "end":1140, "name":"多视角", "source":"实拍混剪", "focus":"不暗示不同记录绝对同步"},
+    {"start":1140, "end":1440, "name":"回收对照", "source":"实拍与概念动画", "focus":"标识不因分屏擦除而错位"},
+    {"start":1440, "end":1500, "name":"片尾", "source":"品牌动效", "focus":"片尾黑帧属于淡出"}
+  ],
+  "cues": [
+    {"frame":60,"kind":"cut","name":"实物转模型"},
+    {"frame":435,"kind":"accent","name":"三拍预告","beat":true},
+    {"frame":480,"kind":"cut","name":"三维展开","beat":true},
+    {"frame":600,"kind":"cut","name":"矩阵出现","beat":true},
+    {"frame":720,"kind":"cut","name":"预测","beat":true},
+    {"frame":885,"kind":"cut","name":"机载","beat":true},
+    {"frame":960,"kind":"cut","name":"高潮","beat":true},
+    {"frame":1140,"kind":"cut","name":"海岸","beat":true},
+    {"frame":1320,"kind":"dissolve","name":"实拍分屏","beat":true},
+    {"frame":1380,"kind":"action","name":"触地","beat":true},
+    {"frame":1440,"kind":"cut","name":"落版","beat":true}
+  ]
+}

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实拍与三维对位 · 技术短片工具包</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1018;color:#f3f5f8;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1290px;margin:auto;padding:26px 4vw}
+h1{font-size:clamp(24px,3.3vw,38px);line-height:1.3;margin:6px 0}
+small,output,.mono{font:14px/1.6 Consolas,monospace;color:#89deef;letter-spacing:.05em}
+p{color:#bac8d4;margin:6px 0 16px}
+button,.file,select{border:1px solid #445364;padding:9px 15px;line-height:1.3;color:#f8f8f8;font:inherit;background:#151f2d;border-radius:6px;cursor:pointer;white-space:nowrap}
+button:hover,.file:hover,select:hover{border-color:#a2dbe1}
+button:focus-visible,.file:focus-within,select:focus-visible{outline:2px solid #a8ebff}
+button.primary{background:#ff773f;color:#100e09;border-color:transparent;font-weight:650}
+button:disabled{opacity:.5;cursor:default}
+input{accent-color:#ff7744}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+input[type=range]{width:100%;min-width:0}
+#desk{display:flex;gap:18px;align-items:start}
+section{flex:1;min-width:0}
+aside{width:262px;padding:15px 17px;background:#131c29;border:1px solid #273443;border-radius:8px}
+aside label{display:grid;grid-template-columns:1fr auto;margin-bottom:14px}
+aside input{grid-column:1/-1}
+canvas{display:block;width:100%;height:auto;cursor:move;touch-action:none;border-radius:5px;background:#05090e}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}
+#progress{flex:1;min-width:80px}
+.file{position:relative}
+#message{color:#d8e7f6;min-height:25px;margin:9px 0 15px}
+.meta{overflow-wrap:anywhere;display:flex;justify-content:space-between;color:#a5bbcf;font-size:13px;gap:12px;margin:6px 0 14px}
+.rules{margin-top:20px;border-top:1px solid #2a3644;padding-top:12px}
+b{color:#f3f5fb}
+.rules a{color:#86dffc}
+#scene{max-width:100%}
+#offset{font-size:12px}
+aside .bar{margin:0}
+aside button{flex:1;padding:8px}
+.fit{width:100%}
+@media(max-width:870px){#desk{display:block}
+aside{width:100%}
+main{padding:16px}
+button,select,.file{padding:7px 10px;font-size:14px}
+.meta{flex-wrap:wrap}
+.bar{gap:6px}
+}
+</style>
+<main><small>VIDEO KIT　/　MATCH CUT</small><h1>让转轴留在原地</h1>
+<p>先对齐同一根轴和同一个齿尖，再看扫线经过时零件是否跳动。图片只在当前浏览器处理。</p>
+<div class="bar"><select id="scene" aria-label="示例选择"><option>几何练习</option></select>
+<label class="file">换实拍 A<input id="photo" type="file" accept="image/jpeg,image/png,image/webp"></label><label class="file">换模型 B<input id="model" type="file" accept="image/jpeg,image/png,image/webp"></label>
+<button id="anchor" class="primary">选取两对点</button><button id="reset">还原参数</button></div>
+<div id="desk"><section><canvas id="screen" width="1920" height="864" aria-label="对位预览"></canvas>
+<div class="meta"><span id="left">A　实拍参考</span><span id="right">B　三维参考</span></div>
+<div class="bar"><select id="mode" aria-label="预览方式"><option value="wipe">扫描</option><option value="blend">叠化</option><option value="a">看 A</option><option value="b">看 B</option></select><button id="play">播放</button><input type="range" min="0" max="19" value="10" id="progress" aria-label="当前帧"><output id="frame"></output></div>
+<div id="message" role="status"></div><div class="bar"><button id="png">保存当前画面</button><button id="save">导出对位参数</button><label class="file">载入参数<input id="restore" type="file" accept=".json"></label></div>
+</section><aside><div class="bar"><small>MODEL B　/　1920 × 864</small></div><div id="params"></div>
+<div class="bar"><button id="minus">上一帧</button><button id="plus">下一帧</button></div></aside></div>
+<div class="rules"><p><b>选点顺序</b>　在 A 上先点轴心、再点一个外缘特征，随后在 B 上按同样顺序选点。工具会计算平移、缩放和旋转。拖动画面可微调 B。点「取消选点」可返回。</p>
+<p><b>看片方法</b>　叠化到一半，检查轴心是否重合。再看外轮廓和露边。若一侧仍错位，回到三维相机调整俯仰或透视。这里只预演两张静帧间的交接，实际动镜还要核对入场、中点、出场及两端相邻帧。</p><p id="note"></p></div></main>
+<script>
+'use strict';
+const cases = []; // 本地版打包时可嵌入示例，通用版无素材。
+const el=id=>document.getElementById(id),canvas=el('screen'),ctx=canvas.getContext('2d'),W=canvas.width,H=canvas.height;
+const settings=[
+  ["x","水平位移",-1920,1920,.1,0," px"],["y","垂直位移",-864,864,.1,0," px"],
+  ["scale","比例",.1,6,.001,1," ×"],["angle","旋转",-180,180,.01,0,"°"],
+  ["length","转场帧数",2,120,1,20," 帧"],["fps","帧率",1,120,.001,30," fps"]
+ ];
+let images=[],current={},origin={},step=-1,points=[],drag=null,timer=0,version=0,accent='#84eafa';
+function message(s){el("message").textContent=s}
+function set(values){
+  for(const [key,,lo,hi,inc,def] of settings){const val=values[key]??def;el(key).value=val;current[key]=Number(el(key).value)}
+  el("progress").max=current.length-1;
+}
+for(const [key,label,min,max,stepSize,value,unit] of settings){
+  const box=document.createElement("label");box.textContent=label;const out=document.createElement("output");out.id=key+"Out";
+  const slider=document.createElement("input");Object.assign(slider,{type:"range",id:key,min,max,step:stepSize,value});
+  slider.oninput=()=>{stop();set({...current,[key]:Number(slider.value)});paint()};box.append(out,slider);el("params").append(box);
+}
+function gear(b){
+  const img=document.createElement("canvas");img.width=W;img.height=H;const c=img.getContext("2d");
+  const g=c.createLinearGradient(0,0,W,H);g.addColorStop(0,b?"#123b57":"#513225");g.addColorStop(1,b?"#0c1d30":"#b39372");c.fillStyle=g;c.fillRect(0,0,W,H);
+  c.translate(b?1040:960,b?390:432);c.rotate(b ? .17 : 0);c.scale(b ? .8 : 1,b ? .8 : 1);
+  c.fillStyle=b?"#a5dcf7":"#ead7b7";c.beginPath();
+  for(let i=0;i<28;i++)for(const [p,r] of [[-.5,305],[-.28,305],[-.18,346],[.18,346],[.28,305]]){const a=(i+p)*Math.PI/14;c.lineTo(Math.cos(a)*r,Math.sin(a)*r)}
+  c.closePath();c.fill();c.strokeStyle=b?"#154967":"#97603c";c.lineWidth=17;
+  for(const r of [267,119]){c.beginPath();c.arc(0,0,r,0,Math.PI*2);c.stroke()}
+  c.fillStyle="#162434";c.beginPath();c.arc(0,0,72,0,Math.PI*2);c.fill();c.fillStyle="#ff742d";c.fillRect(202,-22,57,44);return img;
+}
+function draw(index,move){
+  const img=images[index];const s=Math.max(W/img.width,H/img.height);ctx.save();
+  ctx.translate(W/2,H/2);if(move){ctx.translate(current.x,current.y);ctx.rotate(current.angle*Math.PI/180);ctx.scale(current.scale,current.scale)}
+  ctx.drawImage(img,-img.width*s/2,-img.height*s/2,img.width*s,img.height*s);ctx.restore();
+}
+function paint(){
+  if(images.length<2)return;
+  const f=Number(el("progress").value),q=f/(current.length-1),mode=el("mode").value;
+  el("frame").textContent=`${f+1} / ${current.length}　${(f/current.fps).toFixed(3)} s`;
+  for(const [key,,,,,,unit] of settings)el(key+"Out").textContent=current[key]+unit;
+  ctx.fillStyle="#05090e";ctx.fillRect(0,0,W,H);
+  if(step>=0){
+    draw(step>=2?1:0,false);ctx.strokeStyle="#ff8a42";ctx.lineWidth=5;
+    for(const [x,y] of points.slice(step>=2?2:0)){ctx.beginPath();ctx.arc(x,y,16,0,Math.PI*2);ctx.stroke()}return;
+  }
+  if(mode!=="b")draw(0,false);if(mode==="a")return;
+  ctx.save();const scan=mode==="wipe",x=-170+2310*q*q*(3-2*q);
+  if(scan){ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(x+82,0);ctx.lineTo(x-82,H);ctx.lineTo(0,H);ctx.closePath();ctx.clip()}
+  if(mode==="blend")ctx.globalAlpha=q;
+  ctx.fillStyle="#05090e";if(mode!=="blend")ctx.fillRect(0,0,W,H);draw(1,true);ctx.restore();
+  if(scan&&f>0&&f<current.length-1){ctx.save();ctx.strokeStyle=accent;ctx.shadowColor=accent;ctx.shadowBlur=28;ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(x+82,0);ctx.lineTo(x-82,H);ctx.stroke();ctx.restore()}
+}
+function stop(){cancelAnimationFrame(timer);timer=0;el("play").textContent="播放"}
+function frame(n){el("progress").value=Math.min(current.length-1,Math.max(0,n));paint()}
+function cancel(){stop();step=-1;drag=null;points=[];el("anchor").textContent="选取两对点";message("")}
+function hint(){message(["A · 点轴心或第一个固定特征","A · 点第二个特征，建议离轴心远一些","B · 点同一个轴心或第一特征","B · 点同一个第二特征"][step])}
+function reset(){cancel();set(origin);el("mode").value="wipe";frame(Math.floor(current.length/2));message("拖动 B 调位置，或选两对点自动对齐。")}
+function align([a,b,c,d]){
+  const dx=b[0]-a[0],dy=b[1]-a[1],u=d[0]-c[0],v=d[1]-c[1];
+  const p=(dx*u+dy*v)/(u*u+v*v),r=(dy*u-dx*v)/(u*u+v*v);
+  return {x:a[0]-W/2-p*(c[0]-W/2)+r*(c[1]-H/2),y:a[1]-H/2-r*(c[0]-W/2)-p*(c[1]-H/2),scale:Math.hypot(p,r),angle:Math.atan2(r,p)*180/Math.PI};
+}
+function valid(p){return p&&settings.every(([key,,lo,hi])=>Number.isFinite(p[key])&&p[key]>=lo&&p[key]<=hi)&&Number.isInteger(p.length)}
+el("anchor").onclick=()=>{if(step>=0){cancel();paint();return}stop();step=0;points=[];el("anchor").textContent="取消选点";hint();paint()};
+function point(e){const b=canvas.getBoundingClientRect();return [(e.clientX-b.left)*W/b.width,(e.clientY-b.top)*H/b.height]}
+canvas.onpointerdown=e=>{
+  if(images.length<2)return;stop();const [x,y]=point(e);
+  if(step<0){if(el("mode").value==="a")return;drag=[x-current.x,y-current.y];canvas.setPointerCapture(e.pointerId);return}
+  if(step%2&&Math.hypot(x-points[step-1][0],y-points[step-1][1])<12){message("第二点太近，请重新点选。 ");return}
+  points.push([x,y]);step++;if(step===4){
+    const p={...current,...align(points)};cancel();if(!valid(p)){message("超出微调范围，请先粗裁两幅画面。");paint();return}
+    set(p);el("mode").value="blend";frame(Math.floor(current.length/2));message("已对齐。检查轮廓，并确认放大后四角没有露边。")
+  }else{hint();paint()}
+};
+canvas.onpointermove=e=>{if(drag){const [x,y]=point(e);set({...current,x:x-drag[0],y:y-drag[1]});paint()}};
+canvas.onpointercancel=canvas.onlostpointercapture=()=>{drag=null};
+el("play").onclick=()=>{if(timer){stop();return}cancel();el("mode").value="wipe";el("play").textContent="暂停";const t=performance.now();
+  function tick(now){const n=Math.floor((now-t)*current.fps/1000);frame(n);if(n>=current.length-1){stop();return}timer=requestAnimationFrame(tick)}timer=requestAnimationFrame(tick)};
+el("reset").onclick=reset;el("progress").oninput=el("mode").onchange=()=>{cancel();paint()};
+for(const [k,i] of [["minus",-1],["plus",1]])el(k).onclick=()=>{cancel();frame(Number(el("progress").value)+i)};
+function download(name,blob){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+el("save").onclick=()=>download("match.json",new Blob([JSON.stringify({format:"match-v1",size:[W,H],warm:accent==="#ff8332",...current},null,2)],{type:"application/json"}));
+el("png").onclick=()=>{cancel();paint();canvas.toBlob(b=>download("match.png",b))};
+el("restore").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;try{const obj=JSON.parse(await f.text());if(obj.format!=="match-v1"||!valid(obj)||String(obj.size)!=="1920,864")throw Error();cancel();accent=obj.warm?"#ff8332":"#84eafa";set(obj);frame(Math.floor(current.length/2));message("已载入对位参数。请确认图片仍为同一对。 ")}catch{message("参数无效，请使用本工具导出的 JSON。")}};
+async function picture(src){const img=new Image();img.src=src;await img.decode();return img}
+for(const [key,n] of [["photo",0],["model",1]])el(key).onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;e.target.value="";const url=URL.createObjectURL(f);
+  try{const img=await picture(url);version++;images[n]=img;el(n?"right":"left").textContent=(n?"B　":"A　")+f.name;origin={};el("scene").value="own";el("note").textContent="图片按铺满画幅居中裁切，位移单位为预览画布像素。";reset()}catch{message("无法读取所选图片。")}finally{URL.revokeObjectURL(url)}
+};
+cases.forEach((c,i)=>el("scene").add(new Option(c.name,String(i+1))));
+const own=new Option("自选图片","own");own.disabled=true;el("scene").add(own);
+el("scene").onchange=async()=>{
+  const tag=++version;const preset=cases[el("scene").selectedIndex-1];cancel();
+  const pair=preset?await Promise.all(preset.images.map(picture)):[gear(false),gear(true)];if(tag!==version)return;
+  images=pair;accent=preset?.color||"#84eafa";origin=preset?.params||{};el("note").textContent=preset?.note||"练习时，第一点选圆心，第二点选橙色缺口中心。";
+  el("left").textContent=preset?"A　实拍参考":"A　练习齿轮";el("right").textContent=preset?"B　三维参考":"B　错位齿轮";reset();
+};
+el("scene").selectedIndex=cases.length?1:0;el("scene").onchange();
+</script></html>
+

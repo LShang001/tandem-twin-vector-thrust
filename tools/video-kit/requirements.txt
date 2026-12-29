@@ -1,0 +1,8 @@
+# 通用检查工具和透明公式，使用 Python 3.11+，本次实测 Python 3.12。
+av>=12
+numpy>=1.26
+scipy>=1.11
+Pillow>=10.1
+matplotlib>=3.8
+# 仅离线网页样板的视频导出需要。系统需有 Microsoft Edge。
+playwright>=1.45

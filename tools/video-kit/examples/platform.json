@@ -1,0 +1,36 @@
+{
+  "title":"UniGNC · 系统篇 / 复盘用章节目次",
+  "fps":"30", "size":[1920,1080], "frames":1740, "audio":true,
+  "bpm":120, "phase_s":0,
+  "shots":[
+    {"start":0,"end":60,"name":"实物与旋翼","source":"实拍","focus":"镜头中心预留匹配位置"},
+    {"start":60,"end":120,"name":"实物对模型","source":"三维与实拍","focus":"标明数字模型和实拍"},
+    {"start":120,"end":240,"name":"系统身份","source":"共轴模型","focus":"先交代主机型和平台名称"},
+    {"start":240,"end":360,"name":"架构分层","source":"核对源码后的示意图","focus":"讲清共用层和独立实现"},
+    {"start":360,"end":480,"name":"四种模式","source":"模式管理代码与模型","focus":"避免把可选模式当实拍状态"},
+    {"start":480,"end":660,"name":"机型同台","source":"三维陈列","focus":"独立光标不挡机体，非等比例比较"},
+    {"start":660,"end":780,"name":"组合导航","source":"实物与软件闭环记录","focus":"分清支持的观测与实际启用的观测"},
+    {"start":780,"end":960,"name":"规划与预测","source":"标称平动模型","focus":"单位、图例和计算公式一致"},
+    {"start":960,"end":1050,"name":"跨端监控","source":"真实面板与仿真输入","focus":"桌面与移动端同一采样点"},
+    {"start":1050,"end":1110,"name":"分析面板","source":"真实面板组合","focus":"读数不遮挡，未测数据留空"},
+    {"start":1110,"end":1170,"name":"孪生回看","source":"软件闭环回放","focus":"区分已运行的软件闭环和硬件回读接口"},
+    {"start":1170,"end":1320,"name":"实物与夜航","source":"外场实拍","focus":"起飞和悬停全程不裁脚"},
+    {"start":1320,"end":1380,"name":"实飞多视角","source":"不同试飞记录","focus":"并列视角不冒充同步记录"},
+    {"start":1380,"end":1680,"name":"真实与概念对照","source":"实拍和三维演绎","focus":"主体接地及余韵完整可见"},
+    {"start":1680,"end":1740,"name":"品牌收尾","source":"片尾图形","focus":"保留尾音、淡出与标识"}
+  ],
+  "cues":[
+    {"frame":60,"kind":"cut","name":"对位"},
+    {"frame":480,"kind":"cut","name":"四机同台","beat":true},
+    {"frame":660,"kind":"cut","name":"传感器","beat":true},
+    {"frame":780,"kind":"cut","name":"计算","beat":true},
+    {"frame":960,"kind":"cut","name":"地面站间奏","beat":true},
+    {"frame":1110,"kind":"cut","name":"孪生","beat":true},
+    {"frame":1200,"kind":"cut","name":"夜航","beat":true},
+    {"frame":1320,"kind":"cut","name":"多视角","beat":true},
+    {"frame":1380,"kind":"cut","name":"三维回收","beat":true},
+    {"frame":1560,"kind":"dissolve","name":"实拍对照","beat":true},
+    {"frame":1620,"kind":"action","name":"落地","beat":true},
+    {"frame":1680,"kind":"cut","name":"片尾","beat":true}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "title":"六秒动效小样",
+  "size":[1920,1080], "fps":"30", "frames":180, "audio":false,
+  "shots":[
+    {"start":0,"end":60,"name":"建立主体","source":"程序绘制","focus":"首帧清楚，标题完整，主体与文字不重叠"},
+    {"start":60,"end":120,"name":"运动变化","source":"程序绘制","focus":"路径亮端与标记共用采样，转弯仍贴合"},
+    {"start":120,"end":180,"name":"收尾","source":"程序绘制","focus":"结果停留足够长，片尾无误裁"}
+  ],
+  "cues":[{"frame":90,"kind":"action","name":"检查中段动作"}]
+}
