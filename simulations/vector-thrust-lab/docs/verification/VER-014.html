@@ -98,6 +98,155 @@
 <body><article><a class="back" href="../index.html">← 返回文档中心</a>
 <h1 id="hil-实机验证记录2026-12-05">HIL 实机验证记录（2026-12-05）</h1>
 <p>目标：验证 Serial8 硬件在环台架在真实飞控板上跑通完整链路。</p>
+<h2 id="2026-12-29-机身摇杆局部任务与返航">2026-12-29
+机身摇杆、局部任务与返航</h2>
+<h3 id="硬件与观测">硬件与观测</h3>
+<p>共轴 STM32H743、ICM-45686，固定台架，电机断开。专用构建开启
+<code>BFS_LINKHUB_MISSION</code>、<code>BFS_MISSION_HIL_ONLY</code>，设置
+<code>BFS_HEADING_AID_MODE=0</code>。先核对
+<code>COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW</code>。模型使用共轴六自由度
+RK4、执行器滞后、WGS-84 重力和按场景添加的振动、噪声及偏置。Serial8 以 4
+Mbaud 注入 IMU 1600 Hz、GNSS 20 Hz、气压和遥控 50 Hz、磁场 100 Hz，回读
+200 Hz 状态。独立电脑经 UART6 数传运行
+LinkHub。初始航向只改变模型姿态和仿真传感器。下面的位移取自模型真值，不用地面指令或板端目标代替。</p>
+<p>修改前，注入 IMU
+的显示值可能被硬件读数覆盖，导航累加也可能消费物理数据。全链路测试中用
+0.123 rad/s 注入和只停 IMU 180 ms
+复现，修复后控制取最新样本，导航取本批均值。实板只停 IMU 1 s 时可见约
+0.995 s 缺样。进出 HIL
+时分别重新对准，退出清除模拟定位，避免沿用实物板约 −85°
+的俯仰或虚假卫星。</p>
+<h3 id="方向及返程">方向及返程</h3>
+<p>机头朝东，持续前推应增加东向位置，右推应减少北向位置。取手动阶段首尾水平真值差，终点取第一次进入返航到达时相对真实起飞点的水平距离。每次均单独检查上锁与退出。复核命令见
+<a href="../../tools/hil/README.md">台架工具说明</a>。</p>
+<table>
+<thead>
+<tr>
+<th>记录</th>
+<th>UART6</th>
+<th>初始机头与杆向</th>
+<th style="text-align: right;">北向位移 m</th>
+<th style="text-align: right;">东向位移 m</th>
+<th style="text-align: right;">返航误差 m</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>yaw1</td>
+<td>ANO</td>
+<td>东，前推</td>
+<td style="text-align: right;">−0.003</td>
+<td style="text-align: right;">+1.481</td>
+<td style="text-align: right;">0.494</td>
+</tr>
+<tr>
+<td>yaw2</td>
+<td>ANO</td>
+<td>东，右推</td>
+<td style="text-align: right;">−1.499</td>
+<td style="text-align: right;">+0.043</td>
+<td style="text-align: right;">0.503</td>
+</tr>
+<tr>
+<td>yaw4</td>
+<td>ANO</td>
+<td>南，前推</td>
+<td style="text-align: right;">−1.464</td>
+<td style="text-align: right;">−0.005</td>
+<td style="text-align: right;">0.477</td>
+</tr>
+<tr>
+<td>yaw5</td>
+<td>ANO</td>
+<td>西，左推</td>
+<td style="text-align: right;">−1.486</td>
+<td style="text-align: right;">−0.051</td>
+<td style="text-align: right;">0.487</td>
+</tr>
+<tr>
+<td>yaw7</td>
+<td>ANO</td>
+<td>东北，后拉</td>
+<td style="text-align: right;">−1.064</td>
+<td style="text-align: right;">−1.026</td>
+<td style="text-align: right;">0.485</td>
+</tr>
+<tr>
+<td>yaw9</td>
+<td>MAVLink 2</td>
+<td>东，前推</td>
+<td style="text-align: right;">+0.018</td>
+<td style="text-align: right;">+1.488</td>
+<td style="text-align: right;">0.491</td>
+</tr>
+<tr>
+<td>yaw15</td>
+<td>MAVLink 2</td>
+<td>东，右推</td>
+<td style="text-align: right;">−1.473</td>
+<td style="text-align: right;">+0.032</td>
+<td style="text-align: right;">0.501</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>机头向南时，地理航点北 3.5 m、东 1.4 m 仍按地理方向执行，返航误差
+0.516 m（yaw13）。机头朝东时，北 10 m 航线绕过北 5 m 处半径 1 m
+的禁入圆，四段返航用时 48.0 s，模型距圆心最小 3.032
+m，返航段最大高度变化 0.019 m，终点误差 0.541 m（yaw16）。该次 603
+个事务回执往返中位数 21.62 ms、P95 27.30 ms、最大 189.47 ms。地面记录
+64829 帧，写队列丢弃 0，数传接收端报告 1 个坏帧。</li>
+<li>返程停止前台心跳后以原因 7 退出（yaw11）。断 GNSS 后约 0.49 s
+起飞点失效，以原因 14
+退出（yaw14）。这两项观察控制权交还。早期专项中完全停发 IMU
+后虽退出任务，约 0.81 s
+后模型倾角超过台架限制，试验中止。传感器全失后的稳定性未获验证。</li>
+<li>V4 共 16 次，9 次完成返航、2 次按预期退出、5
+次未通过。yaw3、yaw8、yaw10 出现数传回执超时，yaw6 和 yaw12
+抵达但上行注入分别丢弃 141 和
+1。复测成功仍保留失败记录。独立的软件闭环覆盖 8
+个机头方向的前推和右推，16 组方向均正确，物理位移偏角约 2.8°–9.6°。</li>
+</ul>
+<h3 id="恢复正常实验镜像">恢复正常实验镜像</h3>
+<p>完成试验后恢复仅开启 <code>BFS_LINKHUB_MISSION</code> 的
+<code>CoaxialVTVL_ICM45686</code> 实验镜像（源码
+<code>377ccb37</code>）。629272 字节程序逐字节读回，SHA-256 为
+<code>39b69a255f7f4b14f855b619610f8913681fedbf3dd728b0d3abe5d0ef0bcbe6</code>，Bank2
+整区与烧录前一致。航点库为空，<code>att_roll.kp</code> 读回
+4.25，板载记录仍为第 10 架次。只在上锁条件下核验正常固件。</p>
+<table>
+<thead>
+<tr>
+<th>协议</th>
+<th>状态查询与 P95</th>
+<th style="text-align: right;">导航最大间隔</th>
+<th style="text-align: right;">GNC 最大间隔</th>
+<th>迟到 / 漏执行 / IMU 队列丢弃</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ANO</td>
+<td>80/80，26.89 ms</td>
+<td style="text-align: right;">5.460 ms</td>
+<td style="text-align: right;">5.965 ms</td>
+<td>0 / 0 / 0</td>
+</tr>
+<tr>
+<td>MAVLink 2</td>
+<td>80/80，24.60 ms</td>
+<td style="text-align: right;">5.448 ms</td>
+<td style="text-align: right;">6.143 ms</td>
+<td>0 / 0 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>两种协议各测 30 s，导航和控制均为 200 Hz，均读回 v3/v2/v1
+状态，未授权的手动、任务、分片和返航共 8 类命令均收到拒绝。MAVLink
+首轮密集检查有一次返航请求未收到回执，间隔 80 ms 独立复测收齐；其 80
+次查询窗口内另有一个普通遥测坏帧。收尾恢复 ANO、关闭统计、退出
+DBG、释放串口，实物板上锁，遥控离线。台架无可用真实 GNSS
+与磁力计，未开展实飞。</p>
 <h2 id="2026-12-11-输入模块拆分后的断动力复验">2026-12-11
 输入模块拆分后的断动力复验</h2>
 <p>在荣耀电脑 COM13（4 Mbaud）上，以 STM32H743 和
@@ -802,5 +951,5 @@ class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb10
 <p>连跑两次不需要复位：第一次结束时 <code>close()</code> 会发
 <code>hil off</code> 并读回 <code>HIL OFF</code> 确认，第二次
 <code>open()</code> 的开头也会先补发一次以防上次异常退出。</p>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-11 23:03</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-29 23:26</footer></article></body>
 </html>

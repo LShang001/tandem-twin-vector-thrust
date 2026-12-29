@@ -1,6 +1,6 @@
 ---
 name: "ground-station-telemetry-hub"
-description: "Use when 修改或验证 LinkHub 地面站的串口转发、波形延迟、遥测录放或任务飞行。"
+description: "Use when 验证或改进 LinkHub 串口转发、波形、录放、机身摇杆、航点与返航。"
 ---
 
 ## When to Use
@@ -12,7 +12,7 @@ description: "Use when 修改或验证 LinkHub 地面站的串口转发、波形
 ## Prerequisites
 
 - 先确认串口归属：谁持串口、其余消费者走哪几个 UDP 端口（本工作区实现＝LinkHub 持串口 + 三路 UDP 分发）。
-- 当前入口在 `TandemVec_FCS/GCS/linkhub/`。桌面主线为 `desktop/src-tauri` 和 Python 服务，核对 `modules.py`、`core.py`、`server.py`、`web/js/core.js`。任务控制还需读固件 AGENTS、`FlightMission.h` 和 PROTOCOL-001 中的局部任务扩展。
+- 当前入口在 `TandemVec_FCS/GCS/linkhub/`。桌面主线为 `desktop/src-tauri` 和 Python 服务，核对 `modules.py`、`core.py`、`server.py`、`web/js/core.js`。任务控制再读固件 AGENTS、`FlightMission.h`、PROTOCOL-001 的局部任务扩展及 `docs/memory/2026-12-29-机身摇杆与自动返航HIL验收.md`。
 - 自测条件：能起本地测试服务、能开浏览器看控制台、能查端口与串口占用。
 - 回归先隔离 APPDATA、配置和输出目录，端口由系统分配。模拟串口与真实串口分别验收，保存测试时所用源和版本。
 
@@ -55,7 +55,9 @@ description: "Use when 修改或验证 LinkHub 地面站的串口转发、波形
 - 曲线：单通道看刻度与平滑、多通道看归一化与包络；关平滑应回到原始跳变（证明平滑只影响显示）。
 - 波形回归运行 `py -3.12 TandemVec_FCS/GCS/linkhub/tests/check_wave_controls.py`，覆盖横轴、分轨纵轴、拖动、冻结和退订。用已录数据检查横竖屏，取曲线有效绘图区的样本，排除刻度标签。
 - 录放回归对照 `test_record_replay.py`、`test_wave_stream.py`。用独立 pyulog 对照接收帧计数和各主题时间。地面 ULog 保存已解码主题，CSV 为限频快照，MAVLink tlog 存原帧。板载 PWM 是微秒，0x20 是 0.01% 原始输出值。氧压单独放液体火箭选装面板。
-- 飞行控制先用 Git Bash 从仓库根运行 `bash TandemVec_FCS/GCS/linkhub/build_twin_sil.sh`，再执行 `py -3.12 TandemVec_FCS/GCS/linkhub/tests/check_mission.py` 和 `test_mission.py`。检查实测驻留、真值误差、切页停止续租、飞手优先、断链和会话失效。普通监测、回放、天枢均不发任务控制帧。不要自动烧录或以仿真代替飞行放行。
+- 任务飞行先用 Git Bash 从仓库根运行 `bash TandemVec_FCS/GCS/linkhub/build_twin_sil.sh`，再执行 `py -3.12 TandemVec_FCS/GCS/linkhub/tests/check_mission.py` 和 `py -3.12 -m unittest discover -s TandemVec_FCS/GCS/linkhub/tests -p test_mission.py`。检查实际执行数量与跳过数，覆盖切页失焦、超时、实体动杆和撤销授权。普通监测和回放保持只读。天枢可申请一次指定航线和结束返航，经人核对后由前台任务页接手。模型不产生连续杆量或后台心跳。
+- 机身摇杆从非零航向开始验证。v3 的前、右、上由飞控旋转，地图、目标和反馈为北、东、上。机头朝东时前推应东移，右推应南移。核对双指分轴回中、航向不可用及旧固件拒绝。用 HIL 原始轨迹按 `tools/hil/README.md` 的 `--replay-csv` 与 `--expect-body` 复核模型真值，单看返航成功会漏掉错轴。
+- 返航要区分真实起飞点、授权悬停点和地图参考点。检查刹停、绕行净空、持续驻留、交还定点以及失联退出。逐次报告 UART6 回执、遥测坏帧、注入丢弃、板端原因与模型误差。用户明确授权后才可烧录。闭环注入限专用无输出镜像，试验结束恢复正常镜像并验回分区、上锁和物理传感器。分清仿真、真板 HIL 和实飞。
 - 发行包使用 `desktop/build-windows.ps1`，验证其内置服务支持 `--offline`，核对打包后的页面、三机型 SIL、记录与启动/退出。源码服务通过不等于打包产物通过。
 - 提交核验：`git show HEAD --stat` 能看到目标文件与关键改动，文件数与行数与自报一致。
 - 收尾：记录并停掉自己拉起的测试服务 PID，复查端口与串口释放；未拿到肯定结果就如实写未释放，不写成已释放。
