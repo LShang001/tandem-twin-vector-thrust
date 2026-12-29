@@ -57,6 +57,24 @@ if (Test-Path -LiteralPath $serviceDir) {
 New-Item -ItemType Directory -Path (Split-Path -Parent $serviceDir) -Force | Out-Null
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
+# 打包天枢智能助手引擎（官方 SDK 单文件 bundle + 本机 Node 运行时），桌面端无需预装 Node/npm。
+$piDir = Join-Path $linkhubDir 'pi'
+$piBundleDir = Join-Path $workDir 'tianshu-engine'
+Push-Location $piDir
+try {
+    & npm.cmd ci --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) {
+        throw "npm ci for Tianshu engine failed with exit code $LASTEXITCODE."
+    }
+    & node (Join-Path $piDir 'bundle.mjs') $piBundleDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "Tianshu engine bundle failed with exit code $LASTEXITCODE."
+    }
+} finally {
+    Pop-Location
+}
+$nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
+
 $arguments = @(
     '--noconfirm', '--onedir', '--console',
     '--name', 'linkhub-service',
@@ -67,6 +85,12 @@ $arguments = @(
     '--paths', (Join-Path $gcsDir 'server'),
     '--add-data', "$(Join-Path $linkhubDir 'web');linkhub/web",
     '--add-data', "$(Join-Path $linkhubDir 'plugins');linkhub/plugins",
+    '--add-data', "$piBundleDir;linkhub/pi",
+    '--add-binary', "$nodeExe;linkhub/pi",
+    '--collect-submodules', 'linkhub.assistant',
+    '--collect-submodules', 'pyulog',
+    '--hidden-import', 'scipy.signal',
+    '--hidden-import', 'numpy',
     '--hidden-import', 'uvicorn.logging',
     '--hidden-import', 'uvicorn.loops.auto',
     '--hidden-import', 'uvicorn.protocols.http.auto',
@@ -83,7 +107,6 @@ $arguments = @(
     '--exclude-module', 'cv2',
     '--exclude-module', 'matplotlib',
     '--exclude-module', 'pandas',
-    '--exclude-module', 'scipy',
     '--exclude-module', 'sklearn',
     '--exclude-module', 'pygame',
     '--exclude-module', 'tkinter',
