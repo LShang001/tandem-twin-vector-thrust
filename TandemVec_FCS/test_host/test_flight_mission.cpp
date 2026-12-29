@@ -15,7 +15,7 @@ using namespace mission;
 struct Bench {
   uint32_t t=0;
   Executive c;
-  Observation in={{0,0,10},{},988,true,true,true,true,true};
+  Observation in={{0,0,10},{},988,true,true,true,true,true,0.f};
   Route line{};
   void tick(unsigned dt=5) { t+=dt; c.update(t,in); }
   void grant() {
@@ -30,6 +30,38 @@ struct Bench {
     return c.command(t,op,c.ticket,c.sequence+1,t,&line,dir);
   }
 };
+static void testBodyStick() {
+  const Vec expected[]={{1,0,0},{0,1,0},{-1,0,0},{0,-1,0}};
+  for (int h=0;h<4;++h) {
+    Bench b;b.in.heading=h*1.57079632679f;b.grant();
+    uint8_t packet[17]={3,Jog},out[kReplyBytes];packet[14]=1;
+    put32(packet+2,b.c.ticket);put32(packet+6,1);put32(packet+10,b.t);
+    put16(packet+15,checksum(packet,15));
+    assert(exchange(b.c,b.t,packet,17,out)==55 && out[2]==Ok && read16(out+51)==9000*h);
+    for(int i=0;i<20;++i)b.tick();
+    assert(norm2((b.c.target-b.c.origin)-expected[h]*.05f)<1e-10f);
+    assert(b.send(Jog,3)==WrongState); // 同一段微调不可跨版本切换手动坐标系
+    // 转头 90°，不再发新杆量，下一拍就应转向，历史目标不绕原点转动。
+    const Vec prev=b.c.target;b.in.heading=((h+1)%4)*1.57079632679f;
+    for(int i=0;i<20;++i)b.tick();
+    assert(norm2((b.c.target-prev)-expected[(h+1)%4]*.05f)<1e-10f);
+    b.in.heading=NAN;b.tick();assert(b.c.reason==Navigation && b.c.relinquish);
+  }
+  Bench m;m.in.heading=1.57079632679f;m.grant();
+  auto move=[&](Vec v){return m.c.command(m.t,VectorJog,m.c.ticket,m.c.sequence+1,m.t,nullptr,0,v,true);};
+  assert(move({.6f,.8f,1.f})==Ok);
+  for(int i=0;i<20;++i)m.tick();
+  assert(std::fabs(m.c.target.n+.04f)<1e-5f && std::fabs(m.c.target.e-.03f)<1e-5f);
+  const float u=m.c.target.u;assert(move({0,1,1})==Ok);
+  assert(std::fabs(m.c.target.n+.04f)<1e-5f && std::fabs(m.c.target.e)<1e-5f && m.c.target.u==u);
+  assert(move({0,0,1})==Ok && !xy2(m.c.target) && m.c.target.u==u);
+  assert(move({})==Ok && !norm2(m.c.target-m.c.measured));
+  Bench bad;bad.in.heading=INFINITY;bad.grant();
+  assert(bad.c.command(bad.t,Jog,bad.c.ticket,1,bad.t,nullptr,1,{},true)==WrongState);
+  Bench legacy;legacy.in.heading=1.57079632679f;legacy.grant();
+  assert(legacy.send(Jog,1)==Ok);legacy.tick();assert(legacy.c.target.n>0 && !legacy.c.target.e);
+  std::puts("body stick: four headings, turn while held, individual release, invalid yaw and legacy OK");
+}
 static void testLaunch() {
   LaunchSite home;
   Reference ref{.5,1.5,100,false};
@@ -112,7 +144,7 @@ static void testReturn() {
     r.tick(risk==9?51:5);
     assert(r.c.phase==Aborted && !r.c.ticket && r.c.relinquish && r.c.rtl==Interrupted);
     assert(r.c.reason==Reason(std::array<int,10>{{Pilot,Stick,Mode,Switch,Navigation,HomeLost,Tracking,Cancelled,Timeout,Scheduler}}[risk]));
-    r.in={{7,-5,9},{},1900,true,true,true,true,true};r.tick();assert(!r.c.granted());
+    r.in={{7,-5,9},{},1900,true,true,true,true,true,0.f};r.tick();assert(!r.c.granted());
   }
   // 请求已通过，刹停后实测点落入规划余量，必须交还，不能从旧参考点起飞。
   Bench q;q.in.pos={8,0,10};q.grant();q.line.count=0;q.line.zones=1;
@@ -128,7 +160,7 @@ static void testReturn() {
   std::puts("return: launch latch, envelope, brake, dwell, interlocks, zones, v2 and stale tickets OK");
 }
 int main() {
-  testLaunch();testReturn();testReturnCorner();
+  testBodyStick();testLaunch();testReturn();testReturnCorner();
   Bench off;
   off.in.permission=1900;off.tick();assert(!off.c.granted());
   off.in.permission=999;for (int i=0;i<100;++i) off.tick();
@@ -151,7 +183,7 @@ int main() {
       assert(b.c.reason==Timeout);
     } else b.tick();
     assert(!b.c.granted() && b.c.relinquish && b.c.phase==Aborted);
-    b.in={{0,0,10},{},1900,true,true,true,true,true}; b.tick();
+    b.in={{0,0,10},{},1900,true,true,true,true,true,0.f}; b.tick();
     assert(!b.c.granted() && !b.c.relinquish && b.c.command(b.t,Start,old,99,b.t,&b.line)==Stale);
   }
   Bench b;b.t=0xfffffe00;b.grant();

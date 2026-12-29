@@ -3344,7 +3344,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         isLinkUp = false;  // 等注入帧重新建立链路，不继承上一次的解锁态
         g_hil_mode = true;
 #ifdef BFS_MISSION_HIL_ONLY
-        s_dbg_port->println(F("[DBG] HIL ON: COAX_RTL_BENCH_V3 PWM_DISABLED IGNITION_LOW"));
+        s_dbg_port->println(F("[DBG] HIL ON: COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
 #else
         s_dbg_port->println(F("[DBG] HIL ON: injection active, telemetry resumed"));
 #endif
@@ -4056,7 +4056,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         // 一屏汇总：模式/IMU/气压/GNSS/EKF/Serial5 上行
         serial.println(F("[DBG] == HEALTH =="));
 #ifdef BFS_MISSION_HIL_ONLY
-        serial.println(F("[DBG] COAX_RTL_BENCH_V3 PWM_DISABLED IGNITION_LOW"));
+        serial.println(F("[DBG] COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
 #endif
         serial.print(F("[DBG] veh="));
 // 机型标签必须与构建 env 一致，便于上板后一眼确认烧的是哪一型。

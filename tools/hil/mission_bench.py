@@ -20,7 +20,7 @@ import struct
 import time
 
 
-MARKER = b'COAX_RTL_BENCH_V3 PWM_DISABLED IGNITION_LOW'
+MARKER = b'COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW'
 STATE = struct.Struct('<II13fI')
 HEADER = ('wall_s,board_us,flags,phase,rtl,reason,mode,roll_cmd_pct,pitch_cmd_pct,motor1_pct,motor2_pct,'
           'n_m,e_m,h_m,roll_rad,pitch_rad,yaw_rad,gnss_age_s,imu_hz,imu_gap_s,rx_drop,'
@@ -62,15 +62,17 @@ class Parser:
 
 
 class Plant:
-    def __init__(self, path):
+    def __init__(self, path, yaw_deg=0.):
         self.dll=ctypes.CDLL(str(path.resolve()))
         f=ctypes.c_float
+        if not math.isfinite(yaw_deg) or abs(yaw_deg)>360:raise ValueError('初始航向超出范围')
         self.dll.coax_reset.restype=None
+        self.dll.coax_reset.argtypes=[f]
         self.dll.coax_step.argtypes=[ctypes.POINTER(f),f,ctypes.POINTER(f)]
         self.dll.coax_step.restype=ctypes.c_int
         self.control=(f*4)(50,50,0,0)
         self.out=(f*18)()
-        self.dll.coax_reset()
+        self.dll.coax_reset(math.radians(yaw_deg))
         self.step(.0005)
 
     def step(self, dt):
@@ -199,7 +201,7 @@ def verify_return(rows, fault='', fault_at=0.):
 
 
 def run(args):
-    plant=Plant(args.plant);sensor=Sensors(args.seed,args.noisy);parser=Parser()
+    plant=Plant(args.plant,args.yaw_deg);sensor=Sensors(args.seed,args.noisy);parser=Parser()
     start_arm=airborne=hover=ready=active=finished=None
     trusted_since=None
     latest=None;last_frame=last_report=0.;next_time=0.;last_phase=None
@@ -301,6 +303,7 @@ def main():
     ap.add_argument('--plant',type=Path,default=Path(__file__).with_name('coaxial_plant.dll'))
     ap.add_argument('--port',required=True);ap.add_argument('--serial',required=True)
     ap.add_argument('--output',type=Path,required=True);ap.add_argument('--seconds',type=float,default=90.)
+    ap.add_argument('--yaw-deg',type=float,default=0.,help='虚拟机体初始航向，北 0°、东 90°，姿态只经传感器传给飞控')
     ap.add_argument('--seed',type=int,default=1);ap.add_argument('--noisy',action='store_true')
     ap.add_argument('--fault',choices=['imu','rc','baro','gnss','mag','stick','heartbeat'],default='',
                     help='heartbeat 由另一端在指定时间停止续租，此处仅核实板端结果')

@@ -1424,7 +1424,8 @@ def api_mission_dispatch(request: Request, body: dict):
         opened=False
         try:
             target,spec=flight_grants.take(body['grant'],sys.modules[__name__])
-            result=station.request(core,'simulate' if target=='simulate' else 'connect',data={'confirm':'UART6'})
+            result=station.request(core,'simulate' if target=='simulate' else 'connect',
+                                   data=None if target=='simulate' else {'confirm':'UART6'})
             opened=True
             if result['state']['phase']!=1:
                 raise RuntimeError('飞手尚未在稳定悬停下授予控制权，本次授权已作废')

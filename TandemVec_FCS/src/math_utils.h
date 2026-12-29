@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <Arduino.h>
 #include "state_data.h"
+#include "HeadingRotation.h"
 
 /**
  * @brief 将角度归一化到 [-π, π] 范围
@@ -252,28 +253,6 @@ inline ControlMode getControlMode(float mode_channel_val)
   {
     return MANUAL;           // 超出范围: 回退手动模式
   }
-}
-
-/**
- * @brief NED坐标系到机体系的二维旋转
- */
-inline void nedToBody(float ned_x, float ned_y, float yaw_rad, float &body_x, float &body_y)
-{
-  float cos_yaw = cosf(yaw_rad);
-  float sin_yaw = sinf(yaw_rad);
-  body_x = ned_x * cos_yaw + ned_y * sin_yaw;
-  body_y = -ned_x * sin_yaw + ned_y * cos_yaw;
-}
-
-/**
- * @brief 机体系到NED坐标系的二维旋转
- */
-inline void bodyToNed(float body_x, float body_y, float yaw_rad, float &ned_x, float &ned_y)
-{
-  float cos_yaw = cosf(yaw_rad);
-  float sin_yaw = sinf(yaw_rad);
-  ned_x = body_x * cos_yaw - body_y * sin_yaw;
-  ned_y = body_x * sin_yaw + body_y * cos_yaw;
 }
 
 /**

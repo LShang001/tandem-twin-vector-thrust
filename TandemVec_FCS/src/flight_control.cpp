@@ -3489,7 +3489,8 @@ void runGNCExecutive()
           !g_nav_tilt_hard && !g_pos_hold_degraded && !g_pos_hold_reanchor && g_heading_hold_allowed &&
           g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f,
       validHome && (external ? (millis()-deta100_last_frame_ms<500u &&
-          Status_Packet.filter_status.gnss_fix_status>=DETA100_GPS_FIX_TYPE_3D_FIX) : isGnssInstantValidForNav())});
+          Status_Packet.filter_status.gnss_fix_status>=DETA100_GPS_FIX_TYPE_3D_FIX) : isGnssInstantValidForNav()),
+      float(AHRS_Packet.Heading)});
   if (task.relinquish) {
     // 先丢弃旧设定值，再由本拍飞手输入/失效分支接续，禁止回追上一航段。
     if (std::isfinite(height)) target_altitude=height;

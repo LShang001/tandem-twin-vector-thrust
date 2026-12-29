@@ -52,6 +52,9 @@ export function render(container){
     </div><div class="ms-rail">
       <section class="ms-control"><div class="ms-bar"><b data-m="mode"></b><strong data-m="phase"></strong><span data-m="progress"></span></div>
        <div class="ms-connect">${action('simulate','启动共轴仿真','primary')}${action('connect','接入实机')}${action('disconnect','断开')}</div>
+       <label class="ms-sim-yaw" data-m="simYawRow">仿真初始机头<select data-m="simYaw" aria-label="仿真初始机头朝向">
+         ${['北','东北','东','东南','南','西南','西','西北'].map((name,i)=>`<option value="${45*i}">${name} · ${45*i}°</option>`).join('')}
+       </select><span>仅作用于仿真</span></label>
        <div class="ms-coords"><div>导航估计 <output data-m="actual"></output></div><div>位置目标 <output data-m="goal"></output></div><div data-m="truthRow">仿真真值 <output data-m="truth"></output></div></div>
        <div class="ms-controls">${action('start','执行航线','primary')}${action('pause','暂停')}${action('stop','退出任务','ms-danger')}</div>
        <div class="ms-home" data-m="homePanel">
@@ -60,8 +63,8 @@ export function render(container){
         <small data-m="homeNote">返航保持当前高度，到达后定点悬停。需要持续在线。</small>
        </div>
        <div data-m="message" role="status">仿真在 10 m 定点悬停后交给你操作，不连接实机。</div>
-       <details data-m="manual"><summary>虚拟摇杆 · 双指操控</summary><div data-m="sticks" class="ms-sticks"></div><div class="ms-pad">${jog(1,'北')}${jog(4,'西')}${jog(2,'南')}${jog(3,'东')}${jog(5,'上')}${jog(6,'下')}</div>
-       <small>水平 0.5 m/s，上下 0.3 m/s。手动单独授权，有禁入区时禁用。离开页面或失焦将交还控制。</small></details>
+       <details data-m="manual"><summary>虚拟摇杆 · 双指操控</summary><div data-m="sticks" class="ms-sticks"></div><div class="ms-pad">${jog(1,'前')}${jog(4,'左')}${jog(2,'后')}${jog(3,'右')}${jog(5,'上')}${jog(6,'下')}</div>
+       <small data-m="bodyNote">右杆按机身方向平移，左杆升降。</small></details>
        <details><summary>实机授权和接管条件</summary><small>需 UART6 AnoCom 或 MAVLink 2 实验固件。飞手已建立定点悬停，保持四杆居中、角度模式和有效定位。CH10 先低位至少 0.3 秒，再切至高位。动杆或撤销 CH10 可接管。退出任务后由原飞行模式继续控制，不会自动降落。仅限受控链路，尚未飞行验证。</small></details>
       </section>
       <section class="ms-editor"><div class="ms-bar"><b>航点编排</b><label><input type="checkbox" data-m="detour"> 自动绕行</label></div>
@@ -243,14 +246,14 @@ export function render(container){
   };
   $('save').onclick=()=>{if(plan)download('LinkHub-route.json',serialized(),'application/json');else toast('请先通过规划检查');};
   function csv(){
-    const rows=['t_ms,phase,reason,index,n_m,e_m,up_m,target_n_m,target_e_m,target_up_m,truth_n_m,truth_e_m,truth_up_m,rtl,rtl_step,rtl_count,home_status,home_n_m,home_e_m,home_up_m,home_distance_m,launch_alt_m,truth_launch_n_m,truth_launch_e_m,truth_launch_up_m'];
+    const rows=['t_ms,phase,reason,index,n_m,e_m,up_m,target_n_m,target_e_m,target_up_m,truth_n_m,truth_e_m,truth_up_m,rtl,rtl_step,rtl_count,home_status,home_n_m,home_e_m,home_up_m,home_distance_m,launch_alt_m,truth_launch_n_m,truth_launch_e_m,truth_launch_up_m,heading_deg'];
     // 毫秒时钟回绕时保持 CSV 单调，方便记录库按时间定位。
     let wrap=0,last=0;
     for(const s of track){
       if(s.stamp<last)wrap+=4294967296;
       rows.push([wrap+s.stamp,s.phase,s.reason,s.index,...s.position,...s.target,...(s.truth||[null,null,null]),
         s.rtl,s.rtl_step,s.rtl_count,s.home_status,...(s.home||[null,null,null]),s.home_distance,s.launch_alt,
-        ...(s.truth_launch||[null,null,null])].join(','));
+        ...(s.truth_launch||[null,null,null]),s.heading_deg].join(','));
       last=s.stamp;
     }
     return rows.join('\n');

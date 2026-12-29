@@ -144,6 +144,11 @@ export class RouteMap {
       for(const [key,color] of [['target',accent],['position',blue],['truth',amber]]){
         if(!current[key]?.every(Number.isFinite))continue;
         const [x,y]=px(...current[key]);
+        if(key==='position'&&Number.isFinite(current.heading_deg)){
+          // 地图始终北向上。机头箭头使用飞控同一回执的航向，避免拿独立遥测或回放角度旋转杆量。
+          c.save();c.translate(x,y);c.rotate(current.heading_deg*Math.PI/180);
+          stroke(c,[[-5,-8],[0,-17],[5,-8]],color,2.8);c.restore();
+        }
         if(key==='target')circle(c,x,y,9,color,null,2);
         else circle(c,x,y,key==='truth'?4:6,bg,color,1.5);
       }

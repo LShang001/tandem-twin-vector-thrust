@@ -25,8 +25,12 @@ Vec3 toBody(const Quat &q, Vec3 v) {
 }
 }
 
-COAX_API void coax_reset() {
+COAX_API void coax_reset(float heading_rad) {
   vehicle=State{};
+  // @formula q_nb=[cos(ψ/2),0,0,sin(ψ/2)]，初始姿态仅用于模型，不直接写飞控。
+  // @ref MOD-002 §0
+  vehicle.q.w=std::cos(.5f*heading_rad);
+  vehicle.q.z=std::sin(.5f*heading_rad);
   params=makeParams(14.f,kDefaultTandemVecParams.wMax);
   // @formula Somigliana 正常重力 + 一阶高度修正，站点高度为 50 m。@ref REF-120
   const double sn=std::sin(bfs::kDefaultMagReference.site_lat_deg*0.017453292519943295);

@@ -46,7 +46,7 @@ TELEMETRY_FIELDS = {
            'mission_target_n_m mission_target_e_m mission_target_up_m '
            'mission_home_status mission_rtl mission_rtl_step mission_rtl_count '
            'mission_home_distance mission_launch_alt mission_home_n_m mission_home_e_m mission_home_up_m '
-           'mission_destination_n_m mission_destination_e_m mission_destination_up_m'),
+           'mission_destination_n_m mission_destination_e_m mission_destination_up_m mission_heading_deg'),
 }
 TELEMETRY_TOPICS = tuple(f'linkhub_{code:02x}' for code in TELEMETRY_FIELDS)
 REPLAY_TOPICS = TELEMETRY_TOPICS + (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',

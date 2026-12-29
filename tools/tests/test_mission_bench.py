@@ -79,6 +79,12 @@ class BenchContracts(unittest.TestCase):
             try:
                 self.assertAlmostEqual(p.out[5],-9.79171,places=4)
                 self.assertEqual(list(p.out[9:15]),[0.]*6)
+                # 只旋转机体初始姿态，注入后的磁矢量应与独立旋转的真值一致。
+                p.dll.coax_reset(math.pi/2)
+                p.step(.000625)
+                self.assertAlmostEqual(p.out[6],-2.523,places=3)
+                self.assertAlmostEqual(p.out[7],-35.075,places=3)
+                self.assertAlmostEqual(p.out[17],math.pi/2,places=5)
                 p.control[:]=[50,50,85,85]
                 for _ in range(340):p.step(.005)
                 self.assertLess(p.out[11],-.3)

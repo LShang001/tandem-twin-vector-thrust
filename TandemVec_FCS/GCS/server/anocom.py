@@ -429,10 +429,10 @@ def reserved_mission_bytes(data: bytes) -> bool:
     return data[offset:].endswith((prefix[:1], prefix[:2]))
 
 
-MISSION_REPLY_LENGTHS = {1: 37, 2: 53}
+MISSION_REPLY_LENGTHS = {1: 37, 2: 53, 3: 55}
 
 
-def mission_payload(op: int, key: int, seq: int, stamp: int, body: bytes = b'', *, version=2) -> bytes:
+def mission_payload(op: int, key: int, seq: int, stamp: int, body: bytes = b'', *, version=3) -> bytes:
     """F6 帧数据，stamp 来自飞控上次确认，不使用地面系统时钟。"""
     if version not in MISSION_REPLY_LENGTHS or not 0 <= op <= (9 if version == 1 else 12):
         raise ValueError('任务版本或操作码不受支持')
@@ -448,12 +448,17 @@ def mission_reply(p: bytes) -> dict:
     version, op, result, phase, echo, stamp, key, seq, reason, index, count, *xyz = struct.unpack('<BBBBIIIIBBB6h', p[:35])
     if (phase > 7 or count > 128 or index >= max(1, count) or bool(key) != (1 <= phase <= 5) or
             (version == 1 and (op > 9 or result > 5 or reason > 13)) or
-            (version == 2 and (op > 12 or result > 8 or reason > 15))):
+            (version >= 2 and (op > 12 or result > 8 or reason > 15))):
         return {}
     coords = [c / 100 if c != -32768 else None for c in xyz]
     state = dict(version=version, op=op, result=result, phase=phase, echo=echo, stamp=stamp, key=key, seq=seq,
                  reason=reason, index=index, count=count, position=coords[:3], target=coords[3:])
-    if version == 2:
+    if version == 3:
+        yaw = int.from_bytes(p[51:53],'little')
+        if yaw >= 36000 and yaw != 65535:
+            return {}
+        state['heading_deg'] = yaw/100 if yaw != 65535 else None
+    if version >= 2:
         available, rtl, step, legs, *rest = struct.unpack('<BBBB6h', p[35:51])
         if (available > 2 or rtl > 5 or legs > 129 or step >= max(1, legs) or
                 (rtl in (1, 2, 3) and phase not in (2, 3, 4)) or (rtl == 3 and not legs) or
@@ -477,7 +482,9 @@ def decode_mission_status(p: bytes) -> dict:
     if not state:
         return {}
     row = {f'mission_{field}': state[field] for field in ('phase', 'reason', 'index', 'count', 'result')}
-    if state['version'] == 2:
+    if state.get('heading_deg') is not None:
+        row['mission_heading_deg'] = state['heading_deg']
+    if state['version'] >= 2:
         for key in ('home_status', 'rtl', 'rtl_step', 'rtl_count', 'home_distance', 'launch_alt'):
             if key in state:
                 row['mission_' + key] = state[key]

@@ -10,6 +10,7 @@
  */
 #pragma once
 #include "MissionLaunch.h"
+#include "HeadingRotation.h"
 #include <cmath>
 #include <stdint.h>
 
@@ -31,6 +32,7 @@ struct Observation {
   Vec pos, vel;
   uint16_t permission;
   bool pilot, centered, positionMode, navigation, launchValid;
+  float heading; // 弧度，与实体定点摇杆读取同一个 AHRS_Packet.Heading
 };
 enum Phase : uint8_t { Locked, Ready, Running, Dwelling, Paused, Jogging, Complete, Aborted };
 enum Reason : uint8_t { None, Pilot, Stick, Mode, Navigation, Envelope, Switch, Timeout,
@@ -139,6 +141,8 @@ class Executive {
   uint8_t index = 0;
   Vec origin{}, measured{}, target{};
   bool relinquish = false;
+  float heading=NAN;
+  bool canJogBody() const { return std::isfinite(heading) && std::fabs(heading)<=6.284f; }
   ReturnStage rtl=NoReturn;
   HomeStatus homeStatus() const {
     if (!launchValid_ || phase==Locked) return Unavailable;
@@ -160,6 +164,7 @@ class Executive {
     last_ = now;
     measured = in.pos;
     launchValid_=in.launchValid;
+    heading=in.navigation ? in.heading : NAN;
     speed2_ = norm2(in.vel);
     const Reason failure = check(in);
     const bool low = in.permission>=950 && in.permission<=1250 &&
@@ -222,7 +227,14 @@ class Executive {
       return;
     }
     if (phase==Jogging) {
-      const Vec next = target + jog_*(dt*.001f);
+      Vec velocity=jog_;
+      if (bodyJog_) {
+        if (!canJogBody()) return finish(Navigation);
+        // @formula 水平速度每拍取当前航向旋转，前推为机头方向，右推为机体右侧。
+        // @ref MOD-002 §2、PROTOCOL-001。只转增量，绝不能让旧位置目标跟随机头绕原点旋转。
+        bodyToNed(jog_.n,jog_.e,heading,velocity.n,velocity.e);
+      }
+      const Vec next = target + velocity*(dt*.001f);
       if (!inside(next-origin,origin.u)) return finish(Envelope);
       target=next;
       return;
@@ -276,7 +288,7 @@ class Executive {
   }
 
   Result command(uint32_t now, Command op, uint32_t key, uint32_t seq, uint32_t stamp,
-                 const Route *plan=nullptr, uint8_t direction=0, Vec vector={}) {
+                 const Route *plan=nullptr, uint8_t direction=0, Vec vector={}, bool body=false) {
     if (op==Query) return Ok; // 查询永不续租
     if (!granted() || key!=ticket || seq<=sequence || now-stamp>400 ||
         now-last_>50 || expired(now)) return Stale;
@@ -333,6 +345,8 @@ class Executive {
         beginLeg(now);
       }
     } else if ((op==Jog || op==VectorJog) && (phase==Ready || phase==Jogging)) {
+      // v3 的前两轴是水平前、右。v1/v2 保留北、东，单次微调不允许混用坐标语义。
+      if ((phase==Jogging && bodyJog_!=body) || (body && !canJogBody())) return WrongState;
       // 触屏杆量归一化，水平按圆盘限幅。分轴松杆只撤销对应方向的未跟完位移。
       if (op==Jog) {
         if (direction>6) return Malformed;
@@ -342,10 +356,25 @@ class Executive {
       if (!(xy2(vector)<=1.002f && std::fabs(vector.u)<=1.f)) return Malformed;
       if (phase==Ready) {
         if (!norm2(vector)) return Malformed;
-        target=measured; since_=now; phase=Jogging;
+        target=measured; since_=now; phase=Jogging;bodyJog_=body;
       } else {
-        if (jog_.n && !vector.n) target.n=measured.n;
-        if (jog_.e && !vector.e) target.e=measured.e;
+        const bool dropFirst=jog_.n && !vector.n;
+        const bool dropSecond=jog_.e && !vector.e;
+        if (body && (dropFirst || dropSecond)) {
+          // @formula Δp' = R(ψ) D R(−ψ)(目标−实测)，D 把已释放的机身分量置零。
+          // @ref PROTOCOL-001。水平整盘回中时直接锚定，保持仍压住的升降杆。
+          if (!vector.n && !vector.e) {
+            target.n=measured.n;target.e=measured.e;
+          } else {
+            float forward,right,n,e;
+            nedToBody(target.n-measured.n,target.e-measured.e,heading,forward,right);
+            bodyToNed(dropFirst?0.f:forward,dropSecond?0.f:right,heading,n,e);
+            target.n=measured.n+n;target.e=measured.e+e;
+          }
+        } else {
+          if (dropFirst) target.n=measured.n;
+          if (dropSecond) target.e=measured.e;
+        }
         if (jog_.u && !vector.u) target.u=measured.u;
         if (!norm2(vector) && norm2(jog_)) target=measured;
       }
@@ -396,7 +425,7 @@ class Executive {
     ticket=0;
     armedEdge_=false;
   }
-  bool armedEdge_=false, releasePending_=false, launchValid_=false;
+  bool armedEdge_=false, releasePending_=false, launchValid_=false, bodyJog_=false;
   ReturnPath path_{};
   Point inbound_{};
   uint32_t lowSince_=0, lastLow_=0, last_=0, since_=0, received_=0, legStart_=0, legMs_=0, dwell_=0;

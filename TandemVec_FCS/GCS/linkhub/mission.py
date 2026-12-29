@@ -22,7 +22,7 @@ from . import twin_sil
 from .mission_plan import encode_plan, encode_return
 from .mission_transport import ReplyTimeout
 
-OPS = ('query', 'start', 'beat', 'pause', 'resume', 'stop', 'jog')
+OPS = ('query', 'start', 'beat', 'pause', 'resume', 'stop', 'body_jog')
 FAILURES = ('', '任务载荷不合法', '指令已过期，请检查授权和链路延迟', '当前阶段不接受此操作',
             '飞控拒绝航段，请检查高度、禁入区和当前位置', '尚未停稳', '本次地面解锁没有可信起飞点，禁止返航',
             '起飞点超出授权悬停点 30 m 范围', '返航净空或时间不足，原任务状态保持')
@@ -30,14 +30,16 @@ FAILURES = ('', '任务载荷不合法', '指令已过期，请检查授权和�
 
 class Console:
     """独立子进程中的真实共轴控制、导航、传感器和六自由度模型，固定入口，不转交外部命令行。"""
-    def __init__(self, seed=1):
+    def __init__(self, seed=1, *, yaw_deg=0):
+        if type(yaw_deg) not in (float,int) or not -360 <= yaw_deg <= 360:
+            raise ValueError('仿真初始航向超限')
         path = twin_sil._program('coaxial')
         if not path:
             raise RuntimeError('共轴 SIL 不可用或源码已更新，请重建桌面包或执行 build_twin_sil.sh')
         self.process = subprocess.Popen([
             str(path), '--real-nav', '--ekf', '--profile', 'mag_clean', '--seed', str(seed),
             '--seconds', '960', '--alt', '10', '--wind-force', '0', '--pos-hold', '--pos-hold-at', '20',
-            '--heading-aid-mode', '0', '--coax-plant-model', 'rigorous', '--mission-console'],
+            '--heading-aid-mode', '0', '--coax-plant-model', 'rigorous', '--initial-yaw-deg', str(yaw_deg), '--mission-console'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.replies = queue.Queue()
@@ -68,7 +70,7 @@ class Console:
             reply = self.replies.get(timeout=5 if self.last is None else 1)
         except queue.Empty as exc:
             raise RuntimeError('共轴仿真响应超时') from exc
-        if not reply or len(reply) != (8 if payload[0] == 2 else 5):
+        if not reply or len(reply) != (8 if payload[0] >= 2 else 5):
             raise RuntimeError('仿真已结束或程序与任务版本不匹配')
         if self.last is None:
             self.last = time.perf_counter()
@@ -112,8 +114,8 @@ def _exchange_once(link, port, payload, op, seq, timeout):
 
 
 def serial_exchange(link, port, payload, op, seq):
-    """只给 v2 普通心跳有限冗余，保留原序号和飞控时标，不延长原有效期。"""
-    if op != 2 or payload[:2] != b'\x02\x02':
+    """只给 v2/v3 普通心跳有限冗余，保留原序号和飞控时标，不延长原有效期。"""
+    if op != 2 or payload[:2] not in (b'\x02\x02',b'\x03\x02'):
         return _exchange_once(link, port, payload, op, seq, .23)
     sent = time.monotonic()
     # 三次共用原来的 230 ms 等待预算，错开电台发送相位。接收端对同一序号最多续租一次。
@@ -207,7 +209,9 @@ class Workstation:
             if self.sid:
                 raise RuntimeError('已有窗口占用任务控制，请关闭该会话或等待空闲释放')
             if action == 'simulate':
-                self.console = Console()
+                if data is not None and (type(data) is not dict or set(data) != {'yaw_deg'}):
+                    raise ValueError('只允许指定仿真初始航向')
+                self.console = Console(yaw_deg=(data or {}).get('yaw_deg',0))
             elif not link or data != {'confirm': 'UART6'}:
                 raise ValueError('实机通道需在本机单独确认')
             else:
@@ -224,7 +228,7 @@ class Workstation:
         if action == 'return':
             if type(data) is not dict or set(data) != {'zones'}:
                 raise ValueError('返航只接受禁入区，目标由飞控记录的起飞点确定')
-            if self.state.get('version') != 2 or self.state.get('home_status') != 1:
+            if self.state.get('version') not in (2,3) or self.state.get('home_status') != 1:
                 raise ValueError('飞控没有可用的起飞点或不支持返航')
             if self.state.get('rtl') in (2, 3) or self.state['phase'] not in (1, 2, 3, 4, 5):
                 raise ValueError('当前状态不能再次返航')
@@ -233,7 +237,12 @@ class Workstation:
             if self.state['phase'] in (2, 3, 4) and zones != []:
                 raise ValueError('任务中禁止替换已生效的禁区')
             return self._send(link, 10, encode_return(zones))
-        if action == 'stick':
+        if action in ('stick', 'jog'):
+            raise ValueError('旧版手动坐标已停用，请刷新 LinkHub 页面并确认机头方向')
+        if action in ('body_stick','body_jog') and (
+                self.state.get('version') != 3 or self.state.get('heading_deg') is None):
+            raise ValueError('需要支持机身方向的 v3 固件与有效航向')
+        if action == 'body_stick':
             if (type(data) is not list or len(data)!=3 or any(type(x) is not int or abs(x)>1000 for x in data)
                     or data[0]**2+data[1]**2>1002000):
                 raise ValueError('摇杆输入超出范围')
@@ -245,12 +254,12 @@ class Workstation:
         if action == 'start':
             body = encode_plan(data)
             if data.get('return_home'):
-                if self.state.get('version') != 2 or self.state.get('home_status') != 1:
+                if self.state.get('version') not in (2,3) or self.state.get('home_status') != 1:
                     raise ValueError('飞控没有可用的起飞点，禁止启动带返航的航线')
                 op = 11
             if not self.console and 'anchor' in data:
                 check_anchor(link,data['anchor'],self.state)
-        elif action == 'jog':
+        elif action == 'body_jog':
             if type(data) is not int or not 0 <= data <= 6:
                 raise ValueError('请选择有效方向')
             body = bytes([data])
@@ -273,7 +282,7 @@ class Workstation:
             self.close()
             raise RuntimeError('状态过期，已停止续租，请飞手接管')
         self.seq += 1
-        version = prev.get('version', 2)
+        version = prev.get('version', 3)
         payload = anocom.mission_payload(op, prev.get('key', 0), self.seq, prev.get('stamp', 0), body, version=version)
         sent = time.monotonic()
         expected_reply = op
@@ -287,15 +296,21 @@ class Workstation:
                 except ReplyTimeout as err:
                     # 仅首个只读查询允许探测 v1。普通心跳丢回执，另发一次不续租的同版本查询，
                     # 必须确认原序号已在同一授权下生效。运动、手动和停止指令永不重发。
-                    reconcile = op==2 and version==2 and prev.get('phase') in (2,3,4)
+                    reconcile = op==2 and version>=2 and prev.get('phase') in (2,3,4)
                     if not reconcile and (op or prev):
                         raise
-                    self.seq += 1
                     expected_reply = 0
-                    if not reconcile:
-                        version = 1
-                    query = anocom.mission_payload(0, 0, self.seq, 0, version=version)
-                    current = serial_exchange(link, self.port, query, 0, self.seq)
+                    # 只读能力探测逐级回退，已连接会话绝不切换版本。普通航线可用旧版，机身手动只用 v3。
+                    for candidate in ((version,) if reconcile else (2,1)):
+                        self.seq += 1
+                        version = candidate
+                        query = anocom.mission_payload(0, 0, self.seq, 0, version=version)
+                        try:
+                            current = serial_exchange(link, self.port, query, 0, self.seq)
+                            break
+                        except ReplyTimeout:
+                            if reconcile or candidate == 1:
+                                raise
                     if reconcile:
                         if (not current or current.get('result') != 0 or current.get('seq') != accepted_seq or
                                 current.get('key') != prev['key'] or current.get('phase') not in (2,3,4) or

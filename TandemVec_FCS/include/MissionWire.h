@@ -10,7 +10,7 @@
 #pragma once
 #include "FlightMission.h"
 namespace mission {
-constexpr uint8_t kRequest=0xF6, kResponse=0xF7, kLegacyReplyBytes=37, kReplyBytes=53;
+constexpr uint8_t kRequest=0xF6, kResponse=0xF7, kLegacyReplyBytes=37, kReturnReplyBytes=53, kReplyBytes=55;
 inline uint16_t read16(const uint8_t *p) { return uint16_t(p[0]) | uint16_t(p[1]<<8); }
 inline uint32_t read32(const uint8_t *p) { return read16(p) | (uint32_t(read16(p+2))<<16); }
 inline void put16(uint8_t *p, uint16_t v) { p[0]=uint8_t(v); p[1]=uint8_t(v>>8); }
@@ -60,9 +60,9 @@ struct Upload {
     return Ok;
   }
 };
-// 返回实际回执长度，0 表示无效请求。v1 回执逐字节保持；返航仅能由 v2 发起。
+// 返回实际回执长度，0 表示无效请求。保留 v1/v2 布局和手动地理方向，v3 微调按机身朝向。
 inline uint8_t exchange(Executive &ctl, uint32_t now, const uint8_t *p, unsigned n, uint8_t *out) {
-  if (n<16 || n>138 || (p[0]!=1 && p[0]!=2) ||
+  if (n<16 || n>138 || (p[0]<1 || p[0]>3) ||
       p[1]>(p[0]==1 ? Commit : CommitWithReturn) || checksum(p,n-2)!=read16(p+n-2)) return false;
   const Command op=Command(p[1]);
   const uint32_t seq=read32(p+6), key=read32(p+2), stamp=read32(p+10);
@@ -83,26 +83,31 @@ inline uint8_t exchange(Executive &ctl, uint32_t now, const uint8_t *p, unsigned
   } else if (op==VectorJog) {
     if (n!=22) return false;
     const Vec v={int16_t(read16(p+14))*.001f,int16_t(read16(p+16))*.001f,int16_t(read16(p+18))*.001f};
-    result=ctl.command(now,op,key,seq,stamp,nullptr,0,v);
+    result=ctl.command(now,op,key,seq,stamp,nullptr,0,v,p[0]==3);
   } else {
     if (op==Start || op==StartWithReturn || op==ReturnNow) {
       if (!unpack(plan,p+14,n-16) || (op==ReturnNow && plan.count)) return false;
     } else if (n!=(op==Jog ? 17u : 16u)) return false;
-    result=ctl.command(now,op,key,seq,stamp,&plan,p[14]);
+    result=ctl.command(now,op,key,seq,stamp,&plan,p[14],{},p[0]==3);
   }
   out[0]=p[0]; out[1]=op; out[2]=result; out[3]=ctl.phase;
   put32(out+4,seq); put32(out+8,now); put32(out+12,ctl.ticket); put32(out+16,ctl.sequence);
   out[20]=ctl.reason; out[21]=ctl.index; out[22]=ctl.count();
   packPosition(out+23,ctl.measured-ctl.origin);
   packPosition(out+29,ctl.target-ctl.origin);
-  if (p[0]==2) {
+  if (p[0]>=2) {
     out[35]=ctl.homeStatus(); out[36]=ctl.rtl;
     out[37]=ctl.returnStep(); out[38]=ctl.returnCount();
     if (ctl.homeStatus()==Available) packPosition(out+39,ctl.homeOffset());
     else for(unsigned i=39;i<45;i+=2) put16(out+i,0x8000);
     packPosition(out+45,ctl.destination());
   }
-  const uint8_t bytes=p[0]==2 ? kReplyBytes : kLegacyReplyBytes;
+  if (p[0]==3) {
+    // 航向以百分之一度回报，0xffff 表示未取得航向。只供显示，地面端不进行二次旋转。
+    const int angle=ctl.canJogBody() ? int(std::round(ctl.heading*5729.5779513f)) : 0;
+    put16(out+51,ctl.canJogBody()?uint16_t((angle+72000)%36000):0xffffu);
+  }
+  const uint8_t bytes=p[0]==3 ? kReplyBytes : p[0]==2 ? kReturnReplyBytes : kLegacyReplyBytes;
   put16(out+bytes-2,checksum(out,bytes-2));
   return bytes;
 }

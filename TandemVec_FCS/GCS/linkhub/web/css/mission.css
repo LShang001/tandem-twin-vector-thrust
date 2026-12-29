@@ -87,3 +87,12 @@ body:has(.mission) #watchStrip{display:none!important}
 .ms-home.returning{border-color:var(--cyan);background:var(--msoft)}.ms-home.returning [data-m=range]{color:var(--cyan)}
 @media(pointer:coarse){.ms-home label,.ms-home button{min-height:44px}}
 @media(max-width:500px){.ms-home{padding:7px 9px}.ms-home-tools label{font-size:12px}.ms-sticks.wide .ms-stick-head strong{width:100%}.ms-sticks.wide .ms-stick-head button{min-width:auto;min-height:44px;padding:5px 7px}}
+
+.ms-bearing{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12px;padding:8px 0 0}
+.ms-bearing b{color:var(--cyan);font:600 14px var(--mono)}.ms-sticks.wide .ms-bearing{justify-content:center;gap:14px}
+@media(max-height:490px){.ms-sticks.wide .ms-bearing{padding:0}.ms-sticks.wide .ms-bearing span+span{display:none}.ms-sticks.wide .ms-dials{padding:4px 0}}
+
+.ms-sim-yaw{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0 0;color:var(--muted);font-size:13px}
+.ms-sim-yaw select{width:auto;min-width:104px;min-height:34px;font:500 13px var(--mono);color:var(--text)}
+.ms-sim-yaw span{margin-left:auto;font-size:12px}
+@media(pointer:coarse){.ms-sim-yaw select{min-height:44px}}

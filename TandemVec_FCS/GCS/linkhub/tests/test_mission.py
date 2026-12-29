@@ -120,17 +120,19 @@ class ReturnWire(unittest.TestCase):
         ws=mission.Workstation();self.addCleanup(ws.close)
         link=Mock()
         def reply(link, port, p, op, seq):
-            if p[0] == 2: raise mission.ReplyTimeout('未收到 F7 确认')
+            if p[0] >= 2: raise mission.ReplyTimeout('未收到 F7 确认')
             return dict(phase=1,key=1,stamp=500,result=0,seq=0,echo=seq,op=0,version=1)
         with patch.object(mission,'serial_exchange',side_effect=reply) as tx:
             ws.request(link,'connect',data={'confirm':'UART6'})
-            self.assertEqual([x.args[2][0] for x in tx.call_args_list],[2,1])
+            self.assertEqual([x.args[2][0] for x in tx.call_args_list],[3,2,1])
             with self.assertRaises(ValueError):ws.request(link,'return',ws.sid,{'zones':[]})
             with self.assertRaises(ValueError):ws.request(link,'start',ws.sid,dict(SAMPLE,return_home=True))
-            self.assertEqual(tx.call_count,2)
+            for action, data in [('body_jog',1),('body_stick',[1000,0,0]),('stick',[0,0,1])]:
+                with self.assertRaises(ValueError):ws.request(link,action,ws.sid,data)
+            self.assertEqual(tx.call_count,3)
             ws.state['version']=2;ws.state['home_status']=1
             with self.assertRaises(RuntimeError):ws.request(link,'return',ws.sid,{'zones':[]})
-            self.assertEqual(tx.call_count,3)
+            self.assertEqual(tx.call_count,4)
             self.assertIsNone(ws.sid)
 
 
@@ -262,6 +264,23 @@ class ControlAPI(LinkHubServerTest):
         self.assertEqual(invoke('return',dict(zones=[]))[0],400)
         self.assertEqual(invoke('stop')[1]['state']['rtl'],5)
 
+    def test_body_axes_and_simulated_yaw(self):
+        if not twin_sil._program('coaxial'):self.skipTest('未构建交互式共轴 SIL')
+        for bad in (True,'-90',1e6):
+            self.assertEqual(self.post(self.path, dict(action='simulate',data=dict(yaw_deg=bad)))[0],400)
+        _,r=self.post(self.path,dict(action='simulate',data={'yaw_deg':90}))
+        self.assertEqual(r['state']['version'],3)
+        self.assertAlmostEqual(r['state']['heading_deg'],90,delta=2)
+        for key in ('stick','jog'):
+            self.assertEqual(self.post(self.path,dict(action=key,sid=r['sid'],data=1))[0],400)
+        for _ in range(5):
+            _,r=self.post(self.path,dict(action='body_jog',sid=r['sid'],data=1))
+            time.sleep(.055)
+        target=r['state']['target']
+        self.assertGreater(target[1],.08)
+        self.assertLess(abs(target[0]),.04)
+        self.assertEqual(self.post(self.path,dict(action='stop',sid=r['sid']))[1]['state']['phase'],7)
+
     def test_serial_ack_and_replacement(self):
         if not twin_sil._program('coaxial'):
             self.skipTest('未构建交互式共轴 SIL')
@@ -287,11 +306,11 @@ class ControlAPI(LinkHubServerTest):
         self.assertFalse(r['simulated'], r)
         self.assertNotIn('truth', r['state'])
         for code in (1, 1, 0):
-            state = self.post(self.path, dict(sid=r['sid'], action='jog', data=code))[1]['state']
+            state = self.post(self.path, dict(sid=r['sid'], action='body_jog', data=code))[1]['state']
             self.assertEqual(state['phase'], 5)
         self.assertEqual(self.link._latest[0xf7]['mission_phase'], 5)
         self.link._ser = Mock(is_open=True)
-        self.assertEqual(self.post(self.path, dict(sid=r['sid'], action='jog', data=1))[0], 409)
+        self.assertEqual(self.post(self.path, dict(sid=r['sid'], action='body_jog', data=1))[0], 409)
         self.link._ser.write.assert_not_called()
         self.assertEqual(commands, [0, 6, 6, 6])
 
@@ -384,6 +403,23 @@ class FirmwareLoop(unittest.TestCase):
         self.assertEqual(self.s['phase'], 6, self.s)
         self.assertGreater(self.s['count'], 1)
         self.assertGreater(nearest, 1.5)
+
+    def test_closed_loop_compass_directions(self):
+        # 从实际闭环机体位移验方向，不能只看 F7 回显与地图箭头。
+        for yaw,axis in [(0,0),(90,0),(90,1),(180,0),(270,1),(45,0),(-45,1)]:
+            with self.subTest(yaw=yaw,axis=axis):
+                self.sim=mission.Console(1,yaw_deg=yaw)
+                self.addCleanup(self.sim.close)
+                self.s=dict(key=0,stamp=0);self.seq=0;self.send(0)
+                start=self.s['truth']
+                self.assertLess(abs(math.remainder(self.s['heading_deg']-yaw,360)),2.)
+                for _ in range(55):self.send(7,struct.pack('<hhh',1000*(1-axis),1000*axis,0))
+                n,e,_=[x-y for x,y in zip(self.s['truth'],start)]
+                self.assertGreater(math.hypot(n,e),.75)
+                self.assertLess(abs(math.remainder(math.degrees(math.atan2(e,n))-yaw-90*axis,360)),12.)
+                self.assertEqual(self.s['phase'],5)
+                self.send(7,bytes(6));self.assertEqual(self.s['target'],self.s['position'])
+                self.send(10,bytes(2));self.assertEqual(self.s['rtl'],2)
 
     def test_true_launch_point_instead_of_hover_origin(self):
         start=self.s['truth_launch']
