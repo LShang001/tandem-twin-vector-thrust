@@ -480,7 +480,7 @@ export async function api(path, opts = {}) {
   let data = {};
   try { data = await r.json(); } catch (e) { /* 非 JSON 响应 */ }
   if (!r.ok || data.ok === false) {
-    const msg = data.error || data.detail || `HTTP ${r.status}`;
+    const msg = data.error || data.reason || data.detail || `HTTP ${r.status}（操作未确认生效）`;
     const err = new Error(msg);
     err.status = r.status;
     err.data = data;

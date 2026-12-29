@@ -26,14 +26,13 @@ def _device(ctx, allow_silent=False):
     if mode is None and allow_silent:
         return core  # 仅限 USB DBG，固件拒绝解锁时进入，进入后再次读 health。
     age=core.func_age_ms(6)
-    if not mode or age is None or age>=2000 or mode.get('unlocked') is not False:
+    if not mode or age is None or age<0 or age>=2000 or mode.get('unlocked') is not False:
         raise ValueError('缺少两秒内的上锁状态或飞控已解锁')
     return core
 
 
 def _param(ctx,name):
     """用固件 E2 帧核对 ID、类型与名称，拒绝同数量但顺序不同的注册表。"""
-    import anocom
     core=_device(ctx)
     if core.protocol!='anocom':
         raise ValueError('此操作需要 AnoCom 参数通道')
@@ -43,14 +42,12 @@ def _param(ctx,name):
         raise ValueError('参数不在本地注册表中')
     index=names.index(name)
     is_float=pm.is_float_name(name)
-    prefix=struct.pack('<H',index)
-    frame=core.request(anocom.cmd_read_param_info(index),anocom.FUNC_PARAM_INFO,timeout=0.8,
-                       match=lambda p:p.startswith(prefix))
-    payload=frame.payload if frame else b''
-    expected=anocom.ANO_FLOAT if is_float else anocom.ANO_UINT8
-    if (len(payload)!=23 or payload[2]!=expected or payload[3:].rstrip(b'\0')!=name.encode('ascii')):
-        raise ValueError('设备参数名称、序号或类型未核实')
-    value=ctx.host._read_param(index)
+    from ..param_ops import ParamError, read_one, verify_identity
+    try:
+        verify_identity(core,index,name,is_float)
+    except ParamError as exc:
+        raise ValueError(str(exc)) from exc
+    value=read_one(core,index)
     if value is None or not math.isfinite(value):
         raise ValueError('读取当前值失败')
     return dict(id=index,name=name,value=value,is_float=is_float)
@@ -142,12 +139,20 @@ def register(reg):
     @reg.tool('device','params','申请临时调参','仅在用户明确要求具体参数和新值时申请一次 RAM 写入。需要人工确认并二次读回，不保存到 Flash。',
               name=string('完整参数名',40),value=number(-1e8,1e8,'用户明确指定的值'),required=['name','value'])
     def change_parameter(ctx,name,value):
+        from ..param_ops import ParamError, set_param, validate_value
         pm=ctx.host.pm
         meta=pm.meta_for(name) or {}
-        if (meta.get('readonly') or name.endswith('.enabled') or not pm.is_float_name(name)
-                or not all(isinstance(meta.get(k),(int,float)) for k in ('min','max'))
-                or not meta['min']<=value<=meta['max']):
-            raise ValueError('仅允许有明确包线的可写浮点参数且目标值须在包线内')
+        is_float=pm.is_float_name(name)
+        if meta.get('readonly') or name.endswith('.enabled'):
+            raise ValueError('该参数由飞控运行期逻辑接管，只读，不允许在线写入')
+        if not is_float:
+            raise ValueError('Pi 参数写入仅开放浮点调参项，uint8 掩码/枚举请到参数面板人工修改')
+        try:
+            value=validate_value(name,meta,is_float,value,True)
+        except ParamError as exc:
+            raise ValueError(str(exc)) from exc
+        if not all(isinstance(meta.get(k),(int,float)) for k in ('min','max')):
+            raise ValueError('该参数缺少明确包线，请到参数面板人工核对')
         with ctx.host._link_lock, ctx.core._serial_write_lock:
             before=_param(ctx,name)
         preview=dict(**before,requested=value,min=meta['min'],max=meta['max'],unit=meta.get('unit',''),
@@ -159,12 +164,13 @@ def register(reg):
                 raise ValueError('确认后原值或参数定义发生变化，请重新核对')
             _device(ctx)
             pid=before['id']
-            response=ctx.host.api_param_set(pid,ctx.host.ParamSetReq(value=value,is_float=True))
-            actual=ctx.host._read_param(pid)
-            target=struct.unpack('<f',struct.pack('<f',value))[0]
-            if not isinstance(response,dict) or response.get('value')!=target or actual!=target:
+            try:
+                response=set_param(ctx.core,pid,value,True,enforce_disarmed=True)
+            except ParamError as exc:
+                raise ValueError(str(exc)) from exc
+            if not response.get('ok') or not response.get('verified'):
                 raise ValueError('写入已尝试，回执或独立读回不一致，实际状态待人工核对，请勿重试')
-            return dict(name=name,previous=before['value'],readback=actual,persisted=False)
+            return dict(name=name,previous=before['value'],readback=response['value'],persisted=False)
 
     @reg.tool('device','diag','申请地面诊断','在断动力地面临时进入 DBG，查询健康、版本、特性、遥控、日志或磁标定状态并退出。',
               command=choice('health','ver','feature','rc','flash stat','magcal'),required=['command'])

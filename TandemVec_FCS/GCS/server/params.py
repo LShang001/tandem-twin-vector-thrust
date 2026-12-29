@@ -60,7 +60,9 @@ FIELD_META = {
     'int_limit': dict(unit='', min=0.0, max=1000.0, step=1.0, desc='积分项输出上限（内部反推状态界）'),
     'threshold': dict(unit='', min=0.0, max=1000.0, step=0.1, desc='积分分离阈值'),
     'filter_alpha': dict(unit='', min=0.0, max=1.0, step=0.01, desc='微分滤波系数', wire_name='falpha'),
-    'enabled': dict(unit='', min=0.0, max=1.0, step=1.0, desc='环是否参与控制（只读）', readonly=True),
+    'enabled': dict(unit='', min=0.0, max=1.0, step=1.0,
+                    desc='积分使能参数（0/1；运行期由 manage_pid_integrals 按模式与解锁状态每拍接管，只读查看）',
+                    readonly=True),
     # ---- FPV 摇杆曲线（★2026-08-11 RATE_MODE 接入，Betaflight 三参数模型）----
     'rc_rate': dict(unit='', min=0.0, max=2.5, step=0.01, desc='全局灵敏度（满杆基准 200°/s）'),
     'rc_expo': dict(unit='', min=0.0, max=1.0, step=0.01, desc='输入中心曲线（压中心斜率）'),

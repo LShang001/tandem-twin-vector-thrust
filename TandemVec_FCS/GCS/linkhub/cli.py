@@ -200,9 +200,15 @@ def _resolve_param(a, spec: str) -> int:
 
 def cmd_param(a) -> int:
     if a.action == 'list':
-        data = _get(a.url, '/api/params')
-        for it in data.get('params', []):
-            print(f"{it['id']:>3}  {it['name']:<28} {it.get('group', ''):<16} {it.get('unit', '')}")
+        if a.from_device:
+            data = _get(a.url, '/api/params/scan?start=0&end=-1', timeout=120)
+            for it in data.get('params', []):
+                meta = f"{it['value']:.6g}" if it.get('is_float', True) else str(int(it['value']))
+                print(f"{it['id']:>3}  {it['name']:<28} {meta:>12}  {it.get('unit', '')}")
+        else:
+            data = _get(a.url, '/api/params')
+            for it in data.get('params', []):
+                print(f"{it['id']:>3}  {it['name']:<28} {it.get('group', ''):<16} {it.get('unit', '')}")
         return 0
     if a.action == 'get':
         pid = _resolve_param(a, a.spec)
@@ -214,6 +220,14 @@ def cmd_param(a) -> int:
         data = _post(a.url, f'/api/param/{pid}', body)
         _print(data, a.json)
         return 0 if data.get('ok') else 1
+    if a.action == 'save':
+        data = _post(a.url, '/api/params/save', {}, timeout=20)
+        _print(data, a.json)
+        return 0 if data.get('persisted') else 1
+    if a.action == 'restore':
+        data = _post(a.url, '/api/params/restore', {}, timeout=15)
+        _print(data, a.json)
+        return 0 if data.get('ok') else 1
     if a.action == 'scan':
         data = _get(a.url, f'/api/params/scan?start={a.start}&end={a.end}', timeout=120)
         if a.json:
@@ -222,7 +236,7 @@ def cmd_param(a) -> int:
             for it in data.get('params', []):
                 print(f"{it['id']:>3}  {it['name']:<28} {it['value']}")
         return 0
-    raise SystemExit('param 用法: list|get|set|scan')
+    raise SystemExit('param 用法: list [--from-device]|get|set|scan|save|restore')
 
 
 def cmd_send(a) -> int:
@@ -542,11 +556,12 @@ def main() -> int:
     p.set_defaults(fn=cmd_watch)
 
     p = sub.add_parser('param', help='参数读写')
-    p.add_argument('action', choices=['list', 'get', 'set', 'scan'])
+    p.add_argument('action', choices=['list', 'get', 'set', 'scan', 'save', 'restore'])
     p.add_argument('spec', nargs='?', default='')
     p.add_argument('value', nargs='?', default='')
     p.add_argument('--start', type=int, default=0)
     p.add_argument('--end', type=int, default=-1)
+    p.add_argument('--from-device', action='store_true', help='list 时从飞控实读当前值（默认仅列本地目录）')
     p.set_defaults(fn=cmd_param)
 
     p = sub.add_parser('send', help='发一帧（func 十六进制或十进制）')

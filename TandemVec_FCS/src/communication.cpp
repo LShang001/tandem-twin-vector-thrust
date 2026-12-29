@@ -3133,12 +3133,20 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       // ---- 解析命令 ----
       // ★ 2026-11-05：param 子命令（读写参数注册表，与 AnoCom 0xE0/0xE1 同语义）
       if (strncmp(line, "param", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
-        // 2026-12-05：解锁状态下拒绝写参数（只读查询仍放行），避免飞行中误改。
+        // 2026-12-05 / 2026-12-29：解锁状态下拒绝全部改参及 Flash 擦写。
+        // save/erase 擦写内部 Flash 最长可达 1–8 秒，并在轮询中主动喂 IWDG，
+        // 若在飞行中执行会直接停掉 200 Hz 控制环而不触发看门狗复位；
+        // load/set/restore 会立即改变控制律，同样只允许上锁态执行。
         {
           const char *p = line + 5;
           while (*p == ' ') ++p;
-          if (g_is_unlocked && strncmp(p, "set", 3) == 0) {
-            serial.println(F("[DBG] 已解锁，拒绝执行 param set（保持飞控时序）"));
+          const auto isSub = [p](const char *word) {
+            const size_t n = strlen(word);
+            return strncmp(p, word, n) == 0 && (p[n] == '\0' || p[n] == ' ' || p[n] == '\t');
+          };
+          const bool writesParam = isSub("set") || isSub("save") || isSub("load") || isSub("erase");
+          if ((g_is_unlocked || failsafe_in_flight) && writesParam) {
+            serial.println(F("[DBG] 已解锁或失控保护中，拒绝执行参数修改/Flash 操作（仅允许上锁状态）"));
             return;
           }
         }

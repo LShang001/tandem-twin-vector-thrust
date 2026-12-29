@@ -467,10 +467,16 @@ void mavlinkHandleRx(const mavlink_message_t &msg)
         mavlink_param_set_t set;
         mavlink_msg_param_set_decode(&msg, &set);
         int16_t id = mavParamIdFromMavName(set.param_id);  // 短名反向映射
+        // 与 AnoCom 0xE1 / DBG param set 同口径：解锁或失控保护空中保持解锁时拒绝改写参数。
+        // 地面站远程解锁本就是红线，飞行中通过 UDP 转发 MAVLink PARAM_SET 同样不可放行。
+        if (g_is_unlocked || failsafe_in_flight)
+        {
+            mavlinkSendStatustext(MAV_SEVERITY_WARNING, "Param set denied: armed");
+        }
         if (id >= 0)
         {
-            // 统一 REAL32 来源；u8 参数按 0.0→false 其余→true 钳制（anoParamWriteFloat）
-            anoParamWriteFloat((uint16_t)id, set.param_value);
+            if (!g_is_unlocked && !failsafe_in_flight)
+                anoParamWriteFloat((uint16_t)id, set.param_value);
         }
         // ★ 文档要求：无论成败都回当前值（QGC 比对期望值判断写入成功）
         if (id >= 0)

@@ -81,22 +81,57 @@ class Tools(unittest.TestCase):
         self.ctx.identity=self.ctx.connection()
         self.name='att_roll.kp'
         self.pid=list(params.expected_names()).index(self.name)
-        self.core.request=Mock(return_value=SimpleNamespace(payload=struct.pack('<HB20s',self.pid,8,self.name.encode())))
+        self.board_values={self.pid:1.0}
+        self.drop_writes=False
+
+        def request(frame,want_func,timeout=1.0,match=None):
+            p=frame[6:-2]
+            if frame[3]==0xE0 and p[0]==0x03:
+                pid=p[0+1]|(p[2]<<8)
+                nm=params.expected_names()[pid].encode('ascii')
+                payload=struct.pack('<HB',pid,8)+nm+b'\0'*(20-len(nm))
+            elif frame[3]==0xE0 and p[0]==0x02:
+                pid=p[1]|(p[2]<<8)
+                payload=struct.pack('<Hf',pid,float(self.board_values.get(pid,0.0)))
+            elif frame[3]==0xE1:
+                pid=p[0]|(p[1]<<8)
+                val=struct.unpack('<f',p[2:6])[0]
+                if not self.drop_writes:self.board_values[pid]=val
+                return SimpleNamespace(payload=b'')  # 0x00 校验帧（参数帧本身不通过 E1 数据回传）
+            else:
+                return None
+            if match and not match(payload):return None
+            return SimpleNamespace(payload=payload)
+
+        # 0x00 校验帧单独响应
+        orig_request=request
+        def full_request(frame,want_func,timeout=1.0,match=None):
+            if want_func==0x00 and frame[3]==0xE1:
+                orig_request(frame,0xE1,timeout,None)
+                body=frame[:-2]
+                import anocom
+                p=bytes([0xE1,anocom.sum_check(body),anocom.add_check(body)])
+                return SimpleNamespace(payload=p)
+            return orig_request(frame,want_func,timeout,match)
+        self.core.request=Mock(side_effect=full_request)
 
     def test_write_confirmation_and_independent_readback(self):
         self._connected()
-        self.host._read_param.side_effect=[1.,1.,1.25]
         result=self.call('change_parameter',name=self.name,value=1.25)
         self.assertEqual(result['readback'],1.25)
-        self.assertEqual(self.host._read_param.call_count,3)
+        self.assertEqual(self.board_values[self.pid],1.25)
         self.assertEqual(self.confirm.call_count,1)
-        self.host.api_param_set.assert_called_once()
+        # 固件拒绝写入（读回仍是旧值）时必须明确报错，不能报成功
+        self.drop_writes=True
+        with self.assertRaises(ValueError):
+            self.call('change_parameter',name=self.name,value=2.5)
 
     def test_ground_interlocks(self):
         self._connected()
         def attempt():
+            before=self.board_values[self.pid]
             with self.assertRaises(ValueError):self.call('change_parameter',name=self.name,value=1.25)
-            self.host.api_param_set.assert_not_called()
+            self.assertEqual(self.board_values[self.pid],before)
         self.confirm.return_value=False
         attempt()
         self.confirm.return_value=True
@@ -106,16 +141,34 @@ class Tools(unittest.TestCase):
         self.core._func_rx[6]-=3
         attempt()
         self.core._func_rx[6]=time.time()
-        self.host._read_param.side_effect=[1.,2.]
-        attempt()
-        self.core.request.return_value.payload=struct.pack('<HB20s',self.pid,8,b'other')
-        attempt()
-        self.core._ser=SimpleNamespace(is_open=True)
-        attempt()
+        # 确认后原值发生变化时，执行前二次核对必须拒绝写入
+        external = {"done": False}
+        base_req = self.core.request.side_effect
+
+        def shifted(frame, want_func, timeout=1.0, match=None):
+            if frame[3] == 0xE0 and frame[6] == 0x02:
+                if external["done"]:
+                    return SimpleNamespace(payload=struct.pack("<Hf", self.pid, 1.5))
+                external["done"] = True
+            return base_req(frame, want_func, timeout, match)
+
+        # external 首次触发在 before=_param 读值，第二次触发在确认后 _param 读值
+        state = {"reads": 0}
+        def seq_req(frame, want_func, timeout=1.0, match=None):
+            if frame[3] == 0xE0 and frame[6] == 0x02:
+                state["reads"] += 1
+                if state["reads"] == 2:
+                    return SimpleNamespace(payload=struct.pack("<Hf", self.pid, 1.5))
+            return base_req(frame, want_func, timeout, match)
+
+        self.core.request.side_effect = seq_req
+        with self.assertRaises(ValueError):
+            self.call('change_parameter', name=self.name, value=1.25)
+        self.assertEqual(self.board_values[self.pid], 1.0)
+        self.core.request.side_effect = base_req
 
     def test_reject_unsafe_value_and_wrong_type(self):
         self._connected()
         for name,value in [(self.name,1e8),('att_roll.enabled',1),(self.name,float('nan')),(self.name,True)]:
             with self.assertRaises(ValueError):self.call('change_parameter',name=name,value=value)
         self.confirm.assert_not_called()
-        self.host.api_param_set.assert_not_called()

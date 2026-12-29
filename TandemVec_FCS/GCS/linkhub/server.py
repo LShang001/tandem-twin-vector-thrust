@@ -85,6 +85,9 @@ NO_WINDOW = 0x08000000 if sys.platform == 'win32' else 0
 # ---------- 配置 ----------
 _config_lock = threading.RLock()
 _link_lock = threading.Lock()
+from . import param_ops as PO  # noqa: E402
+from . import param_ops as PO  # noqa: E402
+from . import param_ops as PO  # noqa: E402
 
 
 def _config_path() -> Path:
@@ -308,9 +311,7 @@ def _param_value(frames, pid: int):
 
 
 def _read_param(pid: int, timeout: float = 0.8):
-    got = core.request_many(
-        [anocom.cmd_read_param_value(pid)], [anocom.FUNC_PARAM_WRITE_READ], timeout)
-    return _param_value(got.get(anocom.FUNC_PARAM_WRITE_READ, []), pid)
+    return PO.read_one(core, pid, timeout)
 
 
 # ---------- 基础 ----------
@@ -530,46 +531,38 @@ def api_param_get(pid: int):
     gate = _need('params') or _linked()
     if gate:
         return gate
-    val = _read_param(pid)
+    try:
+        name, meta, is_float = PO.param_meta(core, pid)
+    except PO.ParamError as exc:
+        return _err(str(exc), exc.status)
+    val = PO.read_one(core, pid)
     if val is None:
         return _err(f'参数 {pid} 读取超时', 504)
-    names = pm.expected_names()
-    name = names[pid] if pid < len(names) else f'#{pid}'
-    meta = pm.meta_for(name) or {}
     return {'ok': True, 'id': pid, 'name': name, 'value': val,
-            'is_float': pm.is_float_name(name),
+            'is_float': is_float,
             'group': meta.get('group', ''), 'unit': meta.get('unit', ''),
             'min': meta.get('min'), 'max': meta.get('max')}
 
 
 @app.post('/api/param/{pid}')
 def api_param_set(pid: int, req: ParamSetReq):
-    """@brief 写参数：先过包线再下发
+    """@brief 写参数：包线校验 → E2 身份核对 → 0xE1 写入 → 0xE0/0x02 独立读回
 
-    @note 固件侧只拒 NaN/Inf、不做范围校验，超范围值会真的写进 RAM 并立刻
-          生效（例如直接改掉控制权限），所以包线必须在上位机拦。
+    @note 固件 0xE1 只回 0x00 链路校验帧（且在业务校验之前发出），不能当作生效凭据；
+          必须独立读回参数值一致才报 ok=True。全程要求 2 秒内的上锁状态。
     """
     gate = _need('params') or _linked()
     if gate:
         return gate
-    names = pm.expected_names()
-    if pid < 0 or pid >= len(names):
-        return _err(f'参数 ID {pid} 不在参数表内（共 {len(names)} 条），未发送')
-    name = names[pid]
-    # 固件只拒 NaN/Inf；这里先拦，避免 JSON 里的非法数被当成某个值写下去
-    if not math.isfinite(req.value):
-        return _err(f'{name} 的写入值不是有限数，未发送')
-    meta = pm.meta_for(name) or {}
-    if 'min' in meta and 'max' in meta:
-        if req.value < meta['min'] or req.value > meta['max']:
-            return _err(
-                f'{name}={req.value} 超出包线 [{meta["min"]}, {meta["max"]}]，未发送')
-    is_float = req.is_float if req.is_float is not None else pm.is_float_name(name)
-    frame = anocom.cmd_write_param(pid, req.value, is_float)
-    got = core.request_many([frame], [anocom.FUNC_PARAM_WRITE_READ], 1.0)
-    readback = _param_value(got.get(anocom.FUNC_PARAM_WRITE_READ, []), pid)
-    return {'ok': readback is not None, 'id': pid, 'name': name,
-            'value': readback, 'requested': req.value}
+    try:
+        with _link_lock:
+            result = PO.set_param(core, pid, req.value, req.is_float)
+        return result
+    except PO.ParamError as exc:
+        body = _err(str(exc), exc.status)
+        payload = json.loads(body.body)
+        payload.update(exc.extra)
+        return JSONResponse(payload, status_code=exc.status)
 
 
 @app.get('/api/params/scan')
@@ -577,30 +570,14 @@ def api_param_scan(start: int = 0, end: int = -1, batch: int = 24):
     gate = _need('params') or _linked()
     if gate:
         return gate
-    names = pm.expected_names()
-    end = len(names) if end < 0 or end > len(names) else end
-    end = min(end, len(names))
-    out = {}
-    pid = start
-    while pid < end:
-        chunk = list(range(pid, min(pid + batch, end)))
-        frames = [anocom.cmd_read_param_value(i) for i in chunk]
-        got = core.request_many(frames, [anocom.FUNC_PARAM_WRITE_READ], 1.6,
-                                expect=len(chunk))
-        replies = got.get(anocom.FUNC_PARAM_WRITE_READ, [])
-        for i in chunk:
-            v = _param_value(replies, i)
-            if v is not None:
-                out[i] = v
-        pid += batch
-    items = []
-    for i in sorted(out):
-        name = names[i]
-        meta = pm.meta_for(name) or {}
-        items.append({'id': i, 'name': name, 'value': out[i],
-                      'group': meta.get('group', ''), 'unit': meta.get('unit', ''),
-                      'min': meta.get('min'), 'max': meta.get('max')})
-    return {'ok': True, 'read': len(items), 'requested': end - start, 'params': items}
+    try:
+        with _link_lock:
+            items = PO.scan(core, start, end, batch)
+        total_names = len(pm.expected_names())
+        req_n = max(0, (total_names if end < 0 or end > total_names else end) - max(0, start))
+        return {'ok': True, 'read': len(items), 'requested': req_n, 'params': items}
+    except PO.ParamError as exc:
+        return _err(str(exc), exc.status)
 
 
 @app.post('/api/params/restore')
@@ -608,8 +585,11 @@ def api_param_restore():
     gate = _need('params') or _linked()
     if gate:
         return gate
-    core.send_raw(anocom.cmd_param_restore_defaults())
-    return {'ok': True, 'note': '已发恢复默认请求'}
+    try:
+        with _link_lock:
+            return PO.restore_defaults(core)
+    except PO.ParamError as exc:
+        return _err(str(exc), exc.status)
 
 
 @app.post('/api/params/save')
@@ -617,8 +597,13 @@ def api_param_save():
     gate = _need('params') or _linked()
     if gate:
         return gate
-    core.send_raw(anocom.cmd_param_save())
-    return {'ok': True, 'note': '固件只回校验帧、不写 Flash；持久化请到诊断页 DBG 发 param save'}
+    try:
+        with _link_lock:
+            return PO.save_flash(core)
+    except PO.ParamError as exc:
+        return _err(str(exc), exc.status)
+    except (RuntimeError, OSError, ValueError) as exc:
+        return _err(f'参数保存到 Flash 失败: {exc}', 409)
 
 
 # ---------- 分析 ----------
@@ -1346,6 +1331,12 @@ def api_caps():
 
 
 # ---------- 原始帧 ----------
+def _is_param_mutation_frame(func: int, payload: bytes) -> bool:
+    if func == anocom.FUNC_PARAM_WRITE_READ:
+        return True
+    return func == anocom.FUNC_PARAM_CMD and bool(payload) and payload[0] == 0x10
+
+
 @app.post('/api/raw')
 def api_raw(req: RawReq):
     gate = _linked()
@@ -1355,6 +1346,10 @@ def api_raw(req: RawReq):
         data = bytes.fromhex(req.hex.replace(' ', ''))
     except ValueError:
         return _err('hex 格式错误')
+    frames, _ = anocom.extract_frames(data)
+    if any(_is_param_mutation_frame(f.func, f.payload) for f in frames) and not core._known_disarmed():
+        if core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
+            return _err('飞控当前已解锁，禁止通过原始帧写入或恢复参数', 409)
     return {'ok': True, 'sent': core.send_raw(data)}
 
 
@@ -1369,6 +1364,20 @@ def api_send(req: SendReq):
         payload = bytes.fromhex(req.payload_hex.replace(' ', '')) if req.payload_hex else b''
     except ValueError:
         return _err('payload_hex 格式错误')
+    if _is_param_mutation_frame(req.func, payload) and core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
+        return _err('飞控当前已解锁，禁止写入或恢复参数', 409)
+    if req.func == anocom.FUNC_PARAM_WRITE_READ:
+        try:
+            p = payload
+            if len(p) < 3:
+                return _err('参数写入帧长度不足（需 ID u16 + 值）')
+            pid = p[0] | (p[1] << 8)
+            _n, _m, isf = PO.param_meta(core, pid)
+            val = struct.unpack('<f', p[2:6])[0] if len(p) >= 6 and isf else p[2]
+            PO.validate_value(_n, _m, isf, val)
+            payload = anocom.cmd_write_param(pid, val, isf)[6:-2]
+        except PO.ParamError as exc:
+            return _err(str(exc), exc.status)
     frame = core.send_func(req.func, payload)
     return {'ok': True, 'frame': frame.hex(' ')}
 

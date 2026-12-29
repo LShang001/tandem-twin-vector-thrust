@@ -17,7 +17,7 @@ export default {
         <button data-act="scan40">读前 40 项</button>
         <button data-act="scanall">读全部</button>
         <button class="ghost" data-act="restore">恢复默认</button>
-        <button class="ghost" data-act="save">保存请求</button>
+        <button class="ghost" data-act="save">保存到 Flash</button>
         <span class="hint" data-k="st"></span>
       </div>
       <div class="table-wrap" style="max-height:calc(100% - 52px)">
@@ -54,7 +54,7 @@ export default {
           <td class="mono">${esc(fmt(v))}</td>
           <td class="mono hint">${esc(rangeText(p))}</td>
           <td><input type="number" step="any" value="${esc(draft)}" data-pid="${pid}" aria-label="${esc(p.name)} 新值">
-            <button data-set="${pid}">写</button>
+            <button data-set="${pid}" ${metaReadonly(p) ? 'disabled title="积分使能由运行期按模式自动接管，只读"' : ''}>写</button>
             <button class="ghost" data-get="${pid}" title="从飞控读回当前值">读</button></td></tr>`;
       }).join('');
       if (focused !== undefined) el.querySelector(`input[data-pid="${CSS.escape(focused)}"]`)?.focus();
@@ -62,6 +62,7 @@ export default {
     // 包线可能以字符串下发，统一转数字；null 或空串视为无包线
     const bound = (x) => (x === null || x === undefined || x === '' ? NaN : Number(x));
     const hasRange = (p) => Number.isFinite(bound(p.min)) && Number.isFinite(bound(p.max));
+    const metaReadonly = (p) => p.name.endsWith('.enabled');
     const rangeText = (p) => (hasRange(p) ? `[${p.min}, ${p.max}]` : '—');
 
     const scan = async (start, end) => {
@@ -100,12 +101,23 @@ export default {
         } else if (act === 'restore') {
           if (!await askConfirm('恢复出厂默认参数？当前 RAM 里的参数会被覆盖。',
             { okText: '恢复默认', danger: true })) return;
-          try { await ctx.api('/api/params/restore', { method: 'POST' }); ctx.toast('已发恢复默认请求'); }
+          try {
+            st.textContent = '正在恢复默认并读回…';
+            const d = await ctx.api('/api/params/restore', { method: 'POST' });
+            (d.sampled || []).forEach((x) => { values[x.id] = x.value; });
+            render();
+            st.textContent = '已在 RAM 恢复默认（未写 Flash）';
+            ctx.toast(d.note || '已恢复默认（RAM）');
+          }
           catch (e) { ctx.toast(e.message, 'err'); }
         } else if (act === 'save') {
+          if (!await askConfirm('将当前 RAM 参数写入飞控内部 Flash（bank2 扇区 0）？保存期间会短暂暂停遥测并擦写 Flash（约 1–4 秒），必须保持上锁和断动力。',
+            { okText: '写入 Flash', title: '保存参数到 Flash' })) return;
           try {
-            const d = await ctx.api('/api/params/save', { method: 'POST' });
-            ctx.toast(d.note || '已发送');
+            st.textContent = '正在写入内部 Flash 并做读回校验（约 1–4 秒）…';
+            const d = await ctx.api('/api/params/save', { method: 'POST', signal: AbortSignal.timeout(20000) });
+            st.textContent = d.persisted ? '已写入 Flash 并校验通过' : (d.reason || '未确认持久化');
+            ctx.toast(d.note || d.reason || (d.persisted ? '已持久化' : '未持久化'), d.persisted ? 'ok' : 'err');
           } catch (e) { ctx.toast(e.message, 'err'); }
         }
         return;
@@ -128,6 +140,10 @@ export default {
           input?.focus();
           return;
         }
+        if (meta.is_float === false && !Number.isInteger(value)) {
+          ctx.toast(`「${meta.name}」是整数参数，不能输入小数`, 'err');
+          return;
+        }
         const old = values[pid];
         const ok = await askConfirm(
           `写入参数「${meta.name}」：${old === undefined ? '（未读）' : fmt(old)} → ${value}。写入后下一拍生效。`,
@@ -136,10 +152,14 @@ export default {
         setBtn.disabled = true;
         try {
           const d = await ctx.api(`/api/param/${pid}`, { method: 'POST', body: { value } });
-          values[pid] = d.value;
-          delete drafts[pid];
+          if (d.value !== undefined && d.value !== null) values[pid] = d.value;
+          if (d.ok) delete drafts[pid];
           render();
-          ctx.toast(`参数 ${d.name} = ${d.value}（已读回确认）`);
+          if (d.ok && d.verified) ctx.toast(`参数 ${d.name} = ${d.value}（已写入 RAM 并独立读回确认）`);
+          else {
+            st.textContent = d.reason || '参数未确认生效';
+            ctx.toast(d.reason || '参数写入未通过读回校验', 'err');
+          }
         } catch (e) { ctx.toast('写入失败：' + e.message, 'err'); }
         finally { setBtn.disabled = false; }
         return;

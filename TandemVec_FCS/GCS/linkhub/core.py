@@ -124,6 +124,7 @@ class LinkCore:
 
         # 统计
         self._bytes_total = 0
+        self._uplink_blocked = 0
         self._frames_total = 0
         self._bad_total = 0
         self._pkt_total = 0
@@ -483,14 +484,19 @@ class LinkCore:
     def _cmd_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                data, _ = self._rx_sock.recvfrom(4096)
+                data, sender = self._rx_sock.recvfrom(4096)
             except socket.timeout:
                 continue
             except OSError as exc:
                 with self._lock:
                     self._last_error = f'回程接收告警: {exc}'
                 continue
-            if not data or self.protocol != 'anocom' or self._mode == 'dbg':
+            if (not data or self.protocol != 'anocom' or self._mode == 'dbg'
+                    or self._board_port is not None):
+                continue
+            if not self.uplink_frame_allowed(data, sender):
+                with self._lock:
+                    self._uplink_blocked += 1
                 continue
             try:
                 self.send_raw(data)
@@ -499,6 +505,56 @@ class LinkCore:
             except Exception as exc:
                 with self._lock:
                     self._last_error = f'回程写串口失败: {exc}'
+
+
+    def uplink_frame_allowed(self, data: bytes, sender) -> bool:
+        """@brief 校验 UDP 回程数据报是否允许写入串口
+
+        @param data  收到的完整 UDP 数据报
+        @param sender (ip, port) 来源地址
+        @return True = 允许透传；False = 丢弃并计入 uplink_blocked
+        """
+        host = str(sender[0]) if isinstance(sender, (tuple, list)) and sender else ''
+        is_local = host.startswith('127.')
+        frames, consumed = anocom.extract_frames(data)
+        tail = data[consumed:]
+        for f in frames:
+            if not f.valid:
+                return False
+            if f.func == anocom.FUNC_PARAM_WRITE_READ:
+                if not is_local or not self._known_disarmed():
+                    return False
+            if f.func == anocom.FUNC_PARAM_CMD:
+                if not f.payload or f.payload[0] == 0x10:
+                    return False
+                if not is_local and f.payload[0] != 0x00 and f.payload[0] not in (0x01, 0x02, 0x03):
+                    return False
+        if tail:
+            if not is_local or not tail.endswith(b'\n') or not all(32 <= b < 127 or b in (9, 10, 13) for b in tail):
+                return False
+            if self._uplink_text_blocked(tail):
+                return False
+        return True
+
+    @staticmethod
+    def _uplink_text_blocked(tail: bytes) -> bool:
+        for line in tail.decode('ascii', 'ignore').lower().splitlines():
+            parts = line.strip().split()
+            if parts and parts[0] == 'param' and len(parts) > 1 and parts[1] in ('set', 'save', 'load', 'erase'):
+                return True
+            if parts and parts[0] in ('reset', 'hil'):
+                return True
+        return False
+
+    def _known_disarmed(self) -> bool:
+        """最近 2 秒内 0x06 帧确认上锁才返回 True。"""
+        with self._lock:
+            mode = self._latest.get(int(anocom.FUNC_FLIGHT_MODE))
+            stamp = self._func_rx.get(int(anocom.FUNC_FLIGHT_MODE), 0.0)
+        if not mode or not stamp:
+            return False
+        age = time.time() - stamp
+        return 0.0 <= age < 2.0 and mode.get('unlocked') is False
 
     # ---------- 历史采样 ----------
     def _hist_loop(self) -> None:
@@ -602,9 +658,16 @@ class LinkCore:
             if dec:
                 self._func_rx[f.func] = now
                 self._latest[f.func] = dec
-            # 唤醒参数请求（持续收集，批量读参数时要收多帧）
+            # 唤醒参数请求（持续收集，批量读参数时要收多帧）；match 在入队时过滤，隔离并发请求
             for w in self._waiters:
                 if w['func'] == f.func:
+                    predicate = w.get('match')
+                    if predicate is not None:
+                        try:
+                            if not predicate(f.payload):
+                                continue
+                        except Exception:
+                            continue
                     w['frames'].append(f)
                     w['hit'] = True
                     w['event'].set()
@@ -1133,6 +1196,7 @@ class LinkCore:
                 'fps_avg': round(frames / uptime, 1) if uptime > 1 else 0.0,
                 'pkts_total': self._pkt_total,
                 'cmd_written': self._cmd_written,
+                'uplink_blocked': self._uplink_blocked,
                 'last_rx_age_ms': round(now * 1000.0 - self._last_rx_ms, 1) if self._last_rx_ms else None,
                 'last_error': self._last_error,
                 'link_state': ('reconnecting' if self._link_state == 'reconnecting'
@@ -1208,33 +1272,41 @@ class LinkCore:
         return frame
 
     def request(self, frame: bytes, want_func: int, timeout: float = 1.0, match=None):
-        """@brief 发一帧并等待指定功能码的回应
-
-        @param frame     要发送的完整帧
-        @param want_func 期待的回帧功能码
-        @param match     可选：payload 前缀匹配函数 (payload) -> bool
-        @return anocom.Frame 或 None（超时）
-        """
-        got = self.request_many([frame], [want_func], timeout)
+        """@brief 发一帧并等待指定功能码（且满足 match）的回应"""
+        got = self.request_many([frame], [want_func], timeout, match=match)
         frames = got.get(want_func, [])
-        if match:
-            frames = [f for f in frames if match(f.payload)]
         return frames[0] if frames else None
 
     def request_many(self, frames: list[bytes], funcs: list[int],
-                     timeout: float = 1.0, expect: int | None = None) -> dict[int, list]:
-        """@brief 连发多帧并收集多个功能码的回应（参数批量读用）
+                     timeout: float = 1.0, expect: int | None = None, match=None) -> dict[int, list]:
+        """@brief 连发多帧并收集匹配回应（参数批量读用）
 
         @param frames 要依次发送的完整帧
         @param funcs  期待的回应功能码列表
         @param expect 期望收到的回帧总数；None 表示收到任一帧即可返回
-        @return {func: [Frame, ...]}；超时未到的功能码对应空列表
+        @param match  可选的 payload 过滤函数，在收帧线程入队时即执行，隔离并发请求
+        @return {func: [Frame, ...]}
         """
         if self.protocol != 'anocom':
             raise RuntimeError('当前串口使用 MAVLink，请通过 MAVLink 地面站操作')
+        frames = list(frames)
+        predicates = {}
+        if match is not None:
+            predicates = {func: match for func in funcs}
+        elif frames and list(funcs) == [anocom.FUNC_PARAM_WRITE_READ]:
+            # 批量读参数时按请求帧 ID 精确匹配，避免其它请求的迟到值帧触发提前退出
+            wanted_ids = set()
+            for f in frames:
+                if len(f) >= 14 and f[3] == anocom.FUNC_PARAM_CMD and f[6] == 0x02:
+                    wanted_ids.add(f[7] | (f[8] << 8))
+            if wanted_ids and len(wanted_ids) == len(frames):
+                predicates[anocom.FUNC_PARAM_WRITE_READ] = (
+                    lambda p, ids=frozenset(wanted_ids): len(p) >= 2 and (p[0] | (p[1] << 8)) in ids)
+
         waiters = []
         for func in funcs:
-            w = {'func': func, 'frames': [], 'hit': False,
+            pred = predicates.get(func)
+            w = {'func': func, 'frames': [], 'hit': False, 'match': pred,
                  'event': threading.Event()}
             waiters.append(w)
         with self._lock:
@@ -1242,18 +1314,23 @@ class LinkCore:
         try:
             for frame in frames:
                 self.send_raw(frame)
-            deadline = time.time() + timeout
-            while time.time() < deadline:
+            deadline = time.monotonic() + max(0.0, float(timeout))
+            while True:
                 with self._lock:
                     got = sum(len(w['frames']) for w in waiters)
-                if expect is not None:
-                    if got >= expect:
-                        break
-                elif got > 0:
+                if expect is not None and got >= expect:
                     break
-                time.sleep(0.01)
+                if expect is None and got > 0:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.005, remaining))
             with self._lock:
-                return {w['func']: list(w['frames']) for w in waiters}
+                out = {}
+                for w in waiters:
+                    out.setdefault(w['func'], []).extend(w['frames'])
+                return out
         finally:
             with self._lock:
                 for w in waiters:

@@ -192,6 +192,15 @@ run_one "$NROOT/test_host/test_mavlink_rc.cpp"          mavrc "-I$NROOT/test_hos
 # 机载链 MAVLink 帧语义（include/OnboardMavProtocol.h 纯函数层，不依赖 Arduino/串口）
 run_one "$NROOT/test_host/test_onboard_mavlink.cpp"     omav  "-I$NROOT/lib/MAVLink" ""
 
+if [ "${SKIP_FULLSTACK_PARAM_GATE:-0}" != "1" ]; then
+  echo "---- 编译并运行 apg（ano_params 解锁门禁，全链路源码）----"
+  if ! bash "$NROOT/test_host/fw_sil/fullstack/build_and_run_param_gate.sh"; then
+    echo "[RUN FAIL] apg"
+    fail=1
+  fi
+  echo
+fi
+
 # FPV 摇杆曲线 RcCurve（include/RcCurve.h，纯平台无关——expo 中心压低/super 边缘
 # 双曲放大/rc_rate 线性缩放/死区/限幅/极点保护，Betaflight 三参数模型）：
 run_one "$NROOT/test_host/test_rc_curve.cpp"            rc  ""
