@@ -1,0 +1,44 @@
+/* 任务飞行独立布局。图纸正交等比例，在窄屏将控制与平面相邻。 */
+body:has(.mission) #watchStrip{display:none!important}
+.content:has(>.mission){display:block;container-type:inline-size}
+.mission{max-width:1760px;margin:auto;min-width:0;--msoft:color-mix(in srgb,var(--cyan) 10%,var(--card));font-size:14px}
+.mission section{background:var(--card);border:1px solid var(--line-2);border-radius:14px;overflow:hidden;min-width:0}
+.mission [hidden]{display:none!important}
+.ms-heading,.ms-bar,.ms-actions,.ms-legend,.ms-scrub{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ms-heading,.ms-bar{justify-content:space-between}.ms-heading{margin:0 0 16px}.ms-heading h2{margin:0 0 4px;font-size:21px}
+.mission .ms-heading span,.ms-note,.ms-bar>span,.mission small,.ms-coords,.ms-log li,.ms-scrub,.ms-control [role=status]{color:var(--muted);font-size:13px;line-height:1.55}
+.ms-grid{display:grid;grid-template-columns:minmax(0,1fr) clamp(395px,36%,505px);gap:14px;align-items:start}
+.ms-main,.ms-rail{min-width:0;display:grid;gap:12px}.ms-main{position:sticky;top:0}
+.mission .ms-bar{padding:12px 16px;min-height:48px;border-bottom:1px solid var(--line)}.mission b{font-size:15px}
+.mission button{font-size:13px;min-height:32px;padding:6px 12px;white-space:nowrap;touch-action:manipulation}
+.mission button[aria-pressed=true],.ms-pad button:active{background:var(--msoft);color:var(--cyan);border-color:var(--cyan)}
+.mission canvas{display:block;width:100%;height:clamp(315px,calc(100dvh - 455px),700px)}
+.ms-chart canvas{touch-action:none;cursor:crosshair;background:var(--card-2)}.mission-active .ms-chart canvas{cursor:default}
+.ms-legend{font-size:12px;gap:16px}.ms-chart .ms-legend{padding:11px 16px;border-top:1px solid var(--line)}
+.ms-legend span:not(.ms-note):before{content:'';display:inline-block;width:13px;height:3px;vertical-align:middle;background:currentColor;border-radius:1px;margin-right:6px}
+.ms-note{margin-left:auto}.ms-cyan,.ms-control [data-m=phase]{color:var(--cyan)}.ms-blue{color:var(--blue)}.ms-amber,.ms-control .real{color:var(--warn)}
+.mission .ms-profile canvas{height:112px}.ms-scrub{padding:4px 16px 12px;gap:12px}.ms-scrub input{flex:1;min-width:74px;width:auto;accent-color:var(--cyan)}.ms-scrub output{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.ms-control,.ms-editor,.ms-log{padding:0 14px 12px}.mission .ms-rail .ms-bar{margin:0 -14px 12px}
+.ms-control .ms-bar span{margin-left:auto}.ms-connect,.ms-controls{display:grid;grid-template-columns:1.45fr 1fr 1fr;gap:8px}
+.mission .ms-controls button{min-height:38px}.mission .ms-danger{color:var(--bad);background:color-mix(in srgb,var(--bad) 9%,var(--card));border-color:color-mix(in srgb,var(--bad) 42%,var(--line-2))}
+.ms-coords{padding:8px 12px;margin:10px 0;background:var(--card-2);border:1px solid var(--line);border-radius:9px}
+.ms-coords>div{display:flex;justify-content:space-between;gap:4px}.ms-coords output{color:var(--text);white-space:pre;font:600 14px/1.6 var(--mono)}.ms-control [role=status]{padding:9px 0;min-height:36px}
+.ms-control details{border-top:1px solid var(--line);font-size:13px;padding:8px 0 3px}.ms-control summary{cursor:pointer}.ms-control details small{display:block;margin-top:6px}
+.ms-pad{display:grid;grid-template-columns:repeat(3,1fr) .15fr 1fr;gap:6px;margin:10px 0}
+.ms-pad button{touch-action:none;user-select:none;min-height:41px}.ms-pad button:first-child{grid-area:1/2}.ms-pad button:nth-child(2){grid-area:2/1}.ms-pad button:nth-child(3){grid-area:2/2}.ms-pad button:nth-child(4){grid-area:2/3}.ms-pad button:nth-child(5){grid-area:1/5}.ms-pad button:nth-child(6){grid-area:2/5}
+.ms-editor label{display:flex;align-items:center;gap:6px;font-size:13px}.ms-editor input[type=checkbox]{accent-color:var(--cyan);width:16px;height:16px}
+.ms-metrics{color:var(--cyan);background:var(--msoft);font-size:13px;line-height:1.6;padding:7px 10px;border-radius:7px;margin-bottom:10px}.ms-metrics.invalid{color:var(--warn);background:var(--chip)}
+.ms-line{display:grid;grid-template-columns:22px repeat(5,minmax(0,1fr)) 27px;gap:4px;align-items:center;font-size:12px;text-align:center;color:var(--muted);margin:5px 0}
+.ms-line.zones{grid-template-columns:22px repeat(3,minmax(0,1fr)) 27px}
+.mission .ms-line input{appearance:textfield;min-width:0;width:100%;text-align:center;padding:6px 1px;font:14px var(--mono);height:33px}
+.ms-line input::-webkit-inner-spin-button,.ms-line input::-webkit-outer-spin-button{appearance:none;margin:0}
+.mission .ms-line button{padding:0;font-size:16px;min-width:0}.ms-editor .ms-actions{margin:10px 0}.ms-log ol{padding:0;margin:0;max-height:112px;overflow:auto;list-style:none;font-family:var(--mono)}
+@container (max-width:890px){.ms-grid{display:flex;flex-direction:column}.ms-rail,.ms-main{display:contents}.ms-rail>section,.ms-main>section{width:100%}.ms-chart{order:1}.ms-control{order:2}.ms-editor{order:3}.ms-profile{order:4}.ms-log{order:5}.ms-chart canvas{height:clamp(265px,44dvh,415px)}}
+@container (max-width:490px){.mission .ms-bar{padding:10px 12px;gap:6px}.mission button{padding:6px 8px;min-height:36px}.mission .ms-line button{padding:0}.mission .ms-connect,.mission .ms-controls,.ms-actions,.ms-legend{gap:5px}.mission .ms-heading h2{font-size:18px}.ms-coords output{font-size:12px}.ms-line{grid-template-columns:14px repeat(5,minmax(0,1fr)) 24px;gap:3px}.mission .ms-line input{font-size:12px}.ms-legend{justify-content:space-between}.ms-note{margin-left:0}.ms-heading{margin-bottom:10px}.ms-scrub output{font-size:12px}.mission .ms-chart .ms-bar{justify-content:flex-start}}
+
+.mission [data-m=mode],.mission [data-m=phase]{white-space:nowrap}
+.ms-rail .ms-control{position:relative}
+.ms-live-label{font-weight:600;color:var(--cyan);font-size:13px}
+.ms-live-label.real{color:var(--warn)}
+.ms-legend span.ms-live-label:before{display:none}
+@container (max-width:890px){.mission-active .ms-heading{display:none}.mission-active .ms-chart canvas{height:clamp(180px,32dvh,340px)}.mission-active .ms-legend .ms-note{display:none}.mission-active .ms-chart .ms-bar{padding:7px 12px;min-height:36px}.mission-active .ms-chart .ms-actions button:disabled{display:none}.mission-active .ms-connect{display:none}}

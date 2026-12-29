@@ -1,0 +1,198 @@
+/** @file mission.js
+ * @module LinkHub/任务飞行
+ * @brief 航点、禁入区、参考剖面与手动、自动飞行控制。文件只含规划输入，不保存授权和飞控连接。
+ * @frame NED 垂向取反，北、东、上相对 CH10 授权点
+ * @units m、s、m/s
+ * @ref PROTOCOL-001
+ */
+import {api,toast,esc} from '../core.js';
+import {RouteMap,profile,preview} from '../mission-map.js';
+import {session} from '../mission-session.js';
+
+const point=(n,e,up=0)=>({n,e,up,speed:.75,hold:.5});
+const demo=()=>({points:[point(3,0,.5),point(3,3),point(0,0)],zones:[],detour:true});
+const key='linkhub.local-mission.v1';
+const action=(k,t,cl='')=>`<button type="button" class="${cl}" data-m="${k}">${t}</button>`;
+const jog=(i,txt)=>`<button type="button" data-dir="${i}" aria-label="向${txt}微调">${txt}</button>`;
+const check=spec=>api('/api/mission/plan',{method:'POST',body:spec});
+const empty=()=>({points:[],zones:[],detour:true});
+function download(name,text,type){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+function readFile(text){
+  const {format,points,zones,detour}=JSON.parse(text);
+  if(format!=='unignc.local.v1'||!Array.isArray(points)||!Array.isArray(zones)||typeof detour!=='boolean'||
+      points.length>12||zones.length>4)throw new Error('请选择 LinkHub 局部航线 v1 文件');
+  function fields(list,keys){return list.map(p=>Object.fromEntries(keys.map(k=>{
+    if(!Number.isFinite(p?.[k])||Math.abs(p[k])>1000)throw new Error('航线参数有误');return [k,p[k]];
+  })));}
+  return {points:fields(points,['n','e','up','speed','hold']),zones:fields(zones,['n','e','radius']),detour};
+}
+export function render(container){
+  const root=document.createElement('div');root.className='mission';container.append(root);
+  root.innerHTML=`<header class="ms-heading"><div><h2>任务飞行</h2><span>局部坐标 · 北 / 东 / 上，单位米 · 以授权时的悬停点为原点</span></div>
+    <div class="ms-actions">${action('demo','示例航线')}${action('load','导入')}${action('save','导出航线')}<input data-m="file" type="file" accept=".json" hidden></div></header>
+    <div class="ms-grid"><div class="ms-main">
+      <section class="ms-chart"><div class="ms-bar"><b>航线平面</b><span class="ms-live-label" data-m="source"></span><div class="ms-actions">${action('points','＋ 航点')}${action('zones','＋ 禁入区')}${action('fit','适配')}${action('clear','清空')}</div></div>
+        <canvas data-m="map" aria-label="北向上、东向右的航点与禁入区平面图"></canvas>
+        <div class="ms-legend"><span class="ms-cyan">规划</span><span class="ms-blue">导航估计</span><span class="ms-amber">仿真真值</span><span class="ms-note" data-m="hint"></span></div>
+      </section>
+      <section class="ms-profile"><div class="ms-bar"><b>参考剖面</b><div class="ms-legend"><span class="ms-cyan">高度差 m</span><span class="ms-amber">速度 m/s</span></div></div>
+        <canvas data-m="profile" aria-label="名义高度差和速度随时间变化"></canvas>
+        <div class="ms-scrub"><input type="range" data-m="seek" min="0" value="0" step="0.01" aria-label="预览航线时间"><output data-m="cursor"></output></div>
+      </section>
+    </div><div class="ms-rail">
+      <section class="ms-control"><div class="ms-bar"><b data-m="mode"></b><strong data-m="phase"></strong><span data-m="progress"></span></div>
+       <div class="ms-connect">${action('simulate','启动共轴仿真','primary')}${action('connect','接入实机')}${action('disconnect','断开')}</div>
+       <div class="ms-coords"><div>导航估计 <output data-m="actual"></output></div><div>位置目标 <output data-m="goal"></output></div><div data-m="truthRow">仿真真值 <output data-m="truth"></output></div></div>
+       <div class="ms-controls">${action('start','执行航线','primary')}${action('pause','暂停')}${action('stop','退出任务','ms-danger')}</div>
+       <div data-m="message" role="status">仿真在 10 m 定点悬停后交给你操作，不连接实机。</div>
+       <details data-m="manual"><summary>手动微调 · 按住移动，松开保持</summary><div class="ms-pad">${jog(1,'北')}${jog(4,'西')}${jog(2,'南')}${jog(3,'东')}${jog(5,'上')}${jog(6,'下')}</div>
+       <small>水平 0.5 m/s，上下 0.3 m/s。手动单独授权，有禁入区时禁用。离开页面或失焦将交还控制。</small></details>
+       <details><summary>实机授权和接管条件</summary><small>仅支持 UART6 AnoCom 实验固件。飞手已建立定点悬停，保持四杆居中、角度模式和有效定位。CH10 先低位至少 0.3 秒，再切至高位。动杆或撤销 CH10 可接管。退出任务后由原飞行模式继续控制，不会自动降落。仅限受控链路，尚未飞行验证。</small></details>
+      </section>
+      <section class="ms-editor"><div class="ms-bar"><b>航点编排</b><label><input type="checkbox" data-m="detour"> 自动绕行</label></div>
+       <div class="ms-metrics" data-m="metrics"></div>
+       <div data-m="table"></div><div class="ms-actions">${action('add','＋ 增加一行')}${action('home','回到原点')}${action('undo','撤销')}</div>
+       <div data-m="zonesTable"></div><small>最多 12 个执行点，4 个禁入圆。规划留 2 m 余量。参考时长含驻留，飞控落后时会自动放慢。静态绕行不能保证实际净距。</small>
+      </section>
+      <section class="ms-log"><div class="ms-bar"><b>执行记录</b>${action('log','导出轨迹 CSV')}</div><ol data-m="events"></ol></section>
+    </div></div>`;
+  const $=k=>root.querySelector('[data-m="'+k+'"]');
+  const map=new RouteMap($('map'));
+  let spec=demo(),plan=null,rev=0,selection=-1,tool='points',cursor=0,drag=null,live=null,track=[],before=[],closed=false;
+  try{const file=localStorage.getItem(key);if(file)spec=readFile(file);}catch{}
+  const serialized=()=>JSON.stringify({format:'unignc.local.v1',...spec},null,2);
+  const flight=session(root,()=>({valid:!!plan,spec,plan}),receive);
+  function receive(s,running){
+    if(s){
+      if(!live || (s.phase===1&&live.phase!==1 &&live.phase!==0)){
+        map.fit(spec,plan);
+        track=[];$('events').replaceChildren();cursor=0;$('seek').value=0;paintProfile();
+      }
+      if(s.phase===5 && live?.phase!==5){map.n=map.e=0;map.extent=3;}
+      if(s.phase!==live?.phase||s.index!==live?.index){
+        const li=document.createElement('li');li.textContent=`${(s.stamp/1000).toFixed(2)} s　${$('phase').textContent}　${$('progress').textContent}`;
+        $('events').prepend(li);
+      }
+      if(s.phase>=1)track.push(s);
+      if(track.length>6000)track.shift();
+      const extent=Math.max(...[s.position,s.target,s.truth].filter(Boolean)
+        .flatMap(([n,e])=>[Math.abs(n-map.n),Math.abs(e-map.e)]));
+      if(extent>map.extent*.92)map.extent=Math.min(40,extent*1.35);
+    }
+    if(running && !root.classList.contains('ms-flying') && !s?.truth && s?.count)root.scrollIntoView({block:'start'});
+    root.classList.toggle('ms-flying',running);
+    live=s;$('log').disabled=!track.length;
+    for(const b of root.querySelectorAll('.ms-editor input,.ms-editor button,[data-m=demo],[data-m=load],[data-m=clear],[data-m=points],[data-m=zones]'))b.disabled=running;
+    $('undo').disabled=running||!before.length;
+    $('add').disabled=$('home').disabled=running||spec.points.length>=12;
+    draw();
+  }
+  function draw(){if(live?.phase===5)map.paint(empty(),null,track,live,0,-1);
+    else map.paint(spec,plan,track,live,cursor,selection);}
+  function paintProfile(){
+    profile($('profile'),plan,cursor);$('seek').disabled=!plan;
+    if(!plan){$('cursor').textContent='等待规划';return;}
+    const p=preview(plan,cursor);
+    $('cursor').textContent=`${cursor.toFixed(1)} s · ${p.up.toFixed(2)} m · ${p.v.toFixed(2)} m/s`;
+  }
+  function rebuild(){
+    $('detour').checked=spec.detour;
+    for(const kind of ['points','zones']){
+      const points=kind==='points',data=spec[kind],fields=points?['n','e','up','speed','hold']:['n','e','radius'];
+      const names=points?['北 m','东 m','上 m','m/s','留 s']:['北 m','东 m','半径 m'];
+      const header=`<div class="ms-line ${kind}"><span>#</span>${names.map(n=>'<span>'+n+'</span>').join('')}<span></span></div>`;
+      const rows=data.map((p,i)=>`<div class="ms-line ${kind}" data-i="${i}" data-type="${kind}"><span>${points?i+1:'Z'+(i+1)}</span>${fields.map((k,m)=>
+        `<input type="number" aria-label="${points?'航点':'禁入区'}${i+1} ${names[m]}" step="${k==='hold'?.1:.01}" value="${esc(String(p[k]))}" data-field="${k}">`).join('')}<button title="删除" aria-label="删除${points?'航点':'禁入区'}${i+1}">×</button></div>`).join('');
+      $(points?'table':'zonesTable').innerHTML=data.length?header+rows:'';
+    }
+    $('undo').disabled=!before.length;
+    $('add').disabled=$('home').disabled=spec.points.length>=12;
+  }
+  function backup(){before.push(structuredClone(spec));if(before.length>40)before.shift();}
+  async function replan(fit=false){
+    const version=++rev;plan=null;selection=-1;cursor=0;$('seek').value=0;
+    if(!flight.active())live=null;
+    flight.paint();$('metrics').textContent='规划中…';draw();paintProfile();
+    const warn=text=>{$('metrics').classList.add('invalid');$('metrics').textContent=text;};
+    if(!spec.points.length){
+      try{localStorage.setItem(key,serialized());}catch{}
+      warn('点击平面图添加第一个航点');return;
+    }
+    try{
+      const result=await check(spec);if(closed||rev!==version)return;
+      plan=result;$('metrics').classList.remove('invalid');
+      $('metrics').textContent=`${result.route.length} 个执行点 · 绕行 ${result.route.length-spec.points.length} 点 · ${result.length} m · 名义 ${result.seconds.toFixed(1)} s`;
+      if(fit)map.fit(spec,plan);
+      $('seek').max=plan.seconds;try{localStorage.setItem(key,serialized());}catch{}
+    }catch(e){if(rev===version)warn(e.message);}
+    if(rev===version){draw();paintProfile();flight.paint();}
+  }
+  function edit(change,fit=false){if(flight.active())return;backup();change();rebuild();void replan(fit);}
+  function choose(kind){
+    tool=kind;for(const k of ['points','zones'])$(k).setAttribute('aria-pressed',String(kind===k));
+    $('hint').textContent=kind==='points'?'点击加点 · 拖动修改 · 滚轮缩放':'点击放置禁入圆 · 拖动圆心';
+  }
+  for(const type of ['points','zones'])$(type).onclick=()=>choose(type);
+  $('fit').onclick=()=>{map.fit(spec,plan);draw();};
+  $('clear').onclick=()=>edit(()=>{spec=empty();choose('points');});
+  $('demo').onclick=()=>edit(()=>{spec=demo();choose('points');},true);
+  $('undo').onclick=()=>{if(before.length&&!flight.active()){spec=before.pop();rebuild();void replan(true);}};
+  $('add').onclick=()=>edit(()=>spec.points.push(point((spec.points.at(-1)?.n||0)+1,spec.points.at(-1)?.e||0)),true);
+  $('home').onclick=()=>edit(()=>spec.points.push(point(0,0)),true);
+  $('detour').onchange=()=>edit(()=>{spec.detour=$('detour').checked;},true);
+  $('seek').oninput=()=>{cursor=Number($('seek').value);draw();paintProfile();};
+  for(const target of [$('table'),$('zonesTable')]){
+    target.onclick=ev=>{
+      const row=ev.target.closest('[data-i]');if(!row)return;
+      const i=Number(row.dataset.i);
+      if(ev.target.tagName==='BUTTON')edit(()=>spec[row.dataset.type].splice(i,1));
+      else {selection=row.dataset.type==='points'?i:-1;draw();}
+    };
+    target.oninput=ev=>{
+      const row=ev.target.closest('[data-i]');if(!row||flight.active())return;
+      const v=ev.target.valueAsNumber;backup();$('undo').disabled=false;
+      spec[row.dataset.type][row.dataset.i][ev.target.dataset.field]=Number.isFinite(v)&&Math.abs(v)<=1000?v:null;
+      void replan(true);
+    };
+  }
+  const cv=$('map');
+  cv.onwheel=e=>{e.preventDefault();map.extent=Math.min(45,Math.max(1.5,map.extent*Math.exp(Math.sign(e.deltaY)*.14)));draw();};
+  cv.onpointerdown=ev=>{
+    if(!ev.isPrimary||ev.button!==0||flight.active())return;
+    const p=map.location(ev),i=spec[tool].findIndex(q=>Math.hypot(q.n-p.n,q.e-p.e)*map.scale<17);
+    if(i<0&&spec[tool].length>=(tool==='points'?12:4)){toast('已达到数量上限');return;}
+    backup();cv.setPointerCapture(ev.pointerId);
+    if(i<0)spec[tool].push(tool==='points'?point(p.n,p.e):{...p,radius:1});
+    drag={id:ev.pointerId,i:i<0?spec[tool].length-1:i,kind:tool};selection=tool==='points'?drag.i:-1;
+    rev++;plan=null;flight.paint();draw();
+  };
+  cv.onpointermove=ev=>{
+    if(drag?.id!==ev.pointerId||flight.active())return;
+    Object.assign(spec[drag.kind][drag.i],map.location(ev));draw();
+  };
+  cv.onpointerup=cv.onpointercancel=cv.onlostpointercapture=ev=>{
+    if(drag?.id!==ev.pointerId)return;drag=null;rebuild();void replan();
+  };
+  $('load').onclick=()=>$('file').click();
+  $('file').onchange=async()=>{
+    const file=$('file').files[0];$('file').value='';if(!file)return;
+    try{
+      if(file.size>32768)throw new Error('文件超过 32 KiB');
+      const next=readFile(await file.text());await check(next);if(!closed)edit(()=>{spec=next;},true);
+    }catch(e){toast(e.message,'bad');}
+  };
+  $('save').onclick=()=>{if(plan)download('LinkHub-route.json',serialized(),'application/json');else toast('请先通过规划检查');};
+  $('log').onclick=()=>{
+    const rows=['t_ms,phase,reason,index,n_m,e_m,up_m,target_n_m,target_e_m,target_up_m,truth_n_m,truth_e_m,truth_up_m'];
+    for(const s of track)rows.push([s.stamp,s.phase,s.reason,s.index,...s.position,...s.target,...(s.truth||[null,null,null])].join(','));
+    download('LinkHub-'+(track[0]?.truth?'SIL':'UART6')+'-track.csv',rows.join('\n'),'text/csv');
+  };
+  const refresh=()=>{draw();paintProfile();};
+  const resized=new ResizeObserver(refresh);resized.observe(cv);resized.observe($('profile'));
+  window.addEventListener('theme',refresh);
+  choose('points');rebuild();$('log').disabled=true;map.fit(spec);void replan(true);
+  return ()=>{closed=true;flight.dispose();resized.disconnect();window.removeEventListener('theme',refresh);};
+}
