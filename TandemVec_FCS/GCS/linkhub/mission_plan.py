@@ -70,8 +70,8 @@ def plan(spec: dict) -> dict:
     if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour'}:
         raise ValueError('航线字段不受支持')
     points, obstacles, detour = spec.get('points'), spec.get('zones', []), spec.get('detour', True)
-    if type(points) is not list or not 1 <= len(points) <= 12:
-        raise ValueError('需要 1 至 12 个航点')
+    if type(points) is not list or not 1 <= len(points) <= 128:
+        raise ValueError('需要 1 至 128 个航点')
     if type(obstacles) is not list or len(obstacles) > 4 or type(detour) is not bool:
         raise ValueError('最多 4 个圆形禁入区，绕行开关须为布尔值')
     zones = []
@@ -107,10 +107,10 @@ def plan(spec: dict) -> dict:
             duration += secs + wait + .5
             last = n, e, u
         start = end
-        if len(route) > 12:
-            raise ValueError('自动绕行后超过 12 个执行点，请拆分航线')
-    if duration > 180:
-        raise ValueError('预计用时超过 180 秒，请拆分航线')
+        if len(route) > 128:
+            raise ValueError('自动绕行后超过 128 个执行点，请拆分航线')
+    if duration > 600:
+        raise ValueError('预计用时超过 600 秒，请拆分航线')
     return dict(route=route, zones=[dict(n=n, e=e, radius=r) for n, e, r in zones],
                 length=round(length, 2), seconds=round(duration, 3))
 

@@ -416,10 +416,12 @@ def decode_device_info(p: bytes) -> dict:
 
 def reserved_mission_bytes(data: bytes) -> bool:
     """禁止旁路发送任务帧或拆分头；对已完成的正常帧跳过整个载荷。"""
+    if bytes((FRAME_HEAD, 0xfe, LOCAL_ADDR)) in data:
+        return True
     prefix = bytes((FRAME_HEAD, LOCAL_ADDR, GND_ADDR))
     offset = 0
     while (i := data.find(prefix, offset)) >= 0:
-        if len(data) < i + 6 or data[i + 3] in (FUNC_MISSION, FUNC_MISSION_STATUS):
+        if len(data) < i + 6 or data[i + 3] in (FUNC_MISSION, FUNC_MISSION_STATUS, 0x61):
             return True
         offset = i + 8 + int.from_bytes(data[i + 4:i + 6], 'little')
         if offset > len(data) or offset > i + 264:
@@ -438,7 +440,7 @@ def mission_reply(p: bytes) -> dict:
     if len(p) != 37 or binascii.crc_hqx(p[:35], 0xffff) != int.from_bytes(p[35:], 'little'):
         return {}
     version, op, result, phase, echo, stamp, key, seq, reason, index, count, *xyz = struct.unpack('<BBBBIIIIBBB6h', p[:35])
-    if (version != 1 or op > 6 or phase > 7 or result > 5 or reason > 13 or count > 12 or
+    if (version != 1 or op > 9 or phase > 7 or result > 5 or reason > 13 or count > 128 or
             index >= max(1, count) or bool(key) != (1 <= phase <= 5)):
         return {}
     coords = [c / 100 if c != -32768 else None for c in xyz]

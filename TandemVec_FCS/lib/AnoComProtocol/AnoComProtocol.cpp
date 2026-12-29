@@ -183,7 +183,7 @@ void AnoComProtocol::receiveData()
 
         // 2026-12-29：长度高字节到达时立即校验上限。若电台干扰把长度字节冲成 >256，
         // 原实现会卡在残帧里等满 264B 或 100ms 断流超时，期间吞掉所有 DBG 文本命令。
-        if (_rxIndex == 6 && (data & 0xFF) > 1 && (_rxBuffer[4] + (_rxBuffer[5] << 8)) > ANO_MAX_DATA_LEN)
+        if (_rxIndex == 6 && (_rxBuffer[4] + (_rxBuffer[5] << 8)) > ANO_MAX_DATA_LEN)
         {
             _rxIndex = 0;
             continue;
@@ -243,8 +243,10 @@ void AnoComProtocol::parseData(uint8_t *data, uint16_t len)
     // 数据解析
     uint8_t funcCode = data[3];
 #ifdef BFS_LINKHUB_MISSION
-    // LinkHub 沿用本项目地面站封装 AB 05 FF。不同地址的 F6 不交给任务回调。
-    if (funcCode == 0xF6 && (data[1] != ANO_LOCAL_ADDR || data[2] != ANO_GND_STATION_ADDR)) return;
+    // 兼容手册 FE→05 定址与项目已有 05→FF 帧。使用独立地址的其它设备不参与。
+    if ((funcCode==0xF6 || funcCode==0x60 || funcCode==0x61) &&
+        !(data[1]==0xFE && data[2]==ANO_LOCAL_ADDR) &&
+        !(data[1]==ANO_LOCAL_ADDR && data[2]==ANO_GND_STATION_ADDR)) return;
 #endif
     // 保存源帧的校验值，供安全协议回传使用（0xE0/0xE1 参数帧 → 0x00 校验帧）
     uint8_t rxSumCheck = data[len - 2];

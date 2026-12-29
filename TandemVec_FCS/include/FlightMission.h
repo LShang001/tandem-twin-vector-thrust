@@ -23,7 +23,7 @@ struct Point { Vec offset; float speed; uint16_t holdMs; };
 struct Circle { Vec center; float radius; };
 struct Route {
   uint8_t count, zones;
-  Point points[12];
+  Point points[128];
   Circle avoid[4];
 };
 struct Observation {
@@ -34,7 +34,7 @@ struct Observation {
 enum Phase : uint8_t { Locked, Ready, Running, Dwelling, Paused, Jogging, Complete, Aborted };
 enum Reason : uint8_t { None, Pilot, Stick, Mode, Navigation, Envelope, Switch, Timeout,
                         Tracking, Exclusion, Cancelled, Slow, Expired, Scheduler };
-enum Command : uint8_t { Query, Start, Beat, Pause, Resume, Stop, Jog };
+enum Command : uint8_t { Query, Start, Beat, Pause, Resume, Stop, Jog, VectorJog, Piece, Commit };
 enum Result : uint8_t { Ok, Malformed, Stale, WrongState, InvalidRoute, NotSettled };
 
 // @formula 投影参数 t = clamp((c-a)·(b-a)/|b-a|²,0,1)，整段检查圆柱而非只看端点。
@@ -63,7 +63,7 @@ inline uint32_t duration(Vec delta, float speed) {
   return static_cast<uint32_t>(std::ceil(seconds*1000.f));
 }
 inline bool valid(const Route &r, float originHeight) {
-  if (!r.count || r.count>12 || r.zones>4) return false;
+  if (!r.count || r.count>128 || r.zones>4) return false;
   for (unsigned i=0; i<r.zones; ++i) {
     const Circle &z = r.avoid[i];
     if (!(xy2(z.center)<=1600.f && z.radius>=.5f && z.radius<=15.f)) return false;
@@ -74,10 +74,10 @@ inline bool valid(const Route &r, float originHeight) {
     const Point &p = r.points[i];
     if (!(p.speed>=.2f && p.speed<=1.f && p.holdMs<=20000) ||
         !inside(p.offset,originHeight) || !clear(r,a,p.offset,2.f)) return false;
-    total += duration(p.offset-a,p.speed) + p.holdMs;
+    total += duration(p.offset-a,p.speed) + p.holdMs + 500u;
     a = p.offset;
   }
-  return total<=180000;
+  return total<=600000;
 }
 
 class Executive {
@@ -137,7 +137,7 @@ class Executive {
       if (speed2_>.25f || norm2(measured-origin)>1.f) finish(Slow);
       return;
     }
-    if (now-since_>=300000) return finish(Expired);
+    if (now-since_>=900000) return finish(Expired);
     if (norm2(measured-target)>6.25f || speed2_>9.f) return finish(Tracking);
     if (!inside(measured-origin,origin.u)) return finish(Envelope);
     if (!clear(route_, measured-origin, measured-origin,.5f)) return finish(Exclusion);
@@ -184,10 +184,15 @@ class Executive {
   }
 
   Result command(uint32_t now, Command op, uint32_t key, uint32_t seq, uint32_t stamp,
-                 const Route *plan=nullptr, uint8_t direction=0) {
+                 const Route *plan=nullptr, uint8_t direction=0, Vec vector={}) {
     if (op==Query) return Ok; // 查询永不续租
     if (!granted() || key!=ticket || seq<=sequence || now-stamp>400 ||
         now-last_>50 || expired(now)) return Stale;
+    if (op==Piece && phase==Ready) {
+      // 分片只推进序号，不改变就绪窗口，不产生运动。
+      sequence=seq;
+      return Ok;
+    }
     if (op==Stop) {
       releasePending_=active();
       finish(Cancelled);
@@ -207,13 +212,25 @@ class Executive {
       if (!clear(route_,measured-origin,route_.points[index].offset,2.f)) return InvalidRoute;
       target=measured;
       beginLeg(now);
-    } else if (op==Jog && (phase==Ready || phase==Jogging)) {
-      if (direction>6 || (phase==Ready && !direction)) return Malformed;
-      if (phase==Ready) { target=measured; since_=now; phase=Jogging; }
-      const Vec directions[]={{},{.5f,0,0},{-.5f,0,0},{0,.5f,0},{0,-.5f,0},{0,0,.3f},{0,0,-.3f}};
-      jog_=directions[direction];
-      if (!direction && moving_) target=measured;
-      moving_=direction!=0;
+    } else if ((op==Jog || op==VectorJog) && (phase==Ready || phase==Jogging)) {
+      // 触屏杆量归一化，水平按圆盘限幅。分轴松杆只撤销对应方向的未跟完位移。
+      if (op==Jog) {
+        if (direction>6) return Malformed;
+        const Vec directions[]={{},{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        vector=directions[direction];
+      }
+      if (!(xy2(vector)<=1.002f && std::fabs(vector.u)<=1.f)) return Malformed;
+      if (phase==Ready) {
+        if (!norm2(vector)) return Malformed;
+        target=measured; since_=now; phase=Jogging;
+      } else {
+        if (jog_.n && !vector.n) target.n=measured.n;
+        if (jog_.e && !vector.e) target.e=measured.e;
+        if (jog_.u && !vector.u) target.u=measured.u;
+        if (!norm2(vector) && norm2(jog_)) target=measured;
+      }
+      const float scale=.5f/std::fmax(1.f,std::sqrt(xy2(vector)));
+      jog_={scale*vector.n,scale*vector.e,.3f*vector.u};
     } else if (op!=Beat || !active() || phase==Jogging) return WrongState;
     sequence=seq;
     received_=now;
@@ -247,7 +264,7 @@ class Executive {
     ticket=0;
     armedEdge_=false;
   }
-  bool armedEdge_=false, releasePending_=false, moving_=false;
+  bool armedEdge_=false, releasePending_=false;
   uint32_t lowSince_=0, lastLow_=0, last_=0, since_=0, received_=0, legStart_=0, legMs_=0, dwell_=0;
   float speed2_=0, progressMs_=0, rate_=1;
   uint32_t endpoint_=0;

@@ -1448,6 +1448,10 @@ def api_raw(req: RawReq):
         data = bytes.fromhex(req.hex.replace(' ', ''))
     except ValueError:
         return _err('hex 格式错误')
+    if core.protocol=='mavlink':
+        from .mission_transport import reserved_mav
+        if reserved_mav(data):
+            return _err('任务帧不能从原始接口发送', 403)
     if core.protocol == 'anocom' and anocom.reserved_mission_bytes(data):
         return _err('任务帧不能从原始接口发送', 403)
     frames, _ = anocom.extract_frames(data)
@@ -1468,7 +1472,7 @@ def api_send(req: SendReq):
         payload = bytes.fromhex(req.payload_hex.replace(' ', '')) if req.payload_hex else b''
     except ValueError:
         return _err('payload_hex 格式错误')
-    if req.func in (anocom.FUNC_MISSION, anocom.FUNC_MISSION_STATUS):
+    if req.func in (anocom.FUNC_MISSION, anocom.FUNC_MISSION_STATUS, 0x61):
         return _err('任务帧仅限本机任务面板', 403)
     if _is_param_mutation_frame(req.func, payload) and core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
         return _err('飞控当前已解锁，禁止写入或恢复参数', 409)

@@ -89,5 +89,15 @@ int main() {
   }
   assert(exchange(w.c,w.t,packet,26,out) && out[2]==Ok && out[3]==Running);
   assert(read16(out+35)==checksum(out,35));
+  Bench v;v.grant();
+  assert(v.send(Piece)==Ok && !v.c.active());
+  assert(v.c.command(v.t,VectorJog,v.c.ticket,2,v.t,nullptr,0,{1,1,0})==Malformed);
+  assert(v.c.command(v.t,VectorJog,v.c.ticket,2,v.t,nullptr,0,{.6f,.8f,1.f})==Ok);
+  v.tick(20);assert(v.c.target.n>0 && v.c.target.e>0 && v.c.target.u>10);
+  assert(v.c.command(v.t,VectorJog,v.c.ticket,3,v.t,nullptr,0,{0,0,1})==Ok);
+  assert(v.c.target.n==0 && v.c.target.e==0 && v.c.target.u>10);
+  Route longPlan{}; longPlan.count=128;
+  for(auto &p:longPlan.points)p={{.25f,0,0},.55f,0};
+  assert(valid(longPlan,10)); longPlan.count=129; assert(!valid(longPlan,10));
   std::puts("mission: grant, route, tracking, pause, jog, 11 abort paths, wire OK");
 }

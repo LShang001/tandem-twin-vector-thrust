@@ -119,6 +119,8 @@ class LinkCore:
         self._mav_convert = AnoTelemetry()
         self._mav_pending: deque[tuple[str, bytes]] = deque(maxlen=1024)
         self._mav_types: dict[str, int] = {}
+        self._mission_wait = None
+        self._mission_codec = None
 
         self._ser = None
         self._stop = threading.Event()
@@ -633,6 +635,9 @@ class LinkCore:
         frames = []
         if 'monitor' in self.modules:
             for msg in messages:
+                if msg.get_type() in ('TUNNEL','MISSION_COUNT','MISSION_ACK','MISSION_ITEM_INT','MISSION_REQUEST_INT'):
+                    from .mission_transport import ingest_mav
+                    ingest_mav(self, msg)
                 for raw in self._mav_convert.frames(msg):
                     self._ingest_frame(raw)
                     frames.append(raw)
@@ -647,6 +652,9 @@ class LinkCore:
     def send_mavlink(self, data: bytes) -> int:
         if self.protocol != 'mavlink' or self._mode != 'telemetry':
             raise RuntimeError('串口未处于 MAVLink 遥测模式')
+        from .mission_transport import reserved_mav
+        if reserved_mav(data):
+            raise RuntimeError('任务控制必须通过已授权的 LinkHub 会话')
         count = self.send_raw(data)
         with self._lock:
             self._cmd_written += 1
@@ -661,7 +669,9 @@ class LinkCore:
         @note  报警不在这里评估，改由 _hist_loop 按 10 Hz 定时评估。
         """
         # 与 anocom.extract_frames 一致：只认飞控(0x05)发往地面站(0xFF)的帧，其余照常转发但不解码
-        if len(raw) < 8 or raw[1] != anocom.LOCAL_ADDR or raw[2] != anocom.GND_ADDR:
+        if len(raw) < 8 or raw[1] != anocom.LOCAL_ADDR:
+            return
+        if raw[2] != anocom.GND_ADDR and not (raw[2]==0xfe and raw[3] in (0,0x60,0x61,0xf7)):
             return
         f = anocom.Frame(raw[3], bytes(raw[6:-2]), raw[-2], raw[-1], True)
         try:

@@ -41,7 +41,7 @@ class Geometry(unittest.TestCase):
                   dict(point(), speed=0), dict(point(), hold=21)):
             with self.assertRaises(ValueError):
                 mp.plan(dict(points=[p]))
-        for spec in [dict(points=[]), dict(points=[point()]*13), dict(points=[point(30), point(-30)]),
+        for spec in [dict(points=[]), dict(points=[point()]*129), dict(points=[point(30), point(-30)]*3),
                      dict(SAMPLE, zones=[dict(n=0, e=0, radius=1)])]:
             with self.assertRaises(ValueError):
                 mp.plan(spec)
@@ -173,6 +173,27 @@ class FirmwareLoop(unittest.TestCase):
         self.assertEqual(arrived, {0, 1, 2})
         self.assertEqual(self.s['phase'], 6, self.s)
         self.assertLess(math.hypot(*self.s['truth']), 1.6)
+
+    def test_segmented_128(self):
+        # 经正式 Workstation 分片，下发后推进 200 Hz 真固件，逐点验证连续驻留与正常结束。
+        ws = mission.Workstation()
+        ws.console = self.sim
+        ws.state = self.s
+        ws.sid, ws.seq = 'test', self.seq
+        spec = {'points': [dict(point(.1*(i%3)), hold=0) for i in range(128)]}
+        data = ws.request(None, 'start', 'test', spec)
+        self.assertEqual(data['state']['count'], 128)
+        self.assertEqual(data['state']['phase'], 2)
+        self.s, self.seq = ws.state, ws.seq
+        reached = set()
+        for _ in range(2100):
+            self.send(2, ticks=60)
+            if self.s['phase']==3:
+                reached.add(self.s['index'])
+            if self.s['phase'] in (6,7):
+                break
+        self.assertEqual(self.s['phase'], 6, self.s)
+        self.assertEqual(reached, set(range(128)))
 
     def test_manual_and_expiry(self):
         for _ in range(20):

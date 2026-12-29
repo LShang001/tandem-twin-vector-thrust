@@ -121,7 +121,7 @@ static Uart *s_dbg_port = &Serial6;
 //   曾把定义裹进 BFS_ANOCOM_ON_USB，导致共轴 env（无此宏）报 s_ano_port 未声明。
 static AnoComProtocol *s_ano_port = &AnoCom;
 #ifdef BFS_LINKHUB_MISSION
-#include "MissionWire.h"
+#include "MissionArchive.h"
 #endif
 // 遥测协议切换标志：false=AnoCom（GCS 默认）/ true=MAVLink v2（QGC/MP 可连）。
 // 两种设置方式：
@@ -479,12 +479,27 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
 {
   ano_rx_total++;
 #ifdef BFS_LINKHUB_MISSION
+  // 手册 §6 的 GPS 航点库只存 RAM，不经任何自动激活路径。
+  const uint8_t dst=s_ano_port->rxSource()==0xFE ? 0xFE : ANO_GND_STATION_ADDR;
+  if (funcCode==0x60 || funcCode==0x61) {
+    if (s_ano_port!=&AnoCom || Serial6.availableForWrite()<32) return;
+    auto &db=mission::archive();
+    if (funcCode==0x60 && len==1) {
+      if (data[0]==0xff) AnoCom.sendData(dst,0x60,&db.count,1);
+      else if (data[0]<db.count) {
+        uint8_t row[22]; db.points[data[0]].pack(row,data[0]);AnoCom.sendData(dst,0x61,row,22);
+      }
+    } else if (funcCode==0x61 && len==22 && !g_is_unlocked && !failsafe_in_flight && !g_hil_mode && db.write(data)) {
+      uint8_t ack[3]={0x61,rxSumCheck,rxAddCheck};AnoCom.sendData(dst,0,ack,3);
+    }
+    return;
+  }
   // 仅 UART6。无周期下行，板端不等待串口；收不到回执时地面端必须停止续租。
   if (funcCode==mission::kRequest) {
     uint8_t reply[mission::kReplyBytes];
     if (s_ano_port==&AnoCom && Serial6.availableForWrite()>=mission::kReplyBytes+8 &&
         mission::exchange(mission::controller(),millis(),data,len,reply))
-      AnoCom.sendData(ANO_GND_STATION_ADDR,mission::kResponse,reply,sizeof(reply));
+      AnoCom.sendData(dst,mission::kResponse,reply,sizeof(reply));
     return;
   }
 #endif
@@ -750,6 +765,8 @@ void handleAnoCom()
     // 上行：逐字节喂 mavlink_parse_char（MAVLINK_COMM_0 静态零初始化即用）
     // 同时识别 DBG 转义序列：MAVLink 模式无 AnoCom DBG 扫描，若不识别，
     // 只能物理复位才能切回 AnoCom。转义字节不喂 MAVLink。
+    // 只在 MAVLink 帧边界扫描文本。坐标/分片的二进制载荷也可能恰好包含 DBG 换行。
+    static uint32_t lastMavByte=0;
     static uint8_t esc_idx = 0;
     static uint8_t esc_buf[4] = {0};
     static const char kEsc[4] = {'D', 'B', 'G', '\n'};
@@ -763,6 +780,16 @@ void handleAnoCom()
     };
     while (Serial6.available()) {
       const uint8_t c = (uint8_t)Serial6.read();
+      const uint32_t rxTime=millis();
+      if (rxTime-lastMavByte>120u) {
+        mavlink_reset_channel_status(MAVLINK_COMM_0);
+        esc_idx=0;
+      }
+      lastMavByte=rxTime;
+      const auto parseState=mavlink_get_channel_status(MAVLINK_COMM_0)->parse_state;
+      if (parseState!=MAVLINK_PARSE_STATE_IDLE && parseState!=MAVLINK_PARSE_STATE_UNINIT) {
+        feed(c); continue;
+      }
       if (esc_idx > 0 || c == (uint8_t)kEsc[0]) {
         if (c == (uint8_t)kEsc[esc_idx]) {
           esc_buf[esc_idx++] = c;

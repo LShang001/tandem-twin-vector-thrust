@@ -400,6 +400,9 @@ public:
     //   但帧未凑齐），后续新帧的帧头被当普通字节错位累积、长度字段读错、
     //   永远凑不齐 → 上行永久哑火（下行 0xF2 照发，实测 DBG 进出/噪声可触发）。
     //   调用方（handleAnoCom）周期检查，stall >100ms 强制复位。
+    // 仅在同步接收回调内引用当前完整帧的发送方与目标地址。
+    uint8_t rxSource() const { return _rxBuffer[1]; }
+    uint8_t rxDestination() const { return _rxBuffer[2]; }
     bool rxStalled() const { return _rxIndex != 0; }
     uint32_t txDropped() const { return _txDropped; }
     void rxReset() { _rxIndex = 0; }

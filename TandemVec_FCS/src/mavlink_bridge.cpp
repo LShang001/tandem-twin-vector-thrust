@@ -21,6 +21,9 @@
  *          数量以 ANO_PARAMS_COUNT 为准（追加 rc_* 后短名仍 ≤15B，无需额外截断）。
  */
 #include "mavlink_bridge.h"
+#ifdef BFS_LINKHUB_MISSION
+#include "MavMission.h"
+#endif
 #include "ano_params.h"
 #include "state_data.h"   // g_is_unlocked / failsafe_in_flight（重启互锁）
 #include <cstring>
@@ -243,7 +246,11 @@ static void mavSendAutopilotVersion()
     mavlink_message_t msg;
     mavlink_msg_autopilot_version_pack(
         1, MAV_COMP_ID_AUTOPILOT1, &msg,
-        0,                    // capabilities：无 mission/command-int 之外的承诺
+#ifdef BFS_LINKHUB_MISSION
+        MAV_PROTOCOL_CAPABILITY_MISSION_INT | MAV_PROTOCOL_CAPABILITY_MAVLINK2,
+#else
+        0,
+#endif
         0x00010000U,          // flight_sw_version 1.0
         0, 0, 0,
         custom, custom, custom,
@@ -437,6 +444,9 @@ static void mavSendTimesyncReply(const mavlink_message_t &src)
  */
 void mavlinkHandleRx(const mavlink_message_t &msg)
 {
+#ifdef BFS_LINKHUB_MISSION
+    if (mission::mavService().handle(msg,mavSend,millis(),!g_is_unlocked && !failsafe_in_flight && !g_hil_mode)) return;
+#endif
     switch (msg.msgid)
     {
     case MAVLINK_MSG_ID_PARAM_REQUEST_LIST:  // 21：广播全部参数
@@ -522,6 +532,9 @@ void mavlinkHandleRx(const mavlink_message_t &msg)
 // ------------------------------------------------------------------
 void mavlinkBridgeTick()
 {
+#ifdef BFS_LINKHUB_MISSION
+    mission::mavService().tick(mavSend,millis(),!g_is_unlocked && !failsafe_in_flight && !g_hil_mode);
+#endif
     static uint32_t s_tick = 0;
     s_tick++;
 

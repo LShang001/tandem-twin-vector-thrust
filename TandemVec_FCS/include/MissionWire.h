@@ -26,7 +26,7 @@ inline uint16_t checksum(const uint8_t *data, unsigned n) {
 }
 inline float metres(const uint8_t *p) { return int16_t(read16(p))/100.f; }
 inline bool unpack(Route &r, const uint8_t *p, unsigned n) {
-  if (n<2 || p[0]>12 || p[1]>4 || n!=2u+8u*p[0]+6u*p[1]) return false;
+  if (n<2 || p[0]>128 || p[1]>4 || n!=2u+8u*p[0]+6u*p[1]) return false;
   r.count=p[0]; r.zones=p[1]; p+=2;
   for (unsigned i=0; i<r.count; ++i,p+=8)
     r.points[i]={{metres(p),metres(p+2),metres(p+4)},p[6]/100.f,uint16_t(100*p[7])};
@@ -41,13 +41,50 @@ inline void packPosition(uint8_t *p, Vec v) {
     put16(p+2*i, (cm>=-32767 && cm<=32767) ? uint16_t(int16_t(std::round(cm))) : 0x8000);
   }
 }
+// 大航线以 96 B 为单位分片。仅有完整、同一授权且 CRC 一致的暂存航线才可提交。
+// 全部大对象放静态 RAM，通信与 GNC 共用协作调度线程，不在 ISR 访问。
+struct Upload {
+  uint8_t bytes[2+128*8+4*6];
+  uint16_t used=0, length=0, crc=0;
+  uint32_t ticket=0, last=0;
+  Result ingest(Executive &ctl, uint32_t now, const uint8_t *p, unsigned n) {
+    if (n<=22 || n>118) return Malformed;
+    const uint16_t total=read16(p+14), off=read16(p+16), sum=read16(p+18);
+    const unsigned amount=n-22;
+    if (total>sizeof(bytes) || off+amount>total || (off+amount!=total && amount!=96)) return Malformed;
+    if (off && (off!=used || length!=total || crc!=sum || ticket!=ctl.ticket || now-last>1500u)) return Stale;
+    Result r=ctl.command(now,Piece,read32(p+2),read32(p+6),read32(p+10));
+    if (r!=Ok) return r;
+    for (unsigned i=0; i<amount; ++i) bytes[off+i]=p[20+i];
+    used=uint16_t(off+amount); length=total; crc=sum; ticket=ctl.ticket; last=now;
+    return Ok;
+  }
+};
 inline bool exchange(Executive &ctl, uint32_t now, const uint8_t *p, unsigned n, uint8_t *out) {
-  if (n<16 || n>138 || p[0]!=1 || p[1]>Jog || checksum(p,n-2)!=read16(p+n-2)) return false;
+  if (n<16 || n>138 || p[0]!=1 || p[1]>Commit || checksum(p,n-2)!=read16(p+n-2)) return false;
   const Command op=Command(p[1]);
-  const uint32_t seq=read32(p+6);
-  Route plan{};
-  if (op==Start ? !unpack(plan,p+14,n-16) : n!=(op==Jog ? 17u : 16u)) return false;
-  const Result result=ctl.command(now,op,read32(p+2),seq,read32(p+10),&plan,p[14]);
+  const uint32_t seq=read32(p+6), key=read32(p+2), stamp=read32(p+10);
+  static Route plan{};
+  static Upload upload;
+  Result result=Malformed;
+  if (op==Piece) result=upload.ingest(ctl,now,p,n);
+  else if (op==Commit) {
+    if (n!=18) return false;
+    if (upload.ticket!=key || !key || upload.used!=upload.length || !upload.used ||
+        now-upload.last>1500u || upload.crc!=read16(p+14) || checksum(upload.bytes,upload.used)!=upload.crc)
+      result=Stale;
+    else if (unpack(plan,upload.bytes,upload.used)) {
+      result=ctl.command(now,Start,key,seq,stamp,&plan);
+      upload.used=0;
+    }
+  } else if (op==VectorJog) {
+    if (n!=22) return false;
+    const Vec v={int16_t(read16(p+14))*.001f,int16_t(read16(p+16))*.001f,int16_t(read16(p+18))*.001f};
+    result=ctl.command(now,op,key,seq,stamp,nullptr,0,v);
+  } else {
+    if (op==Start ? !unpack(plan,p+14,n-16) : n!=(op==Jog ? 17u : 16u)) return false;
+    result=ctl.command(now,op,key,seq,stamp,&plan,p[14]);
+  }
   out[0]=1; out[1]=op; out[2]=result; out[3]=ctl.phase;
   put32(out+4,seq); put32(out+8,now); put32(out+12,ctl.ticket); put32(out+16,ctl.sequence);
   out[20]=ctl.reason; out[21]=ctl.index; out[22]=ctl.count();

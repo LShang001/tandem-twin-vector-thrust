@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import binascii
+import struct
 import queue
 import secrets
 import subprocess
@@ -31,7 +33,7 @@ class Console:
             raise RuntimeError('共轴 SIL 不可用或源码已更新，请重建桌面包或执行 build_twin_sil.sh')
         self.process = subprocess.Popen([
             str(path), '--real-nav', '--ekf', '--profile', 'mag_clean', '--seed', str(seed),
-            '--seconds', '360', '--alt', '10', '--wind-force', '0', '--pos-hold', '--pos-hold-at', '20',
+            '--seconds', '960', '--alt', '10', '--wind-force', '0', '--pos-hold', '--pos-hold-at', '20',
             '--heading-aid-mode', '0', '--coax-plant-model', 'rigorous', '--mission-console'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -91,9 +93,12 @@ def serial_exchange(link, port, payload, op, seq):
 
     with link._serial_write_lock:
         if (port is None or link._ser is not port or not port.is_open or not link.running or
-                link.protocol != 'anocom' or link._mode != 'telemetry' or link._board_port or
+                link.protocol not in ('anocom','mavlink') or link._mode != 'telemetry' or link._board_port or
                 link._replay is not None or 'monitor' not in link.modules):
-            raise RuntimeError('需要同一条已连接的 UART6 AnoCom 实时链路，退出回放、调试和板载读取后重试')
+            raise RuntimeError('需要同一条已连接的 UART6 实时链路，退出回放、调试和板载读取后重试')
+        if link.protocol=='mavlink':
+            from .mission_transport import control
+            return control(link,payload,matches)
         frame = link.request(anocom.encode_frame(anocom.FUNC_MISSION, payload),
                              anocom.FUNC_MISSION_STATUS, timeout=.23, match=matches)
         if not frame:
@@ -167,6 +172,11 @@ class Workstation:
         if action == 'close':
             self.close()
             return {'ok': True}
+        if action == 'stick':
+            if (type(data) is not list or len(data)!=3 or any(type(x) is not int or abs(x)>1000 for x in data)
+                    or data[0]**2+data[1]**2>1002000):
+                raise ValueError('摇杆输入超出范围')
+            return self._send(link,7,struct.pack('<hhh',*data))
         if action not in OPS:
             raise ValueError('不支持的任务操作')
         op = OPS.index(action)
@@ -179,6 +189,16 @@ class Workstation:
             body = bytes([data])
         elif data is not None:
             raise ValueError('该命令不接受参数')
+        if action=='start' and len(body)>112:
+            crc=binascii.crc_hqx(body,0xffff)
+            for offset in range(0,len(body),96):
+                r=self._send(link,8,struct.pack('<HHH',len(body),offset,crc)+body[offset:offset+96])
+                if r['state']['phase']!=1 or r['state']['result']:
+                    return r
+            return self._send(link,9,struct.pack('<H',crc))
+        return self._send(link,op,body)
+
+    def _send(self,link,op,body):
         prev = self.state
         if op and not prev.get('key'):
             raise RuntimeError('等待飞手重新授权')

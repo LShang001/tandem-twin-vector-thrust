@@ -46,6 +46,12 @@ int main() {
     ano.receiveData();
     assert(!ano.rxStalled() && "len > 256 must reset at byte 6");
 
+    // 0x0101 刚越过上限，高字节等于 1 也必须拒绝，防止吞掉后续 0x60/0x61。
+    bad[4] = bad[5] = 1;
+    ser.push(bad, 6);
+    ano.receiveData();
+    assert(!ano.rxStalled());
+
     // 紧随其后的完整合法帧必须完整进入回调（不依赖 100ms 断流超时）
     ser.push(frame, len);
     ano.receiveData();
