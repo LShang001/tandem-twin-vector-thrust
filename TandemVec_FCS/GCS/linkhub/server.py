@@ -474,6 +474,10 @@ async def api_config_set(cfg: dict, request: Request):
         return _err('机载网关强制开启局域网写保护',403)
     if not _is_loopback(request) and any(k in cfg for k in _LOCAL_ONLY_KEYS):
         return _err('配对码与写保护开关只能在本机修改', 403)
+    if 'pairing_code' in cfg:
+        code = cfg['pairing_code']
+        if not isinstance(code, str) or len(code) != 6 or not code.isascii() or not code.isdigit():
+            return _err('配对码须为 6 位数字')
     merged = update_config(cfg)
     if merged is None:
         return _err('配置保存失败', 500)
@@ -1276,12 +1280,15 @@ def api_alarms_clear():
 
 # ---------- 写保护 / 配对码 ----------
 # 非回环来源的写操作（POST/PUT/DELETE /api/*）要带配对码；回环（本机界面/CLI）豁免。
-# 读操作全开放：监控数据本来就要给局域网看。配对码在设置页本机可见、可复制。
+# 调试阶段的初始值。只在首次配置时写入，后续以用户在服务主机设置的值为准。
+DEFAULT_PAIRING_CODE = '123456'
+
+
 def _pairing_code() -> str | None:
     with _config_lock:
         code = load_config().get('pairing_code')
         if not code:
-            code = str(secrets.randbelow(900000) + 100000)
+            code = DEFAULT_PAIRING_CODE
             if update_config({'pairing_code': code}) is None:
                 return None
         return code
@@ -2152,8 +2159,8 @@ def bootstrap(args, *, log=print) -> dict:
     mirror=getattr(args,'mirror_local',None)
     if mirror is not None and (not runtime['gateway'] or args.port is not None or not 1024<=mirror<=65535):
         raise RuntimeError('只读镜像需 --gateway --offline 和有效的本机 UDP 端口')
-    if runtime['gateway'] and not _pairing_code():
-        raise RuntimeError('无法初始化网关配对，请检查配置目录权限')
+    if not _pairing_code():
+        raise RuntimeError('无法初始化 LinkHub 配对，请检查配置目录权限')
     if runtime['gateway']:
         if not args.gateway_serial or args.port=='auto':
             raise RuntimeError('机载网关必须指定 --gateway-serial 及 --port 或 --offline')

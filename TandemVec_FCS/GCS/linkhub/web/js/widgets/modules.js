@@ -1,7 +1,7 @@
 /** @file modules.js @module LinkHub/系统
  * @brief 管理功能模块。 @details 提供运行预设、模块开关和插件入口。
  * @frame N/A @units N/A */
-import { esc, loadModules, copyText, openPairDialog, getPairCode } from '../core.js';
+import { esc, loadModules, copyText, openPairDialog, getPairCode, askPrompt } from '../core.js';
 
 export default {
   id: 'modules', name: '功能模块开关', group: '系统', need: null, w: 12, h: 3,
@@ -97,7 +97,7 @@ export default {
             </div>`).join('')}
         </div>
         </section><section data-pane="access"><div class="hint" style="margin:12px 0 8px">
-          写保护：局域网（非回环）来源的写操作要带配对码；本机界面与 CLI 豁免，读操作全开放。
+          局域网写操作和天枢需要配对。调试默认码仅适用于可信网络，正式使用前请在服务主机修改。
         </div>
         <div class="mod on">
           <div class="mh">
@@ -112,8 +112,8 @@ export default {
           <p>远端设备写参数/发帧/切模块时带请求头 X-LinkHub-Code: 配对码。CLI 加 --code。
             本页在局域网设备上打开时，点「填写配对码」后写操作会自动带上。</p>
           <div class="toolbar" style="margin:6px 0 0">
-            ${pair ? '<button class="mini" data-copycode>复制配对码</button>' : ''}
-            <button class="mini" data-entercode>${getPairCode() ? '更换配对码' : '填写配对码'}</button>
+            ${pair ? '<button class="mini" data-copycode>复制配对码</button><button class="mini" data-setcode>修改服务端配对码</button>' :
+              `<button class="mini" data-entercode>${getPairCode() ? '更换本设备配对码' : '填写配对码'}</button>`}
           </div>
         </div></section>`;
       selectSection(section);
@@ -185,6 +185,15 @@ export default {
       if (p) apply({ profile: p.dataset.prof }, `已切换到「${p.dataset.prof}」模式`);
       if (ev.target.closest('button[data-copycode]') && pair) {
         ctx.toast(await copyText(pair.code) ? '配对码已复制' : `配对码：${pair.code}`);
+      }
+      if (ev.target.closest('button[data-setcode]') && pair) {
+        const code = await askPrompt('新配对码（6 位数字，远端设备需重新填写）', '', {okText:'保存'});
+        if (!code || !alive) return;
+        if (!/^[0-9]{6}$/.test(code)) { ctx.toast('请填写 6 位数字', 'err'); return; }
+        try {
+          await ctx.api('/api/config', {method:'POST', body:{pairing_code:code}});
+          await loadPair(); rerender(); ctx.toast('服务端配对码已更新');
+        } catch (e) { ctx.toast(e.message, 'err'); }
       }
       if (ev.target.closest('button[data-entercode]')) openPairDialog();
     });

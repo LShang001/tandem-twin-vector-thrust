@@ -86,6 +86,24 @@ class ServerContract(LinkHubServerTest):
         self.assertTrue(d['ok'])
         self.assertRegex(d['code'], r'^\d{6}$')
 
+    def test_debug_default_and_local_override(self):
+        service = self.service
+        path = service._config_path().with_name('pairing-test.json')
+        with patch.object(service, '_config_path', return_value=path):
+            self.assertEqual(service._pairing_code(), '123456')
+            self.assertEqual(service.load_config()['pairing_code'], '123456')
+            for invalid in ('', '12345', '1234567', 'abc123', '１２３４５６', 123456, None):
+                self.assertEqual(self.post('/api/config', {'pairing_code':invalid})[0], 400)
+            with patch.object(service, '_is_loopback', return_value=False):
+                self.assertEqual(self.post('/api/config', {'pairing_code':'999888'})[0], 403)
+            self.assertEqual(self.get('/api/pairing')['code'], '123456')
+            status, body = self.post('/api/config', {'pairing_code':'017243'})
+            self.assertEqual(status, 200)
+            self.assertNotIn('pairing_code', body['config'])
+            self.assertEqual(service._pairing_code(), '017243')
+            self.assertIsNone(service._write_guard(_req('10.1.2.3', '017243')))
+            self.assertEqual(service._write_guard(_req('10.1.2.3', '123456')).status_code, 403)
+
     def test_write_guard_matrix(self):
         service = self.service
         self.post('/api/config', {'write_protect': True})
