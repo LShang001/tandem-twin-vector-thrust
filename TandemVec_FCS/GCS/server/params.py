@@ -325,11 +325,11 @@ def build_meta():
                              unit='deg', min=0, max=360, step=1, type='float',
                              desc='手动对准航向（真北顺时针；下一次导航初始化前生效）')
     # 2026-10-26 GNSS 天线杆臂（相对 IMU，机体系 [m]）
-    for ax, desc in (('x', '机头向前'), ('y', '右向'), ('z', '向下')):
+    for ax, desc, dflt in (('x', '机头向前', 0.01), ('y', '右向', 0.0), ('z', '向下', -0.33)):
         name = f'gnss_lever_{ax}'
         meta[name] = dict(name=name, group='导航', loop='', field='',
                           unit='m', min=-5.0, max=5.0, step=0.01, type='float',
-                          desc=f'GNSS 天线相对 IMU 的机体系杆臂 {desc}（0=不补偿）')
+                          desc=f'GNSS 天线相对 IMU 的机体系杆臂 {desc}（默认 {dflt:g} m，参考固件安装几何；0=不补偿）')
     # ★ 2026-10-30 共轴双桨 VTVL 机型参数（固件 ID 133-147，15 项；其中 task-10 分配器 6 项 142-147）
     for name, unit, lo, hi, step, desc in COAX_PARAMS:
         meta[name] = dict(name=name, group='共轴', loop='', field='',

@@ -581,9 +581,10 @@ static constexpr FlightCtrlParams kFlightCtrlParamsDefaults = {
     /* rc_super[3]           */ { 0.7f, 0.7f, 0.55f },
     /* heading_aid_mode      */ static_cast<float>(BFS_HEADING_AID_MODE),
     /* heading_align_deg     */ BFS_HEADING_ALIGN_DEG,
-    /* gnss_lever_x_m        */ 0.0f,
+    // 参考固件/本机安装几何（S05Protocol.h kLever）：天线相位中心在 IMU 前方 1 cm、上方 33 cm（FRD，m）
+    /* gnss_lever_x_m        */ 0.01f,
     /* gnss_lever_y_m        */ 0.0f,
-    /* gnss_lever_z_m        */ 0.0f,
+    /* gnss_lever_z_m        */ -0.33f,
     // ---- 共轴双桨 VTVL（2026-10-30）：默认值 = 原 flight_control.cpp 硬编码 ----
     /* coax                  */ CoaxialCtrlParams{},
     // ---- 单涵道 + X 型四燃气舵（2026-11-05）：默认值见 SingleEdf4VaneHwParams ----
