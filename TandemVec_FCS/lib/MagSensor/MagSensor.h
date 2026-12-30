@@ -172,7 +172,14 @@ public:
     /**
      * @brief 启动引导校准（清空采集器，进入阶段1 水平旋转；与自由采集互斥）
      */
-    bool guideStart();
+    bool guideStart(bool threeAxes = false);
+    uint32_t guideMasks() const { return _guide.masks(); }
+    uint8_t guideReason() const { return _guide.reason(); }
+    bool fitAndApply();
+    bool freeReady() const { return _freeReady; }
+    bool saveReady() const { return _guideFitReady && _guideFitOk && !_guideActive && !_calCollecting && calValid(); }
+    uint32_t calRevision() const { return _calRevision; }
+    void forgetFit();
 
     void guideStop();
     bool guideActive() const { return _guideActive; }
@@ -182,7 +189,7 @@ public:
      * @param accFrd  机体 FRD 加速度 (m/s²)
      * @param gyroFrd 机体 FRD 角速度 (rad/s)
      * @param nowUs   时间戳（采样抽稀用）
-     * 两圈转满后自动执行椭球拟合并应用（一次性 ~ms 级，仅完成瞬间）。
+     * 通过所有阶段后自动执行椭球拟合并应用（一次性 ~ms 级，仅完成瞬间）。
      */
     void guideUpdate(const float accFrd[3], const float gyroFrd[3], uint32_t nowUs);
 
@@ -214,6 +221,10 @@ private:
 
     // 大疆式引导校准
     magcal::MagCalGuide _guide{};
+    uint32_t _calRevision = 0;
+    uint32_t _guideSeq = 0;
+    uint8_t _bins[8]{};
+    bool _freeReady = false;
     bool _guideActive = false;
     bool _guideFitReady = false;
     bool _guideFitOk = false;

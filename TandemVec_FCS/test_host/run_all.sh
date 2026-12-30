@@ -251,6 +251,10 @@ run_one "$NROOT/test_host/test_mag_cal.cpp"             mc  "-I$NROOT/lib/MagCal
 
 # 大疆式两圈引导校准状态机（lib/MagCal/MagCalGuide.h 纯平台无关——
 # 姿态/旋转/扇区覆盖判定、两阶段自动切换、门限拒绝路径）：
+run_one "$NROOT/test_host/test_mag_sensor_panel.cpp" msensor \
+    "-DBFS_COAXIAL_VTVL -I$NROOT/test_host/fw_sil/stub -I$NROOT/lib/MagCal -I$NROOT/lib/MagSensor -I$NROOT/lib/IST8310 -I$NROOT/lib/QMC5883L" \
+    "$NROOT/lib/MagSensor/MagSensor.cpp $NROOT/lib/IST8310/IST8310.cpp $NROOT/lib/QMC5883L/QMC5883L.cpp"
+run_one "$NROOT/test_host/test_mag_panel.cpp"          mpanel "-I$NROOT/lib/MagCal"
 run_one "$NROOT/test_host/test_mag_guide.cpp"          mg  "-I$NROOT/lib/MagCal"
 # 磁参考场/测量门控（2026-10 生产磁链路）：纯头文件 + Eigen
 run_one "$NROOT/test_host/test_mag_reference.cpp"      mref "-I$NROOT/lib/navigation-main/src"

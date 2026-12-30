@@ -43,6 +43,45 @@ static float frand()
 
 int main()
 {
+    // 三个正交转面，解析真值为无安装旋转的对称软铁畸变。仅验模长会漏掉轴交换。
+    float worst = 0;
+    for (int run = 0; run < 64; ++run)
+    {
+        magcal::MagCalCollector col;
+        col.reset();
+        const float k = (run - 32) * 0.003f;
+        const float distortion[3][3] = {{1.1f,k,0.02f},{k,0.92f,0.03f},{0.02f,0.03f,1.0f}};
+        const float bias[3] = {7,-10,5};
+        for (int i = 0; i < 288; ++i)
+        {
+            int axis = i / 96;
+            const float a = i * 6.283185307f / 96;
+            float v[3] = {0,0,0}, raw[3];
+            v[axis] = 32;
+            v[(axis+1)%3] = 30*cosf(a);
+            v[(axis+2)%3] = 30*sinf(a);
+            for (int j=0;j<3;++j) {
+                raw[j] = bias[j] + (run < 32 ? 0 : frand()*0.16f);
+                for (int t=0;t<3;++t) raw[j] += distortion[j][t]*v[t];
+            }
+            col.addSample(raw[0],raw[1],raw[2],(i+1)*30000u);
+        }
+        magcal::MagCalParams p{};
+        magcal::MagCalStats stats{};
+        CHECK(col.fit(p,stats), "三转面拟合");
+        if (!p.valid) continue;
+        for (int axis=0;axis<3;++axis) {
+            float x[3], y[3];
+            for(int j=0;j<3;++j) x[j]=bias[j]+45*distortion[j][axis];
+            magcal::applyCal(p,x,y);
+            const float deg = atan2f(hypotf(y[(axis+1)%3],y[(axis+2)%3]),y[axis])*57.29578f;
+            worst = fmaxf(worst,deg);
+            CHECK(deg < (run < 32 ? 0.05f : 1.0f), "软铁校正必须保持芯片系轴向");
+        }
+    }
+    printf("64 fits, worst axis error = %.5f deg\n",worst);
+
+    g_rand = 0x12345678u; // 原有噪声回归独立复现
     // ---- 1. CRC32 标准测试向量 "123456789" → 0xCBF43926 ----
     {
         const uint8_t v[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};

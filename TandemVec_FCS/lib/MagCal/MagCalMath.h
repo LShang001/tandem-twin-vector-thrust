@@ -8,7 +8,7 @@
  *        硬铁偏移  b = −½·Q⁻¹u
  *        半径平方  s = 1 + bᵀQb
  *   3. Jacobi 特征分解 Q = VΛVᵀ（Q 必须正定，否则拒绝）；
- *   4. 白化矩阵  M = Λ^{1/2}·Vᵀ / √s（满足 MᵀM = Q/s），
+ *   4. 白化矩阵  M = V·Λ^{1/2}·Vᵀ / √s（满足 MᵀM = Q/s），
  *      使 c = M·(x−b) 在椭球面上恒有 |c| = 1（被拉伸的轴压回单位球）。
  *   5. 质量门通过后把 scale 设为平均原始场强（µT），因此对上层输出
  *      c = scale·M·(x−b) 是物理磁场（|c|≈50 µT），不是单位球。
@@ -529,20 +529,19 @@ inline bool MagCalCollector::fit(MagCalParams &out, MagCalStats &stats) const
 
     const float bFinal[3] = {c[0] + bP[0], c[1] + bP[1], c[2] + bP[2]};
 
-    // ---- 5. 白化矩阵 M = Λ^{1/2}·Vᵀ / √s（满足 MᵀM = Q/s，
-    //          使 c = M·(x−b) 在椭球面上恒有 |c| = 1）
-    //          注意是 Λ 的正平方根：被拉伸的轴要"压"回单位球，反之亦然。 ----
+    // ---- 5. 芯片系对称正定平方根。保留左侧 V，避免轴置换、特征向量翻号或镜像。
+    // @formula M = V·sqrt(Λ)·Vᵀ / √s，MᵀM = Q/s。安装旋转不能从模长观测恢复。
+    // @ref 本文件步骤 3、4 的 Q 与 s；test_host/test_mag_cal.cpp 三转面方向真值。
     MagCalParams cand;
     cand.identity();
-    for (int i = 0; i < 3; i++)
-    {
-        const float li = sqrtf(lambda[i]); // 降序特征值
-        for (int j = 0; j < 3; j++)
+    for (int i = 0; i < 3; ++i)
+        for (int j = i; j < 3; ++j)
         {
-            // M[i][j] = (1/√s)·Λ^{1/2}[i][i]·Vᵀ[i][j] = (1/√s)·li·V[j][i]
-            cand.softIron[i][j] = (1.0f / radiusUt) * li * V[j][i];
+            float value = 0;
+            for (int k = 0; k < 3; ++k)
+                value += V[i][k] * sqrtf(lambda[k]) * V[j][k];
+            cand.softIron[i][j] = cand.softIron[j][i] = value / radiusUt;
         }
-    }
     cand.hardIron[0] = bFinal[0];
     cand.hardIron[1] = bFinal[1];
     cand.hardIron[2] = bFinal[2];
@@ -565,7 +564,7 @@ inline bool MagCalCollector::fit(MagCalParams &out, MagCalStats &stats) const
         sumR += (double)sqrtf(dx * dx + dy * dy + dz * dz);
     }
     stats.residualRms = (float)sqrt(sumE2 / (double)_count);
-    if (stats.residualRms > 0.15f)
+    if (!isfinite(stats.residualRms) || stats.residualRms > 0.15f)
         return false;
 
     // 平均半径 = 原始场强估计（比 √s 更稳健，不受"=1"归一化偏移影响）
@@ -577,6 +576,48 @@ inline bool MagCalCollector::fit(MagCalParams &out, MagCalStats &stats) const
 
     out = cand;
     return true;
+}
+
+/**
+ * @brief 分离现有标定与安装轴表之间的正交因子。未标定时约定为单位阵。
+ * @formula A = scale·M，O = A·(AᵀA)^(−1/2)，M_new = O·sqrt(Q/s)。
+ * @ref 极分解，见本文件 jacobiEigen3；MagMath.h 的共轴实测轴向约定。
+ * @note 保留既有正交因子（包括历史坐标反射），不能据此推断安装方向本身正确。
+ */
+inline bool orientation(const MagCalParams &p, float o[3][3], bool manual=false)
+{
+    if (!p.valid) {
+        for (int i=0;i<3;i++) for (int j=0;j<3;j++) o[i][j]=(i==j);
+        return !manual;
+    }
+    if (!paramsSanity(p)) return false;
+    float a[3][3], gram[3][3]={}, w[3], v[3][3];
+    for (int i=0;i<3;i++) for (int j=0;j<3;j++) a[i][j]=p.softIron[i][j]*p.scale;
+    for (int i=0;i<3;i++) for (int j=0;j<3;j++)
+        for (int k=0;k<3;k++) gram[i][j]+=a[k][i]*a[k][j];
+    jacobiEigen3(gram,w,v);
+    if (!(w[2]>1e-6f && w[0]<1e6f && w[0]<1000*w[2])) return false;
+    if (manual && (w[2]<0.0625f || w[0]>16 || w[0]>25*w[2])) return false;
+    for (int i=0;i<3;i++) for (int j=0;j<3;j++) {
+        float value=0;
+        for (int k=0;k<3;k++) for (int t=0;t<3;t++)
+            value+=a[i][k]*v[k][t]*v[j][t]/sqrtf(w[t]);
+        o[i][j]=value;
+    }
+    return true;
+}
+
+inline bool inheritOrientation(const MagCalParams &base, MagCalParams &fit)
+{
+    float o[3][3];
+    if (!orientation(base,o)) return false;
+    const MagCalParams src=fit;
+    for (int i=0;i<3;i++) for (int j=0;j<3;j++) {
+        float value=0;
+        for (int k=0;k<3;k++) value+=o[i][k]*src.softIron[k][j];
+        fit.softIron[i][j]=value;
+    }
+    return paramsSanity(fit);
 }
 
 } // namespace magcal

@@ -47,6 +47,7 @@
 #include "mavlink_bridge.h" // MAVLink 双向（QGC 参数读写/命令/STATUSTEXT）
 #include "task_scheduler.h" // 调度统计 DBG `tasks` 命令
 #include "ubx_config.h"      // UBX 接收机自动配置（DBG `ubxcfg`）
+#include "MagCalPanel.h"
 #include "MagCalStore.h"     // 磁力计标定持久化（DBG `magcal` 命令）
 #include "mag_measurement_gate.h" // DBG magcal 状态：上层磁门控拒绝原因
 
@@ -5665,8 +5666,7 @@ void debugFlashCommand(Uart &serial, char *args)
 //   自由式：magcal start → 绕三轴缓慢全姿态旋转（每个姿态停留片刻）
 //         → magcal 查样本数（≥30，建议 100+）→ magcal fit → magcal save
 // ========================================================================
-static magcal::MagCalStats s_lastMagCalFitStats;
-static bool s_hasMagCalFit = false;
+static magcal::Panel s_magPanel;
 
 static const char *magCalStageName(magcal::GuideStage st)
 {
@@ -5674,7 +5674,8 @@ static const char *magCalStageName(magcal::GuideStage st)
     {
     case magcal::GuideStage::HORIZONTAL: return "水平旋转(第1圈)";
     case magcal::GuideStage::NOSE_DOWN:  return "机头朝下(第2圈)";
-    case magcal::GuideStage::DONE:       return "两圈完成";
+    case magcal::GuideStage::RIGHT_DOWN: return "右侧朝下(第3圈)";
+    case magcal::GuideStage::DONE:       return "引导完成";
     case magcal::GuideStage::FAILED:     return "拟合未过质量门";
     case magcal::GuideStage::IDLE:
     default:                             return "未启动";
@@ -5848,7 +5849,19 @@ static void debugI2cScan(Uart &serial)
 void debugMagCalCommand(Uart &serial, char *args)
 {
     // 解锁态保护：采样/写入只允许在地面未解锁时进行
-    const bool armed = (raw_rc_values[4] > 1500);
+    const bool armed = g_is_unlocked || failsafe_in_flight || raw_rc_values[4] > 1500 ||
+                       g_hil_mode || run_mode::bench();
+    if (strncmp(args, "v2 ", 3) == 0)
+    {
+        s_magPanel.command(magSensor, serial, args+3, armed, micros());
+        return;
+    }
+    if (armed && *args && strcmp(args,"status") && strcmp(args,"params"))
+    {
+        serial.println(F("[DBG] MagCal: locked out (armed/failsafe/HIL)"));
+        return;
+    }
+    const auto &lastStats = magSensor.guideFitStats();
 
     if (strlen(args) == 0 || strcmp(args, "status") == 0)
     {
@@ -5942,9 +5955,6 @@ void debugMagCalCommand(Uart &serial, char *args)
             }
             if (magSensor.guideResultReady())
             {
-                // 引导拟合结果就绪：同步给 save 链路（保证 `magcal save` 可用）
-                s_lastMagCalFitStats = magSensor.guideFitStats();
-                s_hasMagCalFit = true;
                 if (magSensor.guideFitOk())
                 {
                     serial.println(F("[DBG]   guided fit: PASS, applied"));
@@ -5982,10 +5992,10 @@ void debugMagCalCommand(Uart &serial, char *args)
         {
             magCalPrintParams(serial, magSensor.calParams());
         }
-        if (s_hasMagCalFit)
+        if (magSensor.guideResultReady() && magSensor.guideStage() == magcal::GuideStage::IDLE)
         {
             serial.println(F("[DBG]   last fit:"));
-            magCalPrintStats(serial, s_lastMagCalFitStats);
+            magCalPrintStats(serial, lastStats);
         }
         serial.print(F("[DBG]   qmc overflow/dor/reinit = "));
         serial.print(magSensor.overflowCount());
@@ -6049,7 +6059,10 @@ void debugMagCalCommand(Uart &serial, char *args)
     }
     else if (strcmp(args, "fit") == 0)
     {
-        magSensor.guideStop(); // 与引导模式互斥
+        if (!magSensor.freeReady()) {
+            serial.println(F("[DBG] MagCal fit: start free collection first"));
+            return;
+        }
         if (magSensor.calSampleCount() < magcal::MagCalCollector::kMinSamples)
         {
             serial.print(F("[DBG] MagCal fit: too few samples ("));
@@ -6059,29 +6072,13 @@ void debugMagCalCommand(Uart &serial, char *args)
             serial.println(F("), keep rotating"));
             return;
         }
-        magcal::MagCalParams p;
-        magcal::MagCalStats st;
-        p.identity();
-        if (magSensor.calFit(p, st))
+        if (magSensor.fitAndApply())
         {
-            magSensor.setCal(p);
-            s_lastMagCalFitStats = st;
-            s_hasMagCalFit = true;
             serial.println(F("[DBG] MagCal fit: PASS, applied. Params:"));
-            magCalPrintParams(serial, p);
-            serial.println(F("[DBG]   quality:"));
-            magCalPrintStats(serial, st);
-            serial.println(F("[DBG]   -> `magcal save` to persist, `magcal stop` to end collection"));
+            magCalPrintParams(serial, magSensor.calParams());
         }
-        else
-        {
-            s_lastMagCalFitStats = st;
-            s_hasMagCalFit = true;
-            serial.println(F("[DBG] MagCal fit: REJECTED (quality gate failed). Diagnostics:"));
-            magCalPrintStats(serial, st);
-            serial.println(F("[DBG]   hints: rotate full 3D sphere / more samples / away from"));
-            serial.println(F("[DBG]          magnetic interference (motors, tools, metal desk)"));
-        }
+        else serial.println(F("[DBG] MagCal fit: REJECTED (quality gate failed). Diagnostics:"));
+        magCalPrintStats(serial, lastStats);
     }
     else if (strcmp(args, "save") == 0)
     {
@@ -6095,7 +6092,7 @@ void debugMagCalCommand(Uart &serial, char *args)
             serial.println(F("[DBG] MagCal save: refuse while armed (disarm first)"));
             return;
         }
-        if (!s_hasMagCalFit)
+        if (!magSensor.saveReady())
         {
             serial.println(F("[DBG] MagCal save: run `magcal fit` in this session first"));
             return;
@@ -6103,16 +6100,17 @@ void debugMagCalCommand(Uart &serial, char *args)
         serial.println(F("[DBG] MagCal save: erasing + programming internal flash sector (~1-2s)..."));
         serial.flush();
         const bool ok = magcal::storeSave(magSensor.calParams(),
-                                          s_lastMagCalFitStats.count,
-                                          s_lastMagCalFitStats.residualRms);
+                                          lastStats.count,
+                                          lastStats.residualRms);
         serial.println(ok ? F("[DBG] MagCal save: OK (verified readback)") : F("[DBG] MagCal save: FAILED"));
     }
     else if (strcmp(args, "load") == 0)
     {
         magcal::MagCalParams p;
         p.identity();
-        if (magcal::storeLoad(p) && magSensor.setCal(p))
+        if (!magSensor.guideActive() && !magSensor.calCollecting() && magcal::storeLoad(p) && magSensor.setCal(p))
         {
+            magSensor.guideStop();
             serial.println(F("[DBG] MagCal load: OK. Params:"));
             magCalPrintParams(serial, p);
         }
@@ -6123,6 +6121,8 @@ void debugMagCalCommand(Uart &serial, char *args)
     }
     else if (strcmp(args, "clear") == 0)
     {
+        magSensor.calStop();
+        magSensor.guideStop();
         magSensor.calClear();
         serial.println(F("[DBG] MagCal: RAM calibration cleared (uncalibrated pass-through)"));
     }

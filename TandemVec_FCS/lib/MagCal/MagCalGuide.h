@@ -38,7 +38,8 @@ enum class GuideStage : uint8_t
     HORIZONTAL,  //< 阶段1：水平旋转（绕 z_b）
     NOSE_DOWN,   //< 阶段2：机头朝下旋转（绕 x_b）
     DONE,        //< 两圈完成（拟合由调用方执行）
-    FAILED,      //< 拟合质量门未过（调用方设置）
+    RIGHT_DOWN = 5, //< 扩展引导：右侧朝下，绕 +y_b 旋转
+    FAILED = 4,      //< 拟合质量门未过（调用方设置）
 };
 
 struct GuideStatus
@@ -64,13 +65,22 @@ public:
     static constexpr float kRotMax = 6.0f;         //< 上限 (~344°/s)
     static constexpr float kSecondaryRatio = 0.45f; //< 次轴 |ω| 相对主导轴上限
 
-    void start()
+    void start(bool threeAxes = false)
     {
+        _threeAxes = threeAxes;
+        _first = _second = _reason = 0;
         _stage = GuideStage::HORIZONTAL;
         _sectorMask = 0;
     }
 
-    void reset() { _stage = GuideStage::IDLE; _sectorMask = 0; }
+    void reset() { start(); _stage = GuideStage::IDLE; }
+    uint8_t sector() const { return _sector; }
+    uint8_t reason() const { return _reason; }
+    uint32_t masks() const {
+        if (_stage == GuideStage::HORIZONTAL) return _sectorMask;
+        if (_stage == GuideStage::NOSE_DOWN || !_threeAxes) return _first | (_sectorMask << 8);
+        return _first | (_second << 8) | (_sectorMask << 16);
+    }
 
     GuideStage stage() const { return _stage; }
     uint8_t sectorsDone() const;
@@ -98,6 +108,9 @@ public:
 
 private:
     GuideStage _stage = GuideStage::IDLE;
+    bool _threeAxes = false;
+    uint8_t _first = 0, _second = 0, _reason = 0;
+    uint8_t _sector = 0;
     uint8_t _sectorMask = 0;
 
     bool checkRotation(float wMain, float w1, float w2) const
@@ -116,6 +129,7 @@ private:
             sec = 0;
         if (sec >= kSectors)
             sec = kSectors - 1;
+        _sector = uint8_t(sec);
         _sectorMask |= (uint8_t)(1u << sec);
     }
 
@@ -125,10 +139,17 @@ private:
             return;
         if (_stage == GuideStage::HORIZONTAL)
         {
+            _first = _sectorMask;
             _stage = GuideStage::NOSE_DOWN;
             _sectorMask = 0;
         }
-        else if (_stage == GuideStage::NOSE_DOWN)
+        else if (_stage == GuideStage::NOSE_DOWN && _threeAxes)
+        {
+            _second = _sectorMask;
+            _stage = GuideStage::RIGHT_DOWN;
+            _sectorMask = 0;
+        }
+        else
         {
             _stage = GuideStage::DONE;
         }
@@ -150,15 +171,18 @@ inline uint8_t MagCalGuide::sectorsDone() const
 inline bool MagCalGuide::update(const float accFrd[3], const float gyroFrd[3],
                                 const float magFrd[3], bool magFresh)
 {
-    if (_stage != GuideStage::HORIZONTAL && _stage != GuideStage::NOSE_DOWN)
+    if (_stage != GuideStage::HORIZONTAL && _stage != GuideStage::NOSE_DOWN && _stage != GuideStage::RIGHT_DOWN)
         return false; // IDLE/DONE/FAILED：不动作
 
     // ---- 1. 姿态门：近似匀速/静止 ----
+    _reason = 1; // 加速度异常
+    if (!isfinite(magFrd[0]) || !isfinite(magFrd[1]) || !isfinite(magFrd[2])) return false;
     const float accNorm = sqrtf(accFrd[0] * accFrd[0] + accFrd[1] * accFrd[1] +
                                 accFrd[2] * accFrd[2]);
     if (!(accNorm >= kAccelMin && accNorm <= kAccelMax))
         return false;
 
+    _reason = 2; // 姿态未对齐
     float wMain, w1, w2;
     if (_stage == GuideStage::HORIZONTAL)
     {
@@ -168,6 +192,11 @@ inline bool MagCalGuide::update(const float accFrd[3], const float gyroFrd[3],
         wMain = gyroFrd[2];
         w1 = gyroFrd[0];
         w2 = gyroFrd[1];
+    }
+    else if (_stage == GuideStage::RIGHT_DOWN)
+    {
+        if (accFrd[1] < kAxisDominance * accNorm) return false;
+        wMain = gyroFrd[1]; w1 = gyroFrd[0]; w2 = gyroFrd[2];
     }
     else // NOSE_DOWN
     {
@@ -180,15 +209,21 @@ inline bool MagCalGuide::update(const float accFrd[3], const float gyroFrd[3],
     }
 
     // ---- 2. 旋转门：绕竖直轴匀速转 ----
+    _reason = fabsf(wMain) < kRotMin ? 3 : (fabsf(wMain) > kRotMax ? 4 : 5);
     if (!checkRotation(wMain, w1, w2))
         return false;
 
+    _reason = 0;
     // ---- 3. 扇区覆盖（用磁方位角；方向数据即可，不依赖标定精度）----
     if (magFresh)
     {
         if (_stage == GuideStage::HORIZONTAL)
         {
             recordSector(atan2f(magFrd[1], magFrd[0]));
+        }
+        else if (_stage == GuideStage::RIGHT_DOWN)
+        {
+            recordSector(atan2f(magFrd[0], magFrd[2]));
         }
         else
         {

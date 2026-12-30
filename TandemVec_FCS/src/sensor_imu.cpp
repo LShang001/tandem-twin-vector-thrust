@@ -628,6 +628,14 @@ bool readIMUData()
 #ifdef BFS_IMU_PROF
     const uint32_t t_mag_start = micros();
 #endif
+    // 解锁或进入失联保护立即终止采样，禁止在飞行中触发拟合或改写标定。
+    if ((magSensor.guideActive() || magSensor.calCollecting()) &&
+        (g_is_unlocked || failsafe_in_flight || raw_rc_values[4] > 1500))
+    {
+      magSensor.guideStop();
+      magSensor.calStop();
+      magSensor.forgetFit();
+    }
     if (magSensor.isPresent())
     {
       magSensor.update();

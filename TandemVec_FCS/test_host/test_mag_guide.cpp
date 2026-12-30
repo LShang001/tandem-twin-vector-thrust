@@ -173,6 +173,26 @@ int main()
               "S9 取反成重力方向后姿态门通过");
     }
 
+    // 10. 三轴引导逐圈保留真实覆盖位图，不把侧向补采当成第二圈结束。
+    {
+        magcal::MagCalGuide g;
+        g.start(true);
+        const int axes[]={2,0,1};
+        for (int axis: axes) {
+            float a[3]={}, w[3]={}, b[3]={};
+            a[axis]=9.79f; w[axis]=1;
+            const auto stage=g.stage();
+            for(int i=0;i<8 && g.stage()==stage;++i) {
+                float angle=0.3f+i*0.78539816f;
+                b[(axis+1)%3]=30*cosf(angle);
+                b[(axis+2)%3]=30*sinf(angle);
+                CHECK(g.update(a,w,b,true),"通过姿态与旋转门");
+            }
+            CHECK(stage!=g.stage(),"达到七扇区时切换");
+        }
+        CHECK(g.stage()==magcal::GuideStage::DONE,"三圈完成");
+        CHECK(g.masks()==0xf7f7f7u,"实际扇区位图");
+    }
     if (g_fail == 0)
     {
         printf("=== test_mag_guide: 全部通过 ===\n");

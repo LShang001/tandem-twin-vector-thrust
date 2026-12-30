@@ -100,6 +100,25 @@ int main()
         CHECK(magcal::paramsSanity(p), "C4 共轴 defaults 过 paramsSanity");
     }
 
+    // 校准重新拟合不得丢失实测轴表所依赖的旋转和历史手性。
+    {
+        magcal::MagCalParams base{};
+        base.valid=true;
+        base.scale=magcal_defaults::kScale;
+        memcpy(base.softIron,magcal_defaults::kSoftIron,sizeof(base.softIron));
+        float o[3][3], actual[3][3];
+        CHECK(magcal::orientation(base,o,true), "共轴旧实测矩阵可分解");
+        for (int t=0;t<50;t++) {
+            magcal::MagCalParams p{}; p.valid=true; p.scale=45;
+            for(int j=0;j<3;j++) p.softIron[j][j]=0.019f+j*0.003f;
+            p.softIron[0][1]=p.softIron[1][0]=t*0.00005f;
+            CHECK(magcal::inheritOrientation(base,p),"继承旧正交因子");
+            CHECK(magcal::orientation(p,actual,true),"新标定可分解");
+            for(int i=0;i<3;i++) for(int j=0;j<3;j++)
+                CHECK(fabsf(actual[i][j]-o[i][j])<0.0001f,"50 次重复拟合不改变旧轴向");
+            base=p;
+        }
+    }
     if (g_fail == 0)
     {
         printf("=== test_mag_axis_coax: 全部通过 ===\n");

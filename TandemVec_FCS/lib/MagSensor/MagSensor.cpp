@@ -15,8 +15,7 @@ MagSensor::MagSensor()
     _collector.reset();
     _cal.identity();
     _guideActive = false;
-    _guideFitReady = false;
-    _guideFitOk = false;
+    forgetFit();
     _lastChip[0] = _lastChip[1] = _lastChip[2] = 0.0f;
     _lastChipValid = false;
 }
@@ -31,8 +30,7 @@ bool MagSensor::begin(TwoWire *wire)
     _collector.reset();
     _cal.identity();
     _guideActive = false;
-    _guideFitReady = false;
-    _guideFitOk = false;
+    forgetFit();
     _lastChipValid = false;
     _guide.reset();
 
@@ -134,6 +132,9 @@ bool MagSensor::calStart()
     if (_chip == MagChip::NONE)
         return false;
     _collector.reset();
+    guideStop();
+    forgetFit();
+    _freeReady = true;
     _calCollecting = true;
     return true;
 }
@@ -142,25 +143,49 @@ bool MagSensor::setCal(const magcal::MagCalParams &cal)
 {
     if (!magcal::paramsSanity(cal))
         return false;
+    forgetFit();
     _cal = cal;
     return true;
 }
 
+void MagSensor::forgetFit()
+{
+    ++_calRevision;
+    _freeReady = _guideFitReady = _guideFitOk = false;
+    _guideFitStats = {};
+}
+
+// 自由和旋转引导共用同一结果，查询状态不改变保存资格。
+bool MagSensor::fitAndApply()
+{
+    calStop();
+    magcal::MagCalParams p{};
+    magcal::MagCalStats stats{};
+    forgetFit();
+    const bool ok = _collector.fit(p, stats) && magcal::inheritOrientation(_cal, p) && setCal(p);
+    _guideFitStats = stats;
+    _guideFitReady = true;
+    _guideFitOk = ok;
+    return ok;
+}
+
 void MagSensor::calClear()
 {
+    forgetFit();
     _cal.identity();
 }
 
-bool MagSensor::guideStart()
+bool MagSensor::guideStart(bool threeAxes)
 {
     if (_chip == MagChip::NONE)
         return false;
     calStop(); // 与自由采集互斥
     _collector.reset();
-    _guide.start();
+    _guide.start(threeAxes);
+    _guideSeq = _last.seq;
+    memset(_bins, 0, sizeof(_bins));
     _guideActive = true;
-    _guideFitReady = false;
-    _guideFitOk = false;
+    forgetFit();
     return true;
 }
 
@@ -172,37 +197,28 @@ void MagSensor::guideStop()
 
 void MagSensor::guideUpdate(const float accFrd[3], const float gyroFrd[3], uint32_t nowUs)
 {
-    if (!_guideActive)
+    if (!_guideActive || !_lastChipValid || _last.seq == _guideSeq)
         return;
+    _guideSeq = _last.seq; // 每份芯片数据只判定一次，不能拿旧磁样本匹配新姿态。
 
     // 判定输入：磁方位用 FRD 输出（方向参考，含已生效标定）
     const float magFrd[3] = {_last.x, _last.y, _last.z};
-    if (_guide.update(accFrd, gyroFrd, magFrd, _last.seq != 0))
+    const auto stage = _guide.stage();
+    if (_guide.update(accFrd, gyroFrd, magFrd, true))
     {
-        // 本帧判定合格：把对应芯片系原始样本送入采集器（内部自带抽稀）
-        if (_lastChipValid)
-        {
-            _collector.addSample(_lastChip[0], _lastChip[1], _lastChip[2], nowUs);
-        }
+        // 同一扇区最多 18 个真实样本。每圈第七格即切换，三圈最多 3×(6×18+1)=327 点。
+        // 即使在起始方向反复小幅转动，也要给后续姿态留出容量。
+        auto &bin = _bins[_guide.sector()];
+        if (bin < 18 && _collector.addSample(_lastChip[0], _lastChip[1], _lastChip[2], nowUs)) ++bin;
+        if (_guide.stage() != stage) memset(_bins, 0, sizeof(_bins));
     }
 
-    // 两圈完成：一次性椭球拟合 + 应用（仅完成瞬间执行，~ms 级；
+    // 所有阶段完成：一次性椭球拟合 + 应用（仅完成瞬间执行，~ms 级；
     // 此时为地面校准场景，IMU 任务短暂加时无安全影响）
     if (_guide.stage() == magcal::GuideStage::DONE)
     {
         _guideActive = false; // 结束引导（灯效随之退出校准态）
-        magcal::MagCalParams p;
-        p.identity();
-        _guideFitOk = _collector.fit(p, _guideFitStats);
-        if (_guideFitOk)
-        {
-            setCal(p);
-        }
-        else
-        {
-            _guide.setFailed();
-        }
-        _guideFitReady = true;
+        if (!fitAndApply()) _guide.setFailed();
     }
 }
 
