@@ -56,6 +56,20 @@ struct Port {
     void println(const char *s) { reply+=s; }
 };
 int main(int argc,char **argv) {
+    // 只允许显式覆盖本模块记录。冷启动不认残缺 magic，更不能擦除同扇区的其它数据。
+    static uint8_t sector[kSectorBytes];
+    memset(sector,0xff,sizeof(sector));
+    assert(mayReplaceRecord(sector,sizeof(sector)));
+    FlashRecord old{};
+    memcpy(old.magic,kMagic,4); old.version=1; old.sampleCount=400; old.scale=46.6293f;
+    old.crc32=crc32(&old,offsetof(FlashRecord,crc32));
+    memcpy(sector,&old,sizeof(old));
+    assert(mayReplaceRecord(sector,sizeof(sector)));
+    memset(sector,0xff,4);
+    assert(mayReplaceRecord(sector,sizeof(sector)) && sector[0]==0xff);
+    sector[10]^=1; assert(!mayReplaceRecord(sector,sizeof(sector))); sector[10]^=1;
+    sector[sizeof(sector)-1]=0; assert(!mayReplaceRecord(sector,sizeof(sector)));
+    assert(!mayReplaceRecord(sector,96));
     Sensor sensor;
     Panel panel;
     Port port;

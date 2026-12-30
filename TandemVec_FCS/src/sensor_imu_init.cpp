@@ -115,9 +115,8 @@ bool initMagnetometer()
     }
     if (magSensor.setCal(d)) // 内部 paramsSanity 校验（scale 5–200 µT 等）
     {
-      // 写回内部 Flash；失败只影响持久化，不影响本次运行。
-      magcal::storeSave(d, 0, 0.0f);
-      Serial8.println("[Init] MagCal loaded from compiled defaults (flash write-back attempted).");
+      // 兜底值仅在 RAM 生效，不覆盖现场旧记录，也不把兜底值误报为用户已保存的标定。
+      Serial8.println("[Init] MagCal loaded from compiled defaults (RAM only).");
     }
     else
     {

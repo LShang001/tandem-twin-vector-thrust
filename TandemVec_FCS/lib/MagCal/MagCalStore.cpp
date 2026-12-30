@@ -35,23 +35,6 @@ namespace magcal {
 
 namespace {
 
-constexpr char kMagic[4] = {'M', 'A', 'G', 'C'};
-constexpr uint16_t kVersion = 1;
-
-struct FlashRecord
-{
-    char magic[4];
-    uint16_t version;
-    uint16_t sampleCount;
-    float hardIron[3];
-    float softIron[3][3];
-    float scale;
-    float residualRms;
-    uint32_t crc32; // 覆盖 [0 .. offsetof(crc32))
-};
-
-static_assert(sizeof(FlashRecord) <= 96, "record must fit 96B window");
-
 void fillRecord(FlashRecord &rec, const MagCalParams &p, uint16_t sampleCount, float residualRms)
 {
     memset(&rec, 0xFF, sizeof(rec));
@@ -121,7 +104,7 @@ bool eraseSectorWithKick()
     __DSB();
 
     const uint32_t t0 = millis();
-    while (FLASH->SR2 & FLASH_SR_BSY)
+    while (FLASH->SR2 & (FLASH_SR_QW | FLASH_SR_BSY))
     {
         magCalKickIwdg();
         delay(1);
@@ -132,7 +115,7 @@ bool eraseSectorWithKick()
         }
     }
 
-    const bool err = (FLASH->SR2 & (FLASH_SR_WRPERR | FLASH_SR_PGSERR)) != 0U;
+    const bool err = (FLASH->SR2 & (FLASH_SR_WRPERR | FLASH_SR_PGSERR | FLASH_SR_STRBERR | FLASH_SR_INCERR | FLASH_SR_OPERR)) != 0U;
     FLASH->CR2 &= ~(FLASH_CR_SER);
     return !err;
 }
@@ -143,6 +126,7 @@ bool eraseSectorWithKick()
  */
 bool programWithKick(const uint8_t *buf)
 {
+    // H7 与 HAL FLASH_WaitForLastOperation 一致，须等 QW 清零，不能只等 BSY。
     // 擦除后立即编程，同样先清掉擦除阶段可能留下的 EOP/错误标志
     clearBank2Status();
 
@@ -164,7 +148,7 @@ bool programWithKick(const uint8_t *buf)
         __DSB();
 
         const uint32_t t0 = millis();
-        while (FLASH->SR2 & FLASH_SR_BSY)
+        while (FLASH->SR2 & (FLASH_SR_QW | FLASH_SR_BSY))
         {
             magCalKickIwdg();
             if ((uint32_t)(millis() - t0) > 1000UL)
@@ -173,7 +157,7 @@ bool programWithKick(const uint8_t *buf)
                 break;
             }
         }
-        if (FLASH->SR2 & (FLASH_SR_WRPERR | FLASH_SR_PGSERR))
+        if (FLASH->SR2 & (FLASH_SR_WRPERR | FLASH_SR_PGSERR | FLASH_SR_STRBERR | FLASH_SR_INCERR | FLASH_SR_OPERR))
         {
             ok = false;
         }
@@ -187,26 +171,13 @@ bool programWithKick(const uint8_t *buf)
 
 bool storeSave(const MagCalParams &p, uint16_t sampleCount, float residualRms)
 {
-    if (!p.valid)
-        return false;
+    if (!paramsSanity(p) || !isfinite(residualRms) || residualRms < 0.0f) return false;
 
-    // 擦除前保护：目标扇区必须为空（0xFF）或已存有本模块的 MAGC 记录，
-    // 防止未来固件增长/地址布局变化时误擦仍在使用的 Flash 内容。
-    // 先失效 D-Cache，确保探针读到 Flash 真值而非缓存脏数据。
-    invalidateRegion();
-    const uint8_t *probe = reinterpret_cast<const uint8_t *>(MAGCAL_FLASH_ADDR);
-    bool blank = true;
-    for (int i = 0; i < 16; ++i)
-    {
-        if (probe[i] != 0xFFu)
-        {
-            blank = false;
-            break;
-        }
-    }
-    const bool magic_ok = (probe[0] == 'M' && probe[1] == 'A' &&
-                           probe[2] == 'G' && probe[3] == 'C');
-    if (!blank && !magic_ok)
+    // 仅显式保存走此路径。擦除前检查完整 128 KiB，避免覆盖其它用途的数据。
+    SCB_InvalidateDCache_by_Addr((uint32_t *)MAGCAL_FLASH_ADDR, kSectorBytes);
+    __DSB();
+    __ISB();
+    if (!mayReplaceRecord(reinterpret_cast<const uint8_t *>(MAGCAL_FLASH_ADDR), kSectorBytes))
         return false;
 
     FlashRecord rec;

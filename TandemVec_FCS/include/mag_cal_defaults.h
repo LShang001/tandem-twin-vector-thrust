@@ -4,8 +4,7 @@
  * @brief   把一次合格椭球标定的参数固化进固件，作为内部 Flash 标定的兜底
  * @details 上电加载顺序（initMagnetometer）：内部 Flash（magic/版本/CRC 校验）
  *          → 本文件编译期默认参数 → 未标定直通。Flash 无有效标定（换板、擦除、
- *          首次烧录）且本文件 kValid=true 时，应用默认参数并尝试写回 Flash；
- *          写回失败只影响持久化，不影响本次运行。
+ *          首次烧录）且本文件 kValid=true 时，仅向 RAM 应用默认参数，保留原始 Flash。
  *          强制改用本文件参数（Flash 里已有旧标定时）：DBG `magcal erase` → 重启。
  * @note    ★ 机型门控：共轴双桨分支（BFS_COAXIAL_VTVL）已启用，参数来自同一架
  *          飞行器的户外标定（2026-11-15，45686 配置实机；用户 2026-11-16 确认

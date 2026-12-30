@@ -4,7 +4,7 @@
  *
  * 存储位置：0x081E0000-0x081FFFFF（bank2 最后一个 128KB 扇区，扇区号 7）。
  * 选型依据：
- *   - 应用固件 ~277KB 全部落在 bank1（扇区 0-2），该区域与运行代码零重叠；
+ *   - 应用固件全部落在 bank1，该区域与运行代码零重叠；
  *   - H7 双 Bank 架构允许在 bank1 执行的同时擦写 bank2（写期间代码不受影响）；
  *   - stm32duino 的 EEPROM 仿真库也默认占用"最后扇区"，本项目不使用该库，
  *     故独占此区域（★ 固件中禁止再引入 EEPROM.h 或其它占用末扇区的机制）；
@@ -41,6 +41,44 @@ namespace magcal {
 #define MAGCAL_FLASH_ADDR 0x081E0000UL
 #define MAGCAL_FLASH_SECTOR_IN_BANK 7U   // bank2 内扇区号（0..7）
 #define MAGCAL_FLASH_WORDS 3U            // 3 × 256bit = 96B 编程窗口
+
+constexpr char kMagic[4] = {'M', 'A', 'G', 'C'};
+constexpr uint16_t kVersion = 1;
+
+struct FlashRecord
+{
+    char magic[4];
+    uint16_t version;
+    uint16_t sampleCount;
+    float hardIron[3];
+    float softIron[3][3];
+    float scale;
+    float residualRms;
+    uint32_t crc32; // 覆盖 [0 .. offsetof(crc32))
+};
+
+static_assert(sizeof(FlashRecord) <= 96, "record must fit 96B window");
+
+constexpr size_t kSectorBytes = 128u*1024u;
+static_assert(sizeof(FlashRecord)==68 && offsetof(FlashRecord,crc32)==64, "MAGC v1 layout");
+
+// 仅判断“能否由操作者主动替换”。缺头记录绝不通过 storeLoad，也不自动恢复到 RAM。
+inline bool mayReplaceRecord(const uint8_t *sector, size_t size)
+{
+    if (!sector || size != kSectorBytes) return false;
+    for (size_t i=sizeof(FlashRecord);i<size;++i)
+        if (sector[i]!=0xff) return false;
+    FlashRecord rec;
+    memcpy(&rec,sector,sizeof(rec));
+    if (!memcmp(rec.magic,kMagic,4)) return rec.version==kVersion;
+    for (size_t i=0;i<4;i++) if (sector[i]!=0xff) return false;
+    bool blank=true;
+    for (size_t i=4;i<sizeof(rec);i++) if (sector[i]!=0xff) { blank=false; break; }
+    if (blank) return true;
+    // 机载旧记录首字全 FF、其余内容完整。仅在副本补回签名，CRC 匹配方可确认为本模块记录。
+    memcpy(rec.magic,kMagic,4);
+    return rec.version==kVersion && rec.crc32==crc32(&rec,offsetof(FlashRecord,crc32));
+}
 
 /**
  * @brief 保存标定到内部 Flash（阻塞 ~1-2s，含扇区擦除；仅地面 DBG 命令调用）
