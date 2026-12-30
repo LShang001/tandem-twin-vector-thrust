@@ -112,3 +112,126 @@ body:has(.mission) #watchStrip{display:none!important}
 .ms-sim-yaw select{width:auto;min-width:104px;min-height:34px;font:500 13px var(--mono);color:var(--text)}
 .ms-sim-yaw span{margin-left:auto;font-size:12px}
 @media(pointer:coarse){.ms-sim-yaw select{min-height:44px}}
+
+/* 航线设计台。规划与执行各自保留原始航点和下发点的编号。 */
+.mission .ms-heading{margin-bottom:12px}
+.mission .ms-heading h2{letter-spacing:.035em}
+.ms-overview{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-radius:13px;border:1px solid var(--line-2);background:var(--card);margin-bottom:14px;padding:12px 0}
+.ms-overview>div{padding:0 clamp(10px,1.4cqw,22px);border-right:1px solid var(--line);font-size:12px;color:var(--muted)}
+.ms-overview>div:last-child{border:0}
+.ms-overview small{display:block;margin-bottom:4px}
+.ms-overview strong{font:600 clamp(17px,1.6cqw,23px) var(--mono);color:var(--text)}
+.ms-overview>div:first-child strong{color:var(--cyan)}
+.mission .ms-grid{grid-template-columns:minmax(0,1fr) clamp(390px,34%,480px)}
+.mission .ms-chart .ms-bar{padding:10px 12px;gap:7px;justify-content:flex-start}
+.ms-chart .ms-bar .ms-actions{gap:5px;margin-left:auto}
+.mission .ms-chart button{padding:6px 10px}
+.ms-surface{position:relative;background:var(--card-2)}
+.mission .ms-surface canvas{height:clamp(300px,calc(100dvh - 530px),720px)}
+.ms-map-info{position:absolute;left:10px;bottom:9px;pointer-events:none;padding:6px 10px;font:500 12px var(--mono);border-radius:7px;background:color-mix(in srgb,var(--card) 92%,transparent);border:1px solid var(--line-2);color:var(--cyan);max-width:90%}
+.ms-profile canvas{cursor:ew-resize}
+.mission .ms-profile canvas{height:96px}
+.mission .ms-profile .ms-bar{padding:7px 13px}
+.mission .ms-scrub{display:flex;flex-wrap:wrap;gap:8px;font-size:12px}
+.mission .ms-scrub output{white-space:normal}
+.ms-tabs,.ms-patterns,.ms-edit-tools,.ms-library{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mission .ms-tabs{margin:0 -14px 12px;padding:0 12px;border-bottom:1px solid var(--line);gap:0}
+.mission .ms-tabs button{border:none;border-radius:0;min-height:44px;background:none;box-shadow:none;flex:1;color:var(--muted);font-weight:600}
+.mission .ms-tabs button[aria-pressed=true]{color:var(--cyan);box-shadow:inset 0 -2px var(--cyan)}
+.mission .ms-editor .ms-bar{border:0;padding:4px 14px;margin-bottom:4px;min-height:32px}
+.mission .ms-editor .ms-bar b{font-size:14px}
+.mission .ms-edit-tools{margin:0 0 8px;gap:5px}.ms-edit-tools select{flex:1;min-width:82px;max-width:155px}
+.mission .ms-edit-tools button{padding:6px 8px}
+.mission [data-m=table],.mission [data-m=legs]{max-height:clamp(185px,29dvh,360px);overflow:auto;scrollbar-width:thin}
+.mission [data-m=table] .ms-line:first-child{position:sticky;top:0;background:var(--card);z-index:1;padding:5px 0;margin:0}
+.ms-line.chosen>span,.ms-line.chosen input{color:var(--cyan);font-weight:600}
+.ms-line.chosen input{border-color:color-mix(in srgb,var(--cyan) 46%,var(--line));background:var(--msoft)}
+.mission .ms-line.fault input{border-color:var(--bad)}
+.mission .ms-line button:hover{color:var(--bad)}
+.ms-patterns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:12px 0}
+.mission .ms-patterns button{padding:8px 0;display:grid;place-items:center;gap:5px;font-size:13px}
+.mission .ms-patterns svg{width:32px;height:30px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ms-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 14px}
+.ms-editor .ms-form label{display:grid;min-width:0;color:var(--muted);gap:5px}
+.ms-editor .ms-form input{width:100%;min-width:0;height:36px;font:14px var(--mono)}
+.ms-editor p,.ms-editor small{color:var(--muted);font-size:12px;line-height:1.55}
+.ms-editor .ms-batch{border-top:1px solid var(--line);padding:9px 0}
+.ms-editor summary{cursor:pointer;color:var(--cyan);font-size:13px}
+.ms-batch[open] summary{margin-bottom:10px}
+.ms-library{background:var(--card);padding:10px;border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
+.ms-library input,.ms-library select{min-width:120px;flex:1}
+.mission [data-leg]{display:grid;grid-template-columns:28px 1fr auto;text-align:left;align-items:center;gap:12px;padding:10px;width:100%;border:0;background:none;border-bottom:1px solid var(--line);white-space:normal;font:13px var(--mono)}
+.mission [data-leg]:hover{background:var(--msoft)}.mission [data-leg]>b{color:var(--cyan)}.mission [data-leg]>span:last-child{text-align:right}.mission [data-leg] small{display:block}
+.mission.ms-flying .ms-editor,.mission.ms-flying .ms-library{display:none}
+.mission.ms-flying .ms-overview{display:none}
+.mission .ms-rail:has([data-m=disconnect]:not(:disabled)) .ms-control{order:-1}
+@container(max-width:890px){
+ .mission .ms-chart{order:1}.mission .ms-editor{order:2}.mission .ms-profile{order:3}.mission .ms-control{order:4}.mission .ms-log{order:5}
+ .mission .ms-rail:has([data-m=disconnect]:not(:disabled)) .ms-control{order:1}
+ .mission .ms-surface canvas{height:clamp(258px,40dvh,410px)}
+ .mission.ms-flying .ms-surface canvas{height:clamp(179px,32dvh,340px)}
+ .mission .ms-main{position:static}.mission .ms-overview small{font-size:12px}
+ .mission .ms-chart .ms-actions{margin:0}
+}
+@container(max-width:590px){
+ .ms-overview{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px 0;padding:8px 0;margin-bottom:10px}
+ .ms-overview>div:nth-child(3){border:0}.ms-overview small{margin:0}.ms-overview strong{font-size:16px}
+ .mission .ms-heading h2{font-size:18px}.mission .ms-heading span{font-size:12px}
+ .mission .ms-chart .ms-bar>b{display:none}.ms-chart .ms-bar .ms-actions{display:grid;width:100%;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+ .mission .ms-chart .ms-bar .ms-actions button{padding:4px 0;min-width:0;font-size:12px}
+ .mission .ms-chart .ms-legend{gap:7px;padding:8px 10px}.mission .ms-geo-bar{gap:5px;padding:6px 10px}
+ .mission .ms-profile .ms-legend{gap:8px}.mission .ms-tabs button{padding-inline:4px}
+ .mission .ms-heading .ms-actions{gap:4px}.mission .ms-heading button{padding:5px 7px;font-size:12px}
+ .mission .ms-edit-tools button{padding:6px}.ms-editor .ms-form input{font-size:16px}
+ .mission .ms-line input{height:39px}.ms-map-info{font-size:11px;bottom:23px}
+ .mission .ms-chart .ms-bar:has(.ms-live-label:not(:empty)) .ms-actions{display:flex;flex-wrap:wrap}
+}
+@media(pointer:coarse){.mission :is(.ms-actions,.ms-edit-tools,.ms-library) button{min-height:42px}}
+
+.ms-mini{border:1px solid var(--line);border-radius:10px;margin-top:12px;background:var(--card-2);position:relative}
+.ms-mini svg{display:block;width:100%;height:120px;stroke:var(--cyan);stroke-width:2;stroke-linejoin:round;fill:none}
+.ms-mini circle{fill:var(--card)}.ms-mini circle:first-of-type{stroke:var(--warn)}
+.ms-editor .ms-mini small{display:block;text-align:center;font-size:11px;padding-bottom:6px}
+.mission .ms-jump{display:none}.mission .ms-rail>section,.mission .ms-main>section{scroll-margin-top:54px}
+@container(max-width:890px){
+ .mission:not(.ms-flying) .ms-jump{display:flex;gap:5px;padding:6px 0;background:var(--card);position:sticky;top:0;z-index:4;border-radius:12px;margin-bottom:9px}
+ .mission .ms-jump button{flex:1;min-height:36px;padding:5px 0;background:transparent;border:0;box-shadow:none;color:var(--cyan);font-weight:600}
+ .mission .ms-jump button:last-child{background:var(--msoft)}
+ .mission .ms-overview{grid-template-columns:repeat(3,minmax(0,1fr));padding:8px 0}
+ .mission .ms-overview>div:nth-child(n+4){display:none}
+ .mission .ms-overview>div:nth-child(3){border:0}
+ .mission .ms-heading{gap:8px;margin-bottom:9px}.ms-heading>div:first-child span{display:none}
+ .mission .ms-surface canvas{height:clamp(225px,36dvh,395px)}
+ .mission .ms-chart .ms-bar [data-m=pan]{display:none}
+ .mission .ms-geo-bar [data-m=pointer]{display:none}
+ .mission .ms-geo-bar,.mission .ms-geo{padding-block:4px}
+ .mission .ms-geo summary{min-height:28px;line-height:28px}
+ .mission .ms-geo-bar span{font-size:12px}
+}
+@container(min-width:891px){
+ .mission .ms-chart .ms-geo-bar{padding-block:5px}
+ .mission .ms-geo{padding-block:4px}.mission .ms-geo summary{line-height:25px;min-height:25px}
+ .mission .ms-chart .ms-legend{padding-block:7px}
+ .mission .ms-main{position:static}
+ .mission .ms-surface canvas{height:clamp(285px,calc(100dvh - 590px),720px)}
+ .mission .ms-control{scroll-margin-top:8px}
+ .mission.ms-connected .ms-rail .ms-control{order:-1}
+ .mission.ms-flying .ms-main{position:sticky;top:0}
+ .mission .ms-rail [data-m=table]{max-height:clamp(165px,24dvh,340px)}
+}
+
+.ms-chart canvas[data-m=space]{touch-action:none;cursor:grab}.ms-chart canvas[data-m=space]:active{cursor:grabbing}
+.mission .ms-chart [data-m=spaceToggle]{font-weight:650;color:var(--cyan);background:var(--msoft)}
+.mission.ms-3d .ms-geo-bar,.mission.ms-3d .ms-geo,.mission.ms-3d [data-m=credit]{display:none}
+.mission.ms-3d .ms-surface canvas{height:clamp(325px,calc(100dvh - 510px),790px)}
+.ms-path-mode,.ms-elevation{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:9px 0}
+.ms-path-mode small{width:100%}.ms-path-mode button{margin-left:auto}
+.ms-elevation{border:1px solid var(--line);background:var(--card-2);padding:7px 10px;border-radius:10px;font-size:13px}
+.ms-elevation input{min-width:50px;flex:1;width:80px;accent-color:var(--cyan)}
+.mission .ms-elevation button{padding:4px;width:32px;font-size:16px}
+.ms-elevation output{font:600 13px var(--mono);color:var(--cyan);min-width:58px;text-align:right}
+.ms-gradient{margin:8px 0}.ms-gradient summary{min-height:27px;line-height:27px}
+.ms-height-tip{font-size:12px;color:var(--muted);margin:4px 15px}
+.ms-profile canvas{touch-action:none}
+.mission.ms-flying .ms-height-tip,.mission.ms-flying [data-m=spaceToggle]{display:none}
+@container (max-width:590px){.mission .ms-chart .ms-bar>b{display:inline-block}.ms-chart [data-m=spaceToggle]{margin-left:auto}.mission .ms-chart .ms-bar{padding:6px 10px}.mission .ms-heading h2{font-size:16px}.mission .ms-elevation{gap:4px;padding:6px}.mission .ms-elevation button{min-height:36px}.mission .ms-profile canvas{height:145px}.mission.ms-3d .ms-surface canvas{height:clamp(280px,45dvh,430px)}}

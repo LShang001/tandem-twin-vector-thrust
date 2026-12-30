@@ -35,6 +35,41 @@ class MissionUI(LinkHubServerTest):
 
             try:
                 expect(ui('metrics')).to_contain_text('10.33')
+                # 只做离线规划，不创建实机会话；模板、复核、撤销与播放不应触发飞控命令。
+                actions=[]
+                page.on('request',lambda req:actions.append(req.url) if '/api/mission/control' in req.url else None)
+                ui('templateTab').click()
+                for kind in ('circle','eight','rectangle','grid'):
+                    page.locator(f'[data-pattern={kind}]').click()
+                    expect(ui('mini').locator('polyline')).to_have_count(1)
+                ui('generate').click()
+                expect(ui('metrics')).to_contain_text('8 个执行点')
+                ui('continuous').check()
+                expect(ui('smoothNote')).to_contain_text('带速通过')
+                ui('spaceToggle').click();expect(ui('space')).to_be_visible()
+                ui('higher').click();expect(ui('zRead')).to_have_text('0.10 m')
+                ui('spaceToggle').click();expect(ui('map')).to_be_visible()
+                page.locator('.ms-gradient summary').click();ui('ramp').click()
+                expect(ui('table').locator('[data-field=up]').last).to_have_value('1')
+                expect(ui('metrics')).to_contain_text('8 个执行点')
+                ui('legsTab').click(); page.locator('[data-leg="2"]').click()
+                self.assertGreater(float(ui('seek').input_value()),0)
+                ui('rewind').click();ui('play').click();page.wait_for_timeout(200);ui('play').click()
+                self.assertGreater(float(ui('seek').input_value()),0)
+                ui('routeTab').click();ui('copy').click();ui('undo').click();ui('redo').click()
+                expect(ui('table').locator('[data-i]')).to_have_count(9)
+                ui('undo').click();expect(ui('metrics')).to_contain_text('8 个执行点')
+                ui('library').click();ui('title').fill('巡检');ui('stash').click();ui('clear').click();ui('restore').click()
+                expect(ui('metrics')).to_contain_text('8 个执行点');ui('library').click()
+                ui('continuous').uncheck()
+                ui('file').set_input_files(dict(name='route.csv',mimeType='text/csv',buffer=
+                    b'n,e,up,speed,hold\n8,0,0,1,0\n1,0,0,1,0\n9,0,0,1,0\n'))
+                expect(ui('metrics')).to_contain_text('23 m')
+                ui('optimize').click();page.get_by_role('button',name='替换顺序').click()
+                expect(ui('metrics')).to_contain_text('9 m')
+                ui('undo').click();expect(ui('metrics')).to_contain_text('23 m')
+                ui('demo').click();expect(ui('metrics')).to_contain_text('10.33')
+                self.assertEqual(actions,[])
                 ui('clear').click()
                 box = ui('map').bounding_box()
                 x, y = box['x'] + box['width']/2, box['y'] + box['height']/2
@@ -78,6 +113,7 @@ class MissionUI(LinkHubServerTest):
                     self.assertTrue(page.locator('.mission').evaluate('e=>e.scrollWidth<=e.clientWidth+1'))
                 if not self.service.mission.twin_sil._program('coaxial'):
                     self.fail('请先构建三机型 SIL')
+                ui('guided').check();expect(ui('metrics')).to_contain_text('10.33')
                 ui('simulate').click()
                 expect(ui('phase')).to_have_text('就绪')
                 ui('start').click()

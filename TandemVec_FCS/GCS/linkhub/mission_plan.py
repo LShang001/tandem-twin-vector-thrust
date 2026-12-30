@@ -16,7 +16,9 @@ import struct
 def number(data, field, lo, hi, scale=100):
     v = data.get(field) if type(data) is dict else None
     if type(v) not in (int, float) or not lo <= v <= hi:
-        raise ValueError(f'{field} 需要 {lo} 至 {hi} 的数值')
+        label = {'n':'北向距离 m','e':'东向距离 m','up':'高度差 m','speed':'速度 m/s',
+                 'radius':'半径 m','hold':'驻留 s','lat':'纬度','lon':'经度','alt':'悬停高度 m'}.get(field,field)
+        raise ValueError(f'{label} 需要 {lo} 至 {hi} 的数值')
     return round(v * scale) / scale
 
 
@@ -71,7 +73,10 @@ def checked_zones(obstacles):
         raise ValueError('最多 4 个圆形禁入区')
     zones = []
     for z in obstacles:
-        zone = number(z, 'n', -40, 40), number(z, 'e', -40, 40), number(z, 'radius', .5, 15)
+        try:
+            zone = number(z, 'n', -40, 40), number(z, 'e', -40, 40), number(z, 'radius', .5, 15)
+        except ValueError as exc:
+            raise ValueError(f'禁入区 {len(zones)+1} · {exc}') from exc
         if math.hypot(*zone[:2]) > 40:
             raise ValueError('禁入区中心距悬停原点超过 40 m')
         zones.append(zone)
@@ -85,8 +90,80 @@ def encode_return(zones):
         struct.pack('<hhH', *(round(v*100) for v in c)) for c in obstacles)
 
 
+def _continuous(route, legs, zones):
+    """按板端五次 Hermite 生成可飞越的 3D 参考；保护自动绕行折点和末点。"""
+    xyz = [(0.,0.,0.)]+[(b['n'],b['e'],b['up']) for b in route]
+    vectors = [tuple(y-x for x,y in zip(a,b)) for a,b in zip(xyz,xyz[1:])]
+    lengths = [math.hypot(*v) for v in vectors]
+    times = [math.ceil(1000*max(1.,2.5*d/b['speed'],5*abs(v[2]),math.sqrt(9.2*d/.35)))/1000
+             for v,d,b in zip(vectors,lengths,route)]
+    speeds = [(0.,0.,0.)]*(len(route)+1)
+    for i,b in enumerate(route[:-1]):
+        if b['hold'] or not b['waypoint']:
+            continue
+        x,y=vectors[i:i+2]
+        left,right=lengths[i:i+2]
+        if min(left,right)<.09999:
+            raise ValueError(f"航点 {b['waypoint']} · 飞越段短于 0.1 m，请移除重合点或设置驻留")
+        bisect=[a/left+c/right for a,c in zip(x,y)]
+        size=math.hypot(*bisect)
+        if size<.52:
+            raise ValueError(f"航点 {b['waypoint']} · 转向接近折返，请设驻留或加过渡点")
+        t,u=times[i:i+2]
+        scale=.55*min(left/t,right/u)/size
+        v=[k*scale for k in bisect]
+        limit=.55*min(abs(x[2])/t,abs(y[2])/u)
+        v[2]=0. if x[2]*y[2]<=0 else math.copysign(min(limit,abs(v[2])),x[2])
+        if math.hypot(*v)<=.0001:
+            raise ValueError(f"航点 {b['waypoint']} · 请在高度折返点设置驻留")
+        speeds[i+1]=tuple(v)
+        b['fly']=True
+    elapsed=length=0.
+    for leg in legs:
+        start=elapsed
+        prior=length
+        gap=None
+        for i in range(leg['first'],leg['first']+leg['count']):
+            b=route[i]
+            a,c=xyz[i:i+2]
+            v,w=speeds[i:i+2]
+            curved=any(v) or any(w)
+            t=times[i] if curved else b['seconds']
+            # @formula 五次 Bézier 凸包包含曲线。控制点最远偏移 2T/5，净距取下界。
+            # @ref FlightMission.h smoothClear、hermite；参考里程按每段 32 个弦段积分。
+            margin=.4*t*max(math.hypot(*v[:2]),math.hypot(*w[:2]))
+            if zones:
+                clearance=min(distance(a,c,z)-z[2]-margin for z in zones)
+                if clearance<=2.01:
+                    raise ValueError(f"航点 {leg['waypoint']} · 曲线净距不足，请调整位置或让相邻航点驻留")
+                gap=clearance if gap is None else min(gap,clearance)
+            if curved:
+                for pt,vel,sign in ((a,v,1),(c,w,-1)):
+                    if math.hypot(*(pt[j]+sign*.4*t*vel[j] for j in (0,1)))>30:
+                        raise ValueError(f"航点 {leg['waypoint']} · 转弯控制点超出 30 m")
+                last=a
+                for sample in range(1,33):
+                    q=sample/32
+                    u=1-q
+                    s=q**3*(10+q*(-15+6*q))
+                    current=tuple(a[j]+s*(c[j]-a[j])+t*(v[j]*q*u**3*(1+3*q)-w[j]*u*q**3*(1+3*u)) for j in range(3))
+                    length+=math.dist(last,current)
+                    last=current
+                b.update(entry=v,exit=w)
+            else:
+                length+=lengths[i]
+            b.update(start=round(elapsed,3),seconds=t)
+            elapsed+=t
+            arrival=elapsed
+            if not b.get('fly'):elapsed+=.5+b['hold']
+        leg.update(length=round(length-prior,2),start=round(start,3),arrival=round(arrival,3),
+                   end=round(elapsed,3),fly=bool(b.get('fly')),clearance=None if gap is None else math.floor(gap*100)/100)
+        if elapsed>600:raise ValueError(f"航点 {leg['waypoint']} · 参考时间超过 600 秒，请缩短轨迹")
+    return length,elapsed
+
+
 def plan(spec: dict) -> dict:
-    if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour', 'anchor', 'return_home'}:
+    if not isinstance(spec, dict) or set(spec) - {'points', 'zones', 'detour', 'anchor', 'return_home','continuous','guided'}:
         raise ValueError('航线字段不受支持')
     if 'anchor' in spec:
         a=spec['anchor']
@@ -98,17 +175,26 @@ def plan(spec: dict) -> dict:
         raise ValueError('需要 1 至 128 个航点')
     if type(detour) is not bool or type(spec.get('return_home', False)) is not bool:
         raise ValueError('绕行和结束返航开关须为布尔值')
+    continuous=spec.get('continuous',False)
+    if type(spec.get('guided',False)) is not bool:raise ValueError('制导开关必须为布尔值')
+    if type(continuous) is not bool:raise ValueError('连续飞越选项必须为布尔值')
     zones = checked_zones(spec.get('zones', []))
     start = (0., 0., 0.)
     route, length, duration = [], 0., 0.
+    legs = []
     for i, p in enumerate(points, 1):
-        end = number(p, 'n', -30, 30), number(p, 'e', -30, 30), number(p, 'up', -5, 5)
-        speed, hold = number(p, 'speed', .2, 1), number(p, 'hold', 0, 20, 10)
-        if 'anchor' in spec and not 2 <= spec['anchor']['alt']+end[2] <= 30:
-            raise ValueError(f'航点 {i} 超出起飞点相对高度范围')
-        if math.hypot(*end[:2]) > 30:
-            raise ValueError(f'航点 {i} 距原点超过 30 m')
-        path = _path(start[:2], end[:2], zones, detour)
+        first, elapsed, travelled = len(route), duration, length
+        clearance = None
+        try:
+            end = number(p, 'n', -30, 30), number(p, 'e', -30, 30), number(p, 'up', -5, 5)
+            speed, hold = number(p, 'speed', .2, 1), number(p, 'hold', 0, 20, 10)
+            if 'anchor' in spec and not 2 <= spec['anchor']['alt']+end[2] <= 30:
+                raise ValueError('超出起飞点相对高度范围')
+            if math.hypot(*end[:2]) > 30:
+                raise ValueError('距原点超过 30 m')
+            path = _path(start[:2], end[:2], zones, detour)
+        except ValueError as exc:
+            raise ValueError(f'航点 {i} · {exc}') from exc
         last = start
         total = sum(math.dist(a, b) for a, b in zip([start[:2], *path], path))
         passed = 0.
@@ -116,6 +202,9 @@ def plan(spec: dict) -> dict:
             passed += math.dist(last[:2], (n, e))
             final = k == len(path)
             u = end[2] if final else round(start[2] + (end[2] - start[2]) * passed / total, 2)
+            if zones:
+                gap = min(distance(last, (n,e), z) - z[2] for z in zones)
+                clearance = gap if clearance is None else min(clearance, gap)
             dist = math.dist(last, (n, e, u))
             # @formula 五次时间律，峰值速度 1.875 L/T、峰值加速度小于 5.774 L/T²。
             # @ref PROTOCOL-001 板端 duration 同步约束垂向速度、三维速度和加速度。
@@ -127,12 +216,17 @@ def plan(spec: dict) -> dict:
             length += dist
             duration += secs + wait + .5
             last = n, e, u
+        # 执行点与用户航点分开标号。净距指量化后的参考线至物理圆边界，非实际飞行净距。
+        legs.append(dict(waypoint=i, first=first, count=len(route)-first, length=round(length-travelled,2),
+                         start=round(elapsed,3), arrival=round(duration-hold-.5,3), end=round(duration,3),
+                         clearance=None if clearance is None else math.floor(clearance*100)/100))
         start = end
         if len(route) > 128:
-            raise ValueError('自动绕行后超过 128 个执行点，请拆分航线')
-    if duration > 600:
-        raise ValueError('预计用时超过 600 秒，请拆分航线')
-    return dict(route=route, zones=[dict(n=n, e=e, radius=r) for n, e, r in zones],
+            raise ValueError(f'航点 {i} · 自动绕行后超过 128 个执行点，请拆分航线')
+        if not continuous and duration > 600:
+            raise ValueError(f'航点 {i} · 预计用时超过 600 秒，请拆分航线')
+    if continuous:length,duration=_continuous(route,legs,zones)
+    return dict(route=route, legs=legs, continuous=continuous, zones=[dict(n=n, e=e, radius=r) for n, e, r in zones],
                 length=round(length, 2), seconds=round(duration, 3))
 
 
@@ -140,10 +234,10 @@ def encode_plan(spec: dict) -> bytes:
     """下发前从原始输入重新规划，不接受客户端自行指定的时间或绕行结果。"""
     checked = plan(spec)
     points, zones = checked['route'], checked['zones']
-    data = bytearray([len(points), len(zones)])
+    data = bytearray([len(points), len(zones) | (128 if checked['continuous'] else 0) | (64 if spec.get('guided') else 0)])
     for p in points:
         data += struct.pack('<hhhBB', *(round(p[k] * 100) for k in ('n', 'e', 'up', 'speed')),
-                            round(p['hold'] * 10))
+                            255 if p.get('fly') else round(p['hold'] * 10))
     for z in zones:
         data += struct.pack('<hhH', *(round(z[k] * 100) for k in ('n', 'e', 'radius')))
     return bytes(data)

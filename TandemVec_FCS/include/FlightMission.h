@@ -27,6 +27,8 @@ struct Route {
   uint8_t count, zones;
   Point points[128];
   Circle avoid[4];
+  bool guided = false; // 机载机只下调已核验轨迹的时间推进上限
+  bool smooth = false;  // 仅新版显式请求才允许飞越，旧包留在停稳模式
 };
 struct Observation {
   Vec pos, vel;
@@ -77,16 +79,61 @@ inline bool validZones(const Route &r) {
   }
   return true;
 }
-inline bool valid(const Route &r, float originHeight, uint32_t *nominalMs=nullptr) {
-  if (!r.count || r.count>128 || !validZones(r)) return false;
-  Vec a{};
-  uint32_t total = 0;
-  for (unsigned i=0; i<r.count; ++i) {
-    const Point &p = r.points[i];
-    if (!(p.speed>=.2f && p.speed<=1.f && p.holdMs<=20000) ||
-        !inside(p.offset,originHeight) || !clear(r,a,p.offset,2.f)) return false;
-    total += duration(p.offset-a,p.speed) + p.holdMs + 500u;
-    a = p.offset;
+// 新版 v3 轨迹模式。仅 0xff 表示飞越，0 仍是“停稳后立即继续”。
+constexpr uint16_t kFlyThrough=25500;
+inline bool fly(const Point &p) { return p.holdMs==kFlyThrough; }
+// @formula 五次 Hermite 的两端速度沿相邻弦的单位角平分线，端点加速度为零。
+// @ref PROTOCOL-001 连续段。|v|T ≤ .55L，|vz|T ≤ .55|Δz|，保守时间界保证限幅。
+inline uint32_t smoothDuration(Vec d,float speed) {
+  const float length=std::sqrt(norm2(d));
+  const float t=std::fmax(1.f,std::fmax(5.f*std::fabs(d.u),
+      std::fmax(2.5f*length/speed,std::sqrt(9.2f*length/.35f))));
+  return uint32_t(std::ceil(1000.f*t));
+}
+inline Vec hermite(Vec a, Vec b, Vec v, Vec w, float seconds, float t) {
+  const float u=1.f-t;
+  return a+(b-a)*(t*t*t*(10.f+t*(-15.f+6.f*t)))+
+      (v*(t*u*u*u*(1.f+3.f*t))-w*(u*t*t*t*(1.f+3.f*u)))*seconds;
+}
+inline bool tangent(Vec a,const Point &b,const Point &c,Vec &v) {
+  const Vec x=b.offset-a,y=c.offset-b.offset;
+  const float l=std::sqrt(norm2(x)),r=std::sqrt(norm2(y));
+  if (!(l>=.09999f && r>=.09999f)) return false;
+  const float t=smoothDuration(x,b.speed)*.001f,u=smoothDuration(y,c.speed)*.001f;
+  const Vec bisect=x*(1.f/l)+y*(1.f/r);
+  const float magnitude=std::sqrt(norm2(bisect));
+  if (!(magnitude>=.52f)) return false; // 近反向折返必须显式停稳
+  v=bisect*(.55f*std::fmin(l/t,r/u)/magnitude);
+  const float vertical=.55f*std::fmin(std::fabs(x.u)/t,std::fabs(y.u)/u);
+  v.u=x.u*y.u<=0.f?0.f:std::copysign(std::fmin(vertical,std::fabs(v.u)),x.u);
+  return norm2(v)>1e-8f;
+}
+// 五次 Bézier 控制多边形由 A、A+vT/5、A+2vT/5、B−2wT/5、B−wT/5、B 组成。
+// 包线为凸集。按端点偏移扩张直线的净距，覆盖整条曲线，不依赖离散采样碰撞检测。
+inline bool smoothClear(const Route &r, Vec a,Vec b,Vec v,Vec w,float seconds,float height) {
+  const Vec x=v*(.4f*seconds),y=w*(.4f*seconds);
+  return inside(a+x,height) && inside(b-y,height) &&
+      clear(r,a,b,2.f+std::sqrt(std::fmax(xy2(x),xy2(y))));
+}
+inline bool valid(const Route &r, float originHeight, uint32_t *nominalMs=nullptr,
+                  Vec a={},unsigned first=0) {
+  if (!r.count || r.count>128 || first>=r.count || !validZones(r) || !inside(a,originHeight)) return false;
+  uint32_t total=0;
+  for (unsigned i=first;i<r.count;i++) {
+    const Point &p=r.points[i];
+    if (!(p.speed>=.2f && p.speed<=1.f) || !inside(p.offset,originHeight) ||
+        (fly(p) ? (!r.smooth || i+1>=r.count) : p.holdMs>20000)) return false;
+  }
+  Vec entry{};
+  for (unsigned i=first;i<r.count;++i) {
+    const Point &p=r.points[i];
+    Vec exit{};
+    if (fly(p) && !tangent(a,p,r.points[i+1],exit)) return false;
+    const bool curved=fly(p)||norm2(entry)>0.f;
+    const uint32_t ms=curved?smoothDuration(p.offset-a,p.speed):duration(p.offset-a,p.speed);
+    if (curved ? !smoothClear(r,a,p.offset,entry,exit,ms*.001f,originHeight) : !clear(r,a,p.offset,2.f)) return false;
+    total+=ms+(fly(p)?0u:p.holdMs+500u);
+    entry=exit; a=p.offset;
   }
   if (nominalMs) *nominalMs=total;
   return total<=600000;
@@ -142,6 +189,7 @@ class Executive {
   Vec origin{}, measured{}, target{};
   bool relinquish = false;
   float heading=NAN;
+  bool guided() const {return route_.guided && !returning() && active() && phase!=Jogging;}
   bool canJogBody() const { return std::isfinite(heading) && std::fabs(heading)<=6.284f; }
   ReturnStage rtl=NoReturn;
   HomeStatus homeStatus() const {
@@ -190,6 +238,7 @@ class Executive {
           sequence=0;
           index=0;
           route_.count=route_.zones=0;
+          route_.smooth=route_.guided=false;
           origin=target=measured;
           rtl=NoReturn;
           path_.step=path_.count=0;
@@ -245,7 +294,8 @@ class Executive {
     // 失联、停滞、驻留、任务总超时全部使用独立的飞控时钟，不受慢放影响。
     if (progressMs_ < legMs_) {
       const float distance = std::sqrt(norm2(measured-target));
-      const float requested = std::fmax(0.f,std::fmin(1.f,(2.f-distance)/1.2f));
+      const float ceiling=guided() ? pace_ : 1.f;
+      const float requested = std::fmax(0.f,std::fmin(ceiling,(2.f-distance)/1.2f));
       const float step = .00025f*dt;
       const float next = std::fmax(rate_-step,std::fmin(rate_+step,requested));
       progressMs_ += .5f*(next+rate_)*dt;
@@ -253,7 +303,19 @@ class Executive {
       if (now-legStart_ > 3u*legMs_+15000u) return finish(Tracking);
       if (progressMs_ < legMs_) {
         const float t=progressMs_/legMs_;
-        target=from_+(origin+p.offset-from_)*(t*t*t*(10.f+t*(-15.f+6.f*t)));
+        target=curved_ ? hermite(from_,origin+p.offset,entry_,exit_,legMs_*.001f,t) :
+                        from_+(origin+p.offset-from_)*(t*t*t*(10.f+t*(-15.f+6.f*t)));
+        return;
+      }
+      if (rtl!=Inbound && fly(p)) {
+        // 交界处不重置时间伸缩率。带入不足一拍的余量，避免反复短暂停顿。
+        const float carry=progressMs_-legMs_;
+        target=origin+p.offset;
+        ++index;
+        beginLeg(now,true);
+        if (phase!=Running) return;
+        progressMs_=carry;
+        target=hermite(from_,origin+leg().offset,entry_,exit_,legMs_*.001f,carry/legMs_);
         return;
       }
       endpoint_=now;
@@ -322,6 +384,7 @@ class Executive {
       if (!plan || !valid(*plan,origin.u,&planned) || !clear(*plan,measured-origin,plan->points[0].offset,2.f))
         return InvalidRoute;
       if (speed2_>.25f || norm2(measured-origin)>1.f) return NotSettled;
+      if (plan->smooth && !valid(*plan,origin.u,&planned,measured-origin)) return InvalidRoute;
       if (op==StartWithReturn) {
         if (homeStatus()!=Available) return homeStatus()==Outside ? HomeOutside : NoHome;
         ReturnPath preview;
@@ -330,6 +393,7 @@ class Executive {
         rtl=AtEnd;
       }
       route_=*plan;
+      pace_=1.f;
       target=measured;
       since_=now;
       beginLeg(now);
@@ -341,6 +405,8 @@ class Executive {
       if (rtl==Braking) brake(now);
       else {
         if (!clear(route_,measured-origin,leg().offset,2.f)) return InvalidRoute;
+        if (rtl!=Inbound && route_.smooth && !valid(route_,origin.u,nullptr,measured-origin,index))
+          return InvalidRoute;
         target=measured;
         beginLeg(now);
       }
@@ -381,6 +447,11 @@ class Executive {
       const float scale=.5f/std::fmax(1.f,std::sqrt(xy2(vector)));
       jog_={scale*vector.n,scale*vector.e,.3f*vector.u};
     } else if (op!=Beat || !active() || phase==Jogging) return WrongState;
+    else if (guided()) {
+      // 带制导标志必须每拍收到有界速率，不允许普通心跳代替。返航由板端单独接管。
+      if (direction<35 || direction>100) return Malformed;
+      pace_=direction*.01f;
+    } else if (direction && !returning()) return Malformed;
     sequence=seq;
     received_=now;
     return Ok;
@@ -407,14 +478,21 @@ class Executive {
     legStart_=dwell_=now;
   }
   const Point &leg() const { return rtl==Inbound ? inbound_ : route_.points[index]; }
-  void beginLeg(uint32_t now) {
+  void beginLeg(uint32_t now,bool crossing=false) {
     if (rtl==Inbound)
       inbound_={ReturnPath::offset(route_,origin,path_.via[path_.step],path_.up),ReturnPath::speed,0};
     from_=target;
     legStart_=now;
     progressMs_=0.f;
-    rate_=1.f;
-    legMs_=duration(origin+leg().offset-from_,leg().speed);
+    if (!crossing) rate_=guided()?pace_:1.f;
+    entry_=crossing?exit_:Vec{};
+    exit_={};
+    const bool through=rtl!=Inbound && fly(leg());
+    curved_=through||crossing;
+    if (through && !tangent(from_-origin,leg(),route_.points[index+1],exit_)) return finish(Tracking);
+    legMs_=curved_?smoothDuration(origin+leg().offset-from_,leg().speed):duration(origin+leg().offset-from_,leg().speed);
+    if (curved_ && !smoothClear(route_,from_-origin,leg().offset,entry_,exit_,legMs_*.001f,origin.u))
+      return finish(Exclusion);
     phase=Running;
   }
   void finish(Reason why) {
@@ -431,7 +509,9 @@ class Executive {
   uint32_t lowSince_=0, lastLow_=0, last_=0, since_=0, received_=0, legStart_=0, legMs_=0, dwell_=0;
   float speed2_=0, progressMs_=0, rate_=1;
   uint32_t endpoint_=0;
-  Vec from_{}, jog_{};
+  Vec from_{}, jog_{}, entry_{}, exit_{};
+  bool curved_=false;
+  float pace_=1.f;
   Route route_{};
 };
 inline Executive &controller() { static Executive instance; return instance; }

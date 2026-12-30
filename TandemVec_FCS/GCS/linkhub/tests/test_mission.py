@@ -38,6 +38,40 @@ class Geometry(unittest.TestCase):
             self.assertGreater(mp.distance(a, b, (5, 0)), 3)
         self.assertEqual(len(mp.encode_plan(spec)), 8 + 8 * len(plan['route']))
 
+    def test_continuous_geometry(self):
+        route=dict(continuous=True,points=[dict(point(3,0,.5),speed=.8,hold=0),dict(point(3,3,1),hold=0)])
+        plan=mp.plan(route);wire=mp.encode_plan(route)
+        self.assertEqual((wire[1],wire[9],wire[17]),(128,255,0))
+        self.assertEqual(plan['seconds'],20.143)
+        self.assertEqual(plan['route'][0]['exit'],plan['route'][1]['entry'])
+        self.assertGreater(min(plan['route'][0]['exit']),0)
+        self.assertTrue(plan['legs'][0]['fly'])
+        self.assertFalse(plan['legs'][-1]['fly'])
+        self.assertEqual(plan['legs'][0]['arrival'],plan['legs'][1]['start'])
+        with self.assertRaisesRegex(ValueError,'曲线净距'):
+            mp.plan(dict(route,zones=[dict(n=0,e=-3.1,radius=1)]))
+        with self.assertRaisesRegex(ValueError,'折返'):
+            mp.plan(dict(route,points=[route['points'][0],point(0)]))
+        with self.assertRaises(ValueError):mp.plan(dict(route,continuous=1))
+
+    def test_leg_inspection_and_clearance(self):
+        spec=dict(points=[point(10,0,1),point(12,1,0)], zones=[dict(n=5,e=0,radius=1)])
+        report=mp.plan(spec)
+        first,last=report['legs']
+        self.assertEqual(first['waypoint'],1)
+        self.assertGreater(first['count'],1)
+        self.assertEqual(first['count'],last['first'])
+        self.assertAlmostEqual(last['start'],first['end'])
+        self.assertAlmostEqual(last['end'],report['seconds'])
+        self.assertAlmostEqual(last['end']-last['arrival'],1.0)
+        self.assertEqual(last['count']+last['first'],len(report['route']))
+        self.assertGreaterEqual(first['clearance'],2.01)
+        self.assertIsNone(mp.plan(SAMPLE)['legs'][0]['clearance'])
+        with self.assertRaisesRegex(ValueError,'航点 2'):
+            mp.plan(dict(points=[point(),point(31)]))
+        with self.assertRaisesRegex(ValueError,'禁入区 1'):
+            mp.plan(dict(SAMPLE,zones=[dict(n=5,e=0,radius=-1)]))
+
     def test_validation(self):
         for p in (point(math.nan), point(25, 25), point(up=-6), point(e=True),
                   dict(point(), speed=0), dict(point(), hold=21)):
@@ -331,6 +365,42 @@ class FirmwareLoop(unittest.TestCase):
         p = anocom.mission_payload(op, self.s['key'], self.seq, self.s['stamp'], body)
         self.s = self.sim.exchange(p, ticks)
         self.assertEqual(self.s['echo'], self.seq)
+
+    def test_guided_feedback(self):
+        self.assertEqual(mission.guidance_rate([0,0,0],[0,0,0]),100)
+        self.assertEqual(mission.guidance_rate([0,0,0],[2,0,0]),35)
+        with self.assertRaises(RuntimeError):mission.guidance_rate([0,0,0],[math.nan,0,0])
+        ws=mission.Workstation();ws.console=self.sim;ws.sid='guide';ws.state=self.s;ws.seq=self.seq
+        self.assertFalse(ws.request(None,'start','guide',dict(SAMPLE,guided=True))['rejection'])
+        rates=[]
+        for _ in range(1000):
+            self.sim.last-=.095
+            result=ws.request(None,'beat','guide')['state']
+            rates.append(result['guidance_pct'])
+            if result['phase']>=6:break
+        self.assertEqual(result['phase'],6,result)
+        self.assertGreaterEqual(min(rates),35);self.assertLess(min(rates),100)
+        print('guided SIL',len(rates),min(rates),max(rates))
+
+    def test_continuous_3d_firmware(self):
+        points=[dict(point(*p),hold=0) for p in [(2,0,.3),(4,1,.6),(4,3,.8),(2,4,.5),(0,3,.2)]]
+        self.send(1,mp.encode_plan(dict(points=points,continuous=True)))
+        self.assertEqual(self.s['result'],0)
+        seen=set();stops=set();errors=[];crossings=[]
+        for _ in range(1100):
+            prev=self.s
+            self.send(2,ticks=20)
+            seen.add(self.s['index'])
+            if self.s['phase']==3:stops.add(self.s['index'])
+            if self.s['index']!=prev['index']:
+                crossings.append(math.dist(self.s['target'],prev['target'])/.1)
+            errors.append(math.dist(self.s['position'],self.s['target']))
+            if self.s['phase'] in (6,7):break
+        self.assertEqual(self.s['phase'],6,self.s)
+        self.assertEqual(seen,set(range(5)));self.assertEqual(stops,{4})
+        self.assertEqual(len(crossings),4);self.assertGreater(min(crossings),0)
+        self.assertLess(max(errors),2.5)
+        print('3D SIL reference crossings m/s',crossings,'peak tracking m',max(errors))
 
     def test_closed_loop(self):
         self.send(1, mp.encode_plan(SAMPLE))

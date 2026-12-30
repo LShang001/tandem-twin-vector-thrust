@@ -31,24 +31,13 @@ function label(c,x,y,text,color,align='center') {
   c.fillStyle=color;c.textAlign=align;c.textBaseline='middle';c.fillText(text,x,y);
 }
 const origin={n:0,e:0,up:0};
-export function preview(plan,time) {
-  let a=origin;
-  for(const b of plan.route){
-    if(time<=b.start+b.seconds){
-      // @formula 五次时间律与板端一致，速度由时间导数求得。驻留段速度为零。
-      // @ref PROTOCOL-001 此时间轴是名义参考，不计实际跟踪等待。
-      const t=Math.max(0,(time-b.start)/b.seconds),s=t*t*t*(10+t*(-15+6*t));
-      const length=Math.hypot(b.n-a.n,b.e-a.e,b.up-a.up);
-      return {n:a.n+s*(b.n-a.n),e:a.e+s*(b.e-a.e),up:a.up+s*(b.up-a.up),
-        v:30*t*t*(1-t)*(1-t)*length/b.seconds};
-    }
-    a=b;
-  }
-  return {...a,v:0};
-}
-export function profile(cv,plan,cursor){
+import {samplePlan as preview} from './mission-design.js';
+export {preview};
+const profiles=new WeakMap();
+export function profile(cv,plan,cursor,selection,draft){
+  cv.handles=[];
   const ctx=context(cv);if(!ctx||!plan)return;
-  const {c,w,h,grid,muted,accent,amber,fg}=ctx;
+  const {c,w,h,grid,muted,accent,amber,fg,bg}=ctx;
   const z=Math.max(1,...plan.route.map(p=>Math.ceil(Math.abs(p.up))));
   const x=t=>34+(w-75)*t/plan.seconds,y=u=>h/2-u*(h/2-13)/z, speed=v=>h-13-v*(h-26);
   for(const u of [-z,0,z]){
@@ -56,11 +45,30 @@ export function profile(cv,plan,cursor){
   }
   for(const v of [0,.5,1])label(c,w-34,speed(v),v.toFixed(1),muted,'left');
   for(const p of plan.route)stroke(c,[[x(p.start),11],[x(p.start),h-11]],grid);
-  const height=[],vel=[];
-  for(let i=0;i<=480;++i){
-    const t=plan.seconds*i/480,pt=preview(plan,t);height.push([x(t),y(pt.up)]);vel.push([x(t),speed(pt.v)]);
+  let cache=profiles.get(cv);
+  if(!cache||cache.plan!==plan||cache.w!==w||cache.h!==h){
+    const height=[],vel=[];
+    // 按实际段采样，长任务中的短航段也保留速度峰值及驻留末端。
+    for(const b of plan.route){
+      const count=Math.max(12,Math.ceil(b.seconds/plan.seconds*300)*2);
+      for(let i=0;i<=count;i++){
+        const t=b.start+b.seconds*i/count,pt=preview(plan,t);
+        height.push([x(t),y(pt.up)]);vel.push([x(t),speed(pt.v)]);
+      }
+      height.push([x(b.start+b.seconds+(b.fly?0:b.hold+.5)),y(b.up)]);
+      if(!b.fly)vel.push([x(b.start+b.seconds+b.hold+.5),speed(0)]);
+    }
+    cache={plan,w,h,height,vel};profiles.set(cv,cache);
   }
+  const {vel,height}=cache;
   stroke(c,vel,amber,1.6);stroke(c,height,accent,2);
+  for(const b of plan.route){
+    if(!b.waypoint)continue;
+    const index=b.waypoint-1,active=index===selection,up=active&&draft!=null?draft:b.up;
+    const px=x(b.start+b.seconds),py=Math.max(7,Math.min(h-7,y(up)));
+    cv.handles.push({x:px,y:py,index,scale:(h/2-13)/z});
+    circle(c,px,py,active?5:3.5,accent,active?accent:bg,1.5);
+  }
   stroke(c,[[x(cursor),6],[x(cursor),h-6]],fg,1,[3,3]);
 }
 
@@ -106,10 +114,23 @@ export class RouteMap {
       circle(c,x,y,m*z.radius,red,'rgba(235,88,70,.16)',1.5);label(c,x,y,'Z'+(i+1),red);
     }
     const route=[origin,...(plan?.route||spec.points)];
-    stroke(c,route.map(pt),plan?accent:red,2,[7,5]);
+    if(plan?.continuous){
+      const trace=[pt(origin)];
+      for(const b of plan.route)for(let k=1;k<=20;k++)trace.push(pt(preview(plan,b.start+b.seconds*k/20)));
+      stroke(c,trace,accent,2.4);
+      if(cursor>0){const p=preview(plan,cursor),b=plan.route[p.index];
+        const last=20*p.index+Math.floor(20*Math.min(1,(cursor-b.start)/b.seconds));
+        stroke(c,[...trace.slice(0,last+1),pt(p)],amber,3);
+      }
+    }else{
+      stroke(c,route.map(pt),plan?accent:red,2,[7,5]);
+      if(plan&&cursor>0){const p=preview(plan,cursor);stroke(c,[...route.slice(0,p.index+1),p].map(pt),accent,3);}
+    }
     for(let i=1;i<route.length;++i){
       const [x,y]=pt(route[i]), [a,b]=pt(route[i-1]);
-      if(Math.hypot(x-a,y-b)>62){
+      const leg=plan?.legs?.[selection];
+      if(!plan?.continuous&&leg&&i>leg.first&&i<=leg.first+leg.count)stroke(c,[[a,b],[x,y]],accent,3);
+      if(!plan?.continuous&&Math.hypot(x-a,y-b)>62){
         c.save();c.translate((a+x)/2,(b+y)/2);c.rotate(Math.atan2(y-b,x-a));
         stroke(c,[[-4,-4],[2,0],[-4,4]],accent,2);c.restore();
       }
@@ -126,7 +147,7 @@ export class RouteMap {
       const [x,y]=pt(p),active=selection===i;
       const interval=Math.max(1,Math.ceil(spec.points.length/14));
       if(!active && i%interval && i!==spec.points.length-1){circle(c,x,y,3,accent,bg);return;}
-      if(active)circle(c,x,y,16,accent,null);
+      if(active)circle(c,x,y,17,accent,null,2);
       circle(c,x,y,11,accent,active?accent:bg,1.5);label(c,x,y+1,String(i+1),active?bg:fg);
     });
     if(current){
@@ -152,7 +173,11 @@ export class RouteMap {
         if(key==='target')circle(c,x,y,9,color,null,2);
         else circle(c,x,y,key==='truth'?4:6,bg,color,1.5);
       }
-    } else if(plan&&cursor>0)circle(c,...pt(preview(plan,cursor)),6,bg,accent,2);
+    }
+    if(plan&&cursor>0&&!current?.count){
+      const [x,y]=pt(preview(plan,cursor));
+      circle(c,x,y,10,bg,amber,3);circle(c,x,y,3,bg,bg);
+    }
     label(c,w-9,h-33,spacing+' m / 格',muted,'right');
   }
 }

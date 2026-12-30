@@ -157,10 +157,21 @@ def check_anchor(link, anchor, state):
         raise ValueError('实测悬停点与地图原点相差超过 1 m 或高度差超过 0.5 m，拒绝下发')
 
 
+def guidance_rate(position, target):
+    """机载前向进度调节。只降低已核验参考的推进上限，姿态、路径和保护仍由飞控执行。"""
+    if not all(isinstance(v,list) and len(v)==3 and all(type(x) in (float,int) and math.isfinite(x) for x in v)
+               for v in (position,target)):
+        raise RuntimeError('缺少有效三维回执，停止制导')
+    # @formula 位置误差 0.30 m 内全速，至 1.30 m 线性降至 35%，板端仍可进一步降至零。
+    # @ref FlightMission.h 时间伸缩，单位 m，控制量为整数百分比。
+    return max(35, min(100,round(100-65*(math.dist(position,target)-.30))))
+
+
 class Workstation:
     """单操作者、单通道、单笔在途。句柄与飞控授权号分离，连接改变后不能复用。"""
     def __init__(self):
         # 同一时刻只允许一个业务请求。回收计时器只持状态锁，短暂重排定时器不代表飞控在忙。
+        self.guided = False
         self.commands = threading.Lock()
         self.lock = threading.RLock()
         self.sid = None
@@ -186,6 +197,7 @@ class Workstation:
 
     def close(self):
         with self.lock:
+            self.guided = False
             self.sid = self.port = None
             self.state = {}
             if self.timer:
@@ -253,6 +265,11 @@ class Workstation:
         body = b''
         if action == 'start':
             body = encode_plan(data)
+            if data.get('guided') and (self.state.get('version')!=3 or
+                    (not self.console and not (getattr(link,'gateway',False) is True and link.protocol=='anocom'))):
+                raise ValueError('反馈制导仅支持机载 UART8 直连和共轴仿真，需新版 v3 固件')
+            if data.get('continuous') and self.state.get('version') != 3:
+                raise ValueError('连续航线需要支持飞越的 v3 固件，拒绝降级为逐点停稳')
             if data.get('return_home'):
                 if self.state.get('version') not in (2,3) or self.state.get('home_status') != 1:
                     raise ValueError('飞控没有可用的起飞点，禁止启动带返航的航线')
@@ -265,14 +282,22 @@ class Workstation:
             body = bytes([data])
         elif data is not None:
             raise ValueError('该命令不接受参数')
+        if action=='beat' and self.guided and self.state.get('rtl',0)<2:
+            body=bytes([guidance_rate(self.state.get('position'),self.state.get('target'))])
         if action=='start' and len(body)>112:
             crc=binascii.crc_hqx(body,0xffff)
             for offset in range(0,len(body),96):
                 r=self._send(link,8,struct.pack('<HHH',len(body),offset,crc)+body[offset:offset+96])
                 if r['state']['phase']!=1 or r['state']['result']:
                     return r
-            return self._send(link,12 if op == 11 else 9,struct.pack('<H',crc))
-        return self._send(link,op,body)
+            response=self._send(link,12 if op == 11 else 9,struct.pack('<H',crc))
+        else:
+            response=self._send(link,op,body)
+        if action=='start' and not response['rejection']:
+            self.guided=bool(data.get('guided'))
+        if self.guided and action=='beat' and body:
+            response['state']['guidance_pct']=body[0]
+        return response
 
     def _send(self,link,op,body):
         prev = self.state

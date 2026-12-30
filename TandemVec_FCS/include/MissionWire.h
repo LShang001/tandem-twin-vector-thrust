@@ -25,9 +25,13 @@ inline uint16_t checksum(const uint8_t *data, unsigned n) {
   return crc;
 }
 inline float metres(const uint8_t *p) { return int16_t(read16(p))/100.f; }
-inline bool unpack(Route &r, const uint8_t *p, unsigned n) {
-  if (n<2 || p[0]>128 || p[1]>4 || n!=2u+8u*p[0]+6u*p[1]) return false;
-  r.count=p[0]; r.zones=p[1]; p+=2;
+inline bool unpack(Route &r, const uint8_t *p, unsigned n,bool allowSmooth=false) {
+  if (n<2 || p[0]>128) return false;
+  const unsigned zones=p[1]&0x3fu;
+  const bool guided=(p[1]&0x40u)!=0;
+  const bool smooth=(p[1]&0x80u)!=0;
+  if (((smooth||guided) && (!allowSmooth || !p[0])) || zones>4 || n!=2u+8u*p[0]+6u*zones) return false;
+  r.count=p[0]; r.zones=uint8_t(zones); r.smooth=smooth; r.guided=guided; p+=2;
   for (unsigned i=0; i<r.count; ++i,p+=8)
     r.points[i]={{metres(p),metres(p+2),metres(p+4)},p[6]/100.f,uint16_t(100*p[7])};
   for (unsigned i=0; i<r.zones; ++i,p+=6)
@@ -76,17 +80,20 @@ inline uint8_t exchange(Executive &ctl, uint32_t now, const uint8_t *p, unsigned
     if (upload.ticket!=key || !key || upload.used!=upload.length || !upload.used ||
         now-upload.last>1500u || upload.crc!=read16(p+14) || checksum(upload.bytes,upload.used)!=upload.crc)
       result=Stale;
-    else if (unpack(plan,upload.bytes,upload.used)) {
+    else if (unpack(plan,upload.bytes,upload.used,p[0]==3)) {
       result=ctl.command(now,op==Commit ? Start : StartWithReturn,key,seq,stamp,&plan);
       upload.used=0;
     }
+  } else if (op==Beat) {
+    if (n!=16 && !(p[0]==3 && n==17 && p[14]>=35 && p[14]<=100)) return false;
+    result=ctl.command(now,op,key,seq,stamp,nullptr,n==17?p[14]:0);
   } else if (op==VectorJog) {
     if (n!=22) return false;
     const Vec v={int16_t(read16(p+14))*.001f,int16_t(read16(p+16))*.001f,int16_t(read16(p+18))*.001f};
     result=ctl.command(now,op,key,seq,stamp,nullptr,0,v,p[0]==3);
   } else {
     if (op==Start || op==StartWithReturn || op==ReturnNow) {
-      if (!unpack(plan,p+14,n-16) || (op==ReturnNow && plan.count)) return false;
+      if (!unpack(plan,p+14,n-16,p[0]==3) || (op==ReturnNow && plan.count)) return false;
     } else if (n!=(op==Jog ? 17u : 16u)) return false;
     result=ctl.command(now,op,key,seq,stamp,&plan,p[14],{},p[0]==3);
   }

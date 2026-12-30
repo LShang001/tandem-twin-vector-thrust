@@ -100,6 +100,7 @@ export function setupGeo(root,map,read,edit,draw){
     const data={action:write?'write':'read'};
     if(write){
       if(!plan)throw new Error('请先通过规划校验');
+      if(spec.continuous||spec.guided)throw new Error('地理航点库不携带飞越和制导标志，请用 JSON 保存并通过任务执行下发');
       if(!await askConfirm(`以 ${proto} 写入 ${plan.route.length} 个地理点并逐项读回。${proto==='anocom'?'ANO 另含 HOME，不传驻留。':'MAVLink 不传逐点速度。'}此操作覆盖临时列表，不启动飞行。`,{title:'写入上锁飞控的航点库'}))return;
       if(read().plan!==plan||state.status.protocol!==proto)throw new Error('航线或协议已改变');
       data.confirm=proto;data.home={lat:a.lat,lon:a.lon,alt:0};
@@ -109,9 +110,9 @@ export function setupGeo(root,map,read,edit,draw){
     const result=await api('/api/mission/archive',{method:'POST',body:data});
     if(!write&&result.points.length){
       const points=result.points.map(p=>localPoint(a,p));
-      const next={...spec,points};await api('/api/mission/plan',{method:'POST',body:next});
+      const next={...spec,continuous:false,guided:false,points};await api('/api/mission/plan',{method:'POST',body:next});
       if(read().spec!==spec||read().plan!==plan)throw new Error('本地航线已改变，未覆盖');
-      edit(()=>{spec.points=points;},true);
+      edit(()=>{spec.points=points;spec.continuous=false;spec.guided=false;},true);
     }
     $('archiveStatus').textContent=`${result.protocol} · ${result.points.length} 点${write?'已读回校验':'已读取'}`;
   }

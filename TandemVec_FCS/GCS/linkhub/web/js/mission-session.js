@@ -157,7 +157,7 @@ export function session(root,read,update,adopt){
     const before=read(),old=sid;
     if(!before.valid||!old||$('start').disabled)return;
     const approvedHome=JSON.stringify(state.home);
-    if(!sim&&!await askConfirm(`将执行 ${before.plan.route.length} 个点，共 ${before.plan.length} m。坐标相对本次 CH10 授权时的悬停点。${before.spec.return_home?`末点后保持高度返航至起飞点（相对悬停点北 ${num(state.home[0])}、东 ${num(state.home[1])} 米），里程仅计去程。`:''}已确认现场净空和遥控接管？`,
+    if(!sim&&!await askConfirm(`将执行${before.spec.guided?'机载反馈制导 · ':''}${before.spec.continuous?'连续飞越':'逐点停稳'}航线，共 ${before.plan.route.length} 个点，共 ${before.plan.length} m。坐标相对本次 CH10 授权时的悬停点。${before.spec.return_home?`末点后保持高度返航至起飞点（相对悬停点北 ${num(state.home[0])}、东 ${num(state.home[1])} 米），里程仅计去程。`:''}已确认现场净空和遥控接管？`,
         {title:'向实机发送航线',danger:true,okText:'下发并执行'}))return;
     if(old===sid&&state.phase===1&&read().plan===before.plan&&(!before.spec.return_home||JSON.stringify(state.home)===approvedHome)){
       // 让在途查询返回后再执行，冻结已确认的输入，避免把下一次编辑内容发出去。

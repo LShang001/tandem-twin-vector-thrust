@@ -159,7 +159,55 @@ static void testReturn() {
   p[0]=1;put16(p+16,checksum(p,16));assert(!exchange(w.c,w.t,p,18,out));
   std::puts("return: launch latch, envelope, brake, dwell, interlocks, zones, v2 and stale tickets OK");
 }
+static void testContinuous() {
+  Bench b;b.grant();b.line.smooth=true;
+  b.line.points[0]={{3,0,.5f},.8f,kFlyThrough};
+  b.line.points[1]={{3,3,1},.75f,0};
+  uint32_t nominal=0;assert(valid(b.line,10,&nominal));
+  assert(b.send(Start)==Ok);
+  unsigned passed=0;
+  for(int j=0;j<8000 && b.c.active();j++) {
+    if(j%40==0)assert(b.send(Beat)==Ok);
+    Vec old=b.c.target; const unsigned before=b.c.index;
+    b.in.pos=old;b.tick();
+    const Vec dv=(b.c.target-old)*200.f;
+    assert(norm2(dv)<.801f*.801f && std::fabs(dv.u)<.501f);
+    if(before==0)assert(b.c.phase!=Dwelling);
+    if(b.c.index!=before) {
+      assert(norm2(dv)>.01f && dv.n>0 && dv.e>0 && dv.u>0);
+      ++passed;
+    }
+  }
+  assert(passed==1 && b.c.phase==Complete);
+  Route bad=b.line;bad.smooth=false;assert(!valid(bad,10));
+  bad=b.line;bad.points[1].holdMs=kFlyThrough;assert(!valid(bad,10));
+  bad=b.line;bad.points[1].offset={0,0,0};assert(!valid(bad,10));
+  bad=b.line;bad.points[1].offset=bad.points[0].offset;assert(!valid(bad,10));
+  bad=b.line;bad.zones=1;bad.avoid[0]={{0,-3.1f,0},1};
+  assert(clear(bad,{},bad.points[0].offset,2.f) && !valid(bad,10));
+  Bench a;a.grant();a.line=b.line;assert(a.send(Start)==Ok);
+  a.tick();assert(a.send(Pause)==Ok && a.c.phase==Paused);
+  assert(a.send(Resume)==Ok);a.in.centered=false;a.tick();assert(a.c.reason==Stick);
+  Bench t;t.grant();t.line=b.line;assert(t.send(Start)==Ok);
+  for(int i=0;i<151;i++)t.tick();assert(t.c.reason==Timeout);
+  uint8_t bytes[]={2,128,44,1,0,0,50,0,80,255,44,1,44,1,100,0,75,0};
+  Route r{};assert(!unpack(r,bytes,sizeof(bytes)));assert(unpack(r,bytes,sizeof(bytes),true));
+  assert(valid(r,10));bytes[1]=0;assert(unpack(r,bytes,sizeof(bytes),true) && !valid(r,10));
+  Bench slow,normal;slow.grant();normal.grant();slow.line=b.line;normal.line=b.line;
+  slow.line.guided=true;assert(slow.send(Start)==Ok && normal.send(Start)==Ok);
+  assert(slow.send(Beat)==Malformed && slow.send(Beat,1)==Malformed && slow.send(Beat,101)==Malformed);
+  assert(normal.send(Beat,50)==Malformed);
+  for(int j=0;j<900;j++) {
+    if(j%30==0)assert(slow.send(Beat,40)==Ok && normal.send(Beat)==Ok);
+    slow.in.pos=slow.c.target;normal.in.pos=normal.c.target;slow.tick();normal.tick();
+  }
+  assert(slow.c.target.n<normal.c.target.n && slow.c.target.n>0);
+  slow.in.permission=988;slow.tick();assert(!slow.c.active());
+  printf("continuous: nonzero 3D crossing, dwell, bounds, brake, timeout, v3 marker OK, duration=%u ms\n",nominal);
+}
+
 int main() {
+  testContinuous();
   testBodyStick();testLaunch();testReturn();testReturnCorner();
   Bench off;
   off.in.permission=1900;off.tick();assert(!off.c.granted());
