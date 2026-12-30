@@ -151,7 +151,22 @@ def hil_monitor_bytes() -> int:
     return int(match.group(1))
 
 
+def s05_bytes(key: str) -> int:
+    """S05 三个帧长必须和固件编码器的静态断言一致。"""
+    header = ROOT / 'TandemVec_FCS' / 'include' / 'S05Protocol.h'
+    match = re.search(rf'\b{key}\s*=\s*(\d+)', header.read_text(encoding='utf-8'))
+    if not match:
+        raise ValueError(f'未找到 S05 帧长 {key}')
+    return int(match.group(1))
+
+
 FACTS = [
+    {'name': 'S05 状态帧长度', 'actual': lambda: s05_bytes('kStateBytes'),
+     'patterns': [r'S05 状态帧长度为 (\d+) 字节']},
+    {'name': 'S05 扩展帧长度', 'actual': lambda: s05_bytes('kNavBytes'),
+     'patterns': [r'S05 扩展帧长度为 (\d+) 字节']},
+    {'name': 'S05 上行帧长度', 'actual': lambda: s05_bytes('kInputBytes'),
+     'patterns': [r'S05 上行帧长度为 (\d+) 字节']},
     {'name': 'HIL 监控载荷字节数', 'actual': hil_monitor_bytes,
      'patterns': [r'HIL 监控帧载荷为 (\d+) 字节']},
     {
@@ -309,7 +324,9 @@ def _is_history_line(line: str) -> bool:
 
 def iter_markdown():
     for p in ROOT.rglob("*.md"):
-        if any(part in SKIP_PARTS or part.startswith(".") for part in p.parts) or 'desktop/release' in p.as_posix():
+        # 独立验证树可能放在另一个仓库的 tmp 里。只排除本仓库之内的临时目录。
+        relative = p.relative_to(ROOT)
+        if any(part in SKIP_PARTS or part.startswith(".") for part in relative.parts) or 'desktop/release' in relative.as_posix():
             continue
         yield p
 
