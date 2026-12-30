@@ -54,6 +54,19 @@ public:
    */
   int16_t getLatestResults(float &temp, float &pressure);
 
+  /** @brief 重置非阻塞分步初始化状态机，供下一次限频重试从第 0 步开始。 */
+  void resetNonBlockingInit();
+
+  /**
+   * @brief 非阻塞执行一步气压计初始化（供周期任务在驱动 init 失败后限频恢复使用）
+   * @param now_ms 当前 MCU 毫秒时间戳（调用方时钟，不在内部调用 delay/millis 等待）
+   * @return 0 = 本步完成但仍在进行（下拍继续调用）；1 = 全部完成（调用方需启动连续测量并设参考零点）；负值 = 失败
+   * @details 与阻塞版 init() 的区别：不含 delay(50) 软复位等待、不含 measureTempOnce/correctTemp 阻塞循环；
+   *          温度预转换在独立步骤用 getSingleResult() 查询就绪标志跨拍等待，单次调用只做少量 I2C 事务。
+   */
+  int16_t initNonBlockingStep(uint32_t now_ms, uint8_t temp_mr, uint8_t temp_osr,
+                              uint8_t prs_mr, uint8_t prs_osr, bool pressure_only);
+
 #ifdef BFS_DPS310_DIAG
   /**
    * @brief 诊断构建下读取原始寄存器值。
@@ -108,6 +121,8 @@ public:
   float calculateAltitudeSimplified(float pressure);
 
 protected:
+  uint8_t m_nbStep = 0;       // 非阻塞分步初始化当前步骤号
+  uint32_t m_nbStepMs = 0;    // 非阻塞分步初始化步骤起始时间戳 [ms]
   uint8_t m_tempSensor; // 成员变量，用于存储温度传感器的选择信息
 
   // 补偿系数，用于校准传感器读数

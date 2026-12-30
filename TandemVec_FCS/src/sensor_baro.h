@@ -38,6 +38,18 @@ bool readDPS310Data();
 /** @brief 查询运行期气压读取状态，独立于 EKF 是否融合。 */
 bfs::BaroSampleStatus baroSampleStatus();
 
+/** @brief 查询气压驱动初始化是否成功（false 表示初始化失败正在等待非阻塞限频重试）。 */
+bool baroDriverInitOk();
+
+/** @brief 气压是否已完成初始化且相对高度参考零点已就绪、允许立即用于融合与发布。 */
+bool baroMeasurementReady();
+
+/** @brief 运行期非阻塞重初始化已发起的轮次计数（诊断用）。 */
+uint32_t baroRetryAttemptCount();
+
+/** @brief 运行期非阻塞重初始化成功次数（诊断用）。 */
+uint32_t baroRetryRecoveredCount();
+
 /**
  * @brief 将当前气压高度设为新的相对高度零点
  *

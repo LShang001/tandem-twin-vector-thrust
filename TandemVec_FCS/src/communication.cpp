@@ -33,6 +33,7 @@
 #include "navigation_task.h"
 #include "sensor_peripheral.h"
 #include "sensor_baro.h"
+#include "ins_altitude_reference.h"
 #include "sensor_imu.h"
 #include "mag_reference.h" // 站点磁偏运行时副本（DBG magdec，2026-11-07）
 #include "MAVLink.h"
@@ -1283,7 +1284,19 @@ void handleAnoCom()
                                INS_GNSS_Packet.velocity_east * 100,
                                -INS_GNSS_Packet.velocity_down * 100);
         // 高度：气压 / 2状态垂直KF / EKF融合（与 EKF 对比用，激光通道空闲）
-        ano.sendAltitudeData(baro_altitude, vfk_height, estimated_height, 1);
+        // ALT_STA 位图（@ref PROTOCOL-001 §5 工程定义）：bit0 气压新鲜有效、bit1 融合高度有真实原点、bit2 气压健康疑似。
+        bool baro_sta_fresh = true;
+#ifdef ARDUINO_ARCH_STM32
+        const bfs::BaroSampleStatus baro_sta_bs = baroSampleStatus();
+        baro_sta_fresh = (g_hil_mode) || InsBaroObservationFresh(
+            millis(), baro_sta_bs.last_sample_ms, baro_sta_bs.samples,
+            baroMeasurementReady(), kInsBaroMaxFusionAgeMs);
+#endif
+        const bool fus_sta_valid =
+            (nav_system_initialized && is_origin_lla_set && !nav_initialized_with_fake_origin);
+        const uint8_t alt_sta_byte =
+            InsAltitudeStatusByte(baro_sta_fresh, fus_sta_valid, g_baro_health_suspect);
+        ano.sendAltitudeData(baro_altitude, vfk_height, estimated_height, alt_sta_byte);
       }
 
       // ---- 辅助显示帧：PWM 2Hz + 目标速度 5Hz（调参观察量，无需高频）----
@@ -4304,7 +4317,10 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(F(" rejected="));
         serial.print(baro_aid.reject_count);
         serial.print(F(" innov_m=")); serial.print(baro_ekf_innovation_m, 3);
-        serial.print(F(" nis_ratio=")); serial.println(baro_ekf_test_ratio, 3);
+        serial.print(F(" nis_ratio=")); serial.print(baro_ekf_test_ratio, 3);
+        serial.print(F(" init_ok=")); serial.print(baroDriverInitOk() ? 1 : 0);
+        serial.print(F(" retry=")); serial.print(baroRetryAttemptCount());
+        serial.print(F("/")); serial.println(baroRetryRecoveredCount());
 
         serial.print(F("[DBG] gnss fix="));
         serial.print(gnss_status.last_obs_fix_type, 0);

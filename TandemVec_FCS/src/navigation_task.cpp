@@ -69,6 +69,30 @@ void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us);
 #include "ins_altitude_reference.h"
 #include "ins_static_detector.h"
 #include "ins_static_aid_profile.h"
+#include "state_data.h"
+#include "sensor_baro.h"
+
+/**
+ * @brief 判定当前气压高度是否可送入气压高度估计（EKF 与独立垂向 KF 共用同一新鲜度判据）
+ * @return true = 气压样本有效且新鲜，或处于由注入通道供气压的 HIL/SIL 环境；false = 禁止融合气压
+ * @details 实机非 HIL 下要求驱动 init 成功且样本年龄 ≤ kInsBaroMaxFusionAgeMs（默认 300 ms），
+ *          防止气压计 init 失败后的初值 0.0 m 被当作真实气压反复融合（产生 fused 假绿并拉偏高度）。
+ *          HIL 实板与 SIL 宿主构建中气压由仿真/上位机注入，不走 DPS310 采样统计（HIL 新鲜度由 hil_baro_fresh 另行门控）。
+ */
+static bool baroFusionObservationFresh()
+{
+#if defined(ARDUINO_ARCH_STM32) && !defined(FW_SIL_REAL_NAV)
+  if (g_hil_mode)
+  {
+    return true;
+  }
+  const bfs::BaroSampleStatus bs = baroSampleStatus();
+  return InsBaroObservationFresh(millis(), bs.last_sample_ms, bs.samples,
+                                 baroMeasurementReady(), kInsBaroMaxFusionAgeMs);
+#else
+  return true;
+#endif
+}
 #ifdef BFS_PRELAUNCH_ALIGN_STABILITY_GATE
 #include "ins_prelaunch_align.h"
 #endif
@@ -3983,6 +4007,7 @@ void handleNavigationSystem()
 
       double baro_absolute_altitude_m = 0.0;
       if (!baro_gated && !baro_off_by_rtk && hil_baro_fresh &&
+          baroFusionObservationFresh() &&
           InsComputeAbsoluteBaroAltitude(
               origin_alt_m, baro_altitude, &baro_absolute_altitude_m))
       {
@@ -4898,7 +4923,11 @@ void handleVerticalEstimation()
     {                          // 假设主循环200Hz，则气压计更新频率为 200/4 = 50Hz
       baro_update_counter = 0; // 重置计数器
       // 使用气压计的高度测量值和其较大的噪声标准差来更新滤波器。
-      vertical_estimator_2state.update(baro_altitude, BARO_NOISE_STD);
+      // 气压断流/初始化失败时停止气压修正（仅保留加速度预测滑行），不再把失效恒 0 高度喂进 KF。
+      if (baroFusionObservationFresh())
+      {
+        vertical_estimator_2state.update(baro_altitude, BARO_NOISE_STD);
+      }
     }
   }
 

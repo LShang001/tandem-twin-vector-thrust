@@ -19,7 +19,9 @@
  *          起飞点海拔，本文件是该类改动的回归闸门。
  * @test    T1 相对气压高度叠加起飞点；T2 NED 向下位置→向上高度；
  *          T3 NED 向下速度→爬升率；T4 GNSS 重锚保持起飞点相对高度；
- *          T5 NaN/Inf/空指针三类非法输入拒绝
+ *          T5 NaN/Inf/空指针三类非法输入拒绝；
+ *          T6 气压新鲜度门控（正常/边界/陈旧/0样本/未初始化/零时间戳哨兵/毫秒回绕）；
+ *          T7 ALT_STA 位图组合（地面气压死+假原点=0、室内气压有效未锚定=1、双有效=3、疑似漂移）
  * @see     TandemVec_FCS/include/ins_altitude_reference.h
  */
 #include <cmath>
@@ -74,6 +76,32 @@ int main()
           "invalid relative barometer height should be rejected");
   require(!InsComputeAbsoluteBaroAltitude(123.4, 1.0f, nullptr),
           "null output pointer should be rejected");
+
+  // T6：气压新鲜度门控——钉死“init 失败但 baro_altitude 初值为 0.0 仍被融合”的假绿缺陷
+  require(InsBaroObservationFresh(1000U, 992U, 1U, true),
+          "fresh initialized barometer sample should be accepted");
+  require(InsBaroObservationFresh(1300U, 1000U, 5U, true),
+          "sample exactly at max age boundary should be accepted");
+  require(!InsBaroObservationFresh(1301U, 1000U, 5U, true),
+          "sample older than max age should be rejected");
+  require(!InsBaroObservationFresh(1000U, 995U, 0U, true),
+          "zero successful sample count should never be accepted");
+  require(!InsBaroObservationFresh(1000U, 995U, 10U, false),
+          "failed driver init must block fusion even with finite 0 height");
+  require(!InsBaroObservationFresh(50U, 0U, 1U, true),
+          "zero last-sample sentinel (never sampled) should be rejected");
+  require(InsBaroObservationFresh(50U, 0xFFFFFFCEU, 3U, true),
+          "unsigned timestamp subtraction should survive millis rollover");
+
+  // T7：ALT_STA 位图——气压正常与融合原点解耦表达
+  require(InsAltitudeStatusByte(false, false, false) == 0x00U,
+          "dead barometer without GNSS origin should report 0x00");
+  require(InsAltitudeStatusByte(true, false, false) == 0x01U,
+          "fresh barometer with fake origin should report bit0 only (0x01)");
+  require(InsAltitudeStatusByte(true, true, false) == 0x03U,
+          "fresh barometer and anchored fusion height should report 0x03");
+  require(InsAltitudeStatusByte(true, true, true) == 0x07U,
+          "barometer suspect flag should set bit2 without clearing validity bits");
 
   std::puts("[PASS] altitude reference tests");
   return 0;

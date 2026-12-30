@@ -131,6 +131,120 @@ int16_t Dps310::getLatestResults(float &temp, float &pressure)
 	return pressureUpdateStatus(latest);
 }
 
+void Dps310::resetNonBlockingInit()
+{
+	m_nbStep = 0U;
+	m_nbStepMs = 0U;
+}
+
+int16_t Dps310::initNonBlockingStep(uint32_t now_ms, uint8_t temp_mr, uint8_t temp_osr,
+                                    uint8_t prs_mr, uint8_t prs_osr, bool pressure_only)
+{
+	// 纯 RAM 失败出口：绝不在这里调用 standby() 或 I2C 读函数——
+	// 设备掉线时 I2C 读超时会把单个任务拍拉长数十毫秒。调用方先用带 STOP 的地址探测确认在线才进入本函数。
+	const auto fail = [this]() -> int16_t {
+		m_initFail = 1U;
+		m_opMode = IDLE;
+		m_nbStep = 0U;
+		return DPS__FAIL_UNKNOWN;
+	};
+
+	switch (m_nbStep)
+	{
+	case 0: {
+		m_initFail = 0U;
+		m_opMode = IDLE;
+		const int16_t prodId = readByteBitfield(registers[PROD_ID]);
+		if (prodId < 0) return fail();
+		m_productID = prodId;
+		m_nbStep = 1U;
+		return 0;
+	}
+
+	case 1: {
+		const int16_t revId = readByteBitfield(registers[REV_ID]);
+		if (revId < 0) return fail();
+		m_revisionID = revId;
+		m_nbStep = 2U;
+		return 0;
+	}
+
+	case 2: {
+		const int16_t sensor = readByteBitfield(registers[TEMP_SENSORREC]);
+		if (sensor < 0) return fail();
+		m_tempSensor = sensor;
+		m_nbStep = 3U;
+		return 0;
+	}
+
+	case 3:
+		if (writeByteBitfield(static_cast<uint8_t>(m_tempSensor), registers[TEMP_SENSOR]) < 0) return fail();
+		m_nbStep = 4U;
+		return 0;
+
+	case 4:
+		if (readcoeffs() < 0) return fail();
+		m_nbStep = 5U;
+		return 0;
+
+	case 5:
+		if (writeByteBitfield(static_cast<uint8_t>(temp_mr & 0x07U), config_registers[TEMP_MR]) < 0) return fail();
+		m_tempMr = static_cast<uint8_t>(temp_mr & 0x07U);
+		m_nbStep = 6U;
+		return 0;
+
+	case 6:
+		if (writeByteBitfield(static_cast<uint8_t>(temp_osr & 0x07U), config_registers[TEMP_OSR]) < 0) return fail();
+		m_tempOsr = static_cast<uint8_t>(temp_osr & 0x07U);
+		m_nbStep = 7U;
+		return 0;
+
+	case 7:
+		if (writeByteBitfield(static_cast<uint8_t>(prs_mr & 0x07U), config_registers[PRS_MR]) < 0) return fail();
+		m_prsMr = static_cast<uint8_t>(prs_mr & 0x07U);
+		m_nbStep = 8U;
+		return 0;
+
+	case 8:
+		if (writeByteBitfield(static_cast<uint8_t>(prs_osr & 0x07U), config_registers[PRS_OSR]) < 0) return fail();
+		m_prsOsr = static_cast<uint8_t>(prs_osr & 0x07U);
+		m_nbStep = 9U;
+		return 0;
+
+	case 9:
+		if (startMeasureTempOnce() != DPS__SUCCEEDED) return fail();
+		m_nbStepMs = now_ms;
+		m_nbStep = 10U;
+		return 0;
+
+	case 10: {
+		float trash = 0.0f;
+		const int16_t ret = getSingleResult(trash);
+		if (ret == DPS__SUCCEEDED)
+		{
+			if (setOpMode(IDLE) != DPS__SUCCEEDED) return fail();
+			m_nbStep = 11U;
+			return 0;
+		}
+		if (ret == DPS__FAIL_UNFINISHED && (now_ms - m_nbStepMs) < 50U) return 0;
+		return fail();
+	}
+
+	case 11:
+		if (enableFIFO() != DPS__SUCCEEDED) return fail();
+		m_nbStep = 12U;
+		return 0;
+
+	case 12:
+		if (setOpMode(pressure_only ? CONT_PRS : CONT_BOTH) != DPS__SUCCEEDED) return fail();
+		m_nbStep = 0U;
+		return 1;
+
+	default:
+		return fail();
+	}
+}
+
 #ifdef BFS_DPS310_DIAG
 int16_t Dps310::readDebugRegister(uint8_t regAddress)
 {

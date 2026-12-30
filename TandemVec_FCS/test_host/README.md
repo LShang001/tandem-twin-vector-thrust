@@ -12,7 +12,7 @@
 | `test_single_edf_plant.cpp` | `fw_sil/single_edf_plant.h` — 单涵道 SIL plant 与分配器的往返一致性（α→δ→τ 互逆、轴向不串扰、悬停油门解析值；2026-11-07 锁死轴向/符号不变量） | 无 | 8 |
 | `test_actuator_fault_monitor.cpp` | `ActuatorFaultMonitor.h` — 舵机卡死/单发推力损失检测（误差+饱和+持续时间；2026-10 F3/F4 故障矩阵配套） | 无 | 9 |
 | `test_static_detector.cpp` | `ins_static_detector.h` — 静止检测器状态机 | Eigen/Dense | 22 |
-| `test_altitude_reference.cpp` | `ins_altitude_reference.h` — 气压/GNSS/控制高度参考系转换 | 无 | 8 |
+| `test_altitude_reference.cpp` | `ins_altitude_reference.h` — 气压/GNSS/控制高度参考系转换与气压新鲜度/ALT_STA 门控 | 无 | 19 |
 | `test_gnss_epoch_timing.cpp` | `ins_gnss_epoch_timing.h` — epoch 消费门控、iTOW 到 MCU 时间映射与回绕 | 无 | 20 |
 | `test_vertical_kf.cpp` | `VerticalKF.h` — 三状态垂直卡尔曼滤波器 | Arduino.h 桩 | 16 |
 | `test_tandemvec_allocation.cpp` | `TandemVec_ControlAllocation.h` — 控制分配（DIRECT/FULL_B/FF/BTRUE、极性、饱和、往返一致、差速平方和） | 无 | 39 |

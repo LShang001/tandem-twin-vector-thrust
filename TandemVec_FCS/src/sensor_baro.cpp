@@ -43,8 +43,23 @@ namespace
 {
   constexpr int DPS310_INIT_MAX_ATTEMPTS = 150;         // 10ms一次, 约1.5s内等待首次数据
   constexpr int DPS310_INIT_DATA_TIMEOUT_ERROR = -1002; // 自定义错误码：初始化阶段等待气压数据超时
+  constexpr uint32_t BARO_RETRY_INTERVAL_MS = 2000U;      // 运行期非阻塞重初始化限频：每轮失败后至少间隔 2 s
+  constexpr uint32_t BARO_RETRY_RESET_WAIT_MS = 50U;      // 软复位后非阻塞等待芯片就绪的最小时间（与手册 40ms 对齐）
   int16_t dps310_last_read_status = DPS__FAIL_UNFINISHED;
   bfs::BaroSampleStatus s_baro_sample_status;
+  bool s_baro_init_ok = false;                // 驱动初始化成功标志：init 失败置 false，非阻塞重试成功后置回 true
+  bool s_baro_retry_timer_started = false;    // 首次上电后先满 2 s 再发起首轮重试，避免与启动流程争总线
+  uint32_t s_baro_last_retry_ms = 0;          // 上一轮重试开始时间戳 [ms]
+  uint8_t s_baro_retry_state = 0;             // 非阻塞重试状态机：0=等待间隔 1=软复位已发等待50ms 2=分步初始化中
+  uint32_t s_baro_retry_state_ms = 0;         // 当前状态进入时间戳 [ms]
+  bool s_baro_ref_pending = false;            // 重初始化成功后待 8 帧均值样本重建气压参考零点
+  bool s_baro_filter_resync = false;          // 恢复后首帧成功样本同步压力/温度滤波器初值
+  bool s_baro_ever_valid_ref = false;         // 是否已建立过有效参考零点（防止飞行中恢复时清零参考）
+  float s_ref_p_sum = 0.0f;                   // 参考零点重建期累计压力样本 [Pa]
+  float s_ref_t_sum = 0.0f;                   // 参考零点重建期累计温度样本 [°C]
+  uint8_t s_ref_settle_n = 0U;                // 参考零点重建已累计样本数
+  uint32_t s_baro_retry_attempts = 0;         // 重初始化发起轮次累计
+  uint32_t s_baro_retry_recovered = 0;        // 重初始化成功累计
   ComplementaryFilter baro_altitude_filter(0.4f);
   ComplementaryFilter temperature_filter(0.1f);
   ComplementaryFilter pressure_filter(0.2f);
@@ -63,6 +78,98 @@ namespace
     const int ret = IIC2.endTransmission();
     delay(50);
     return ret;
+  }
+
+  /**
+   * @brief 在周期任务内非阻塞推进一轮气压初始化失败恢复状态机（单次调用零 delay、最多少量短 I2C 写/读）
+   * @param now_ms 当前 MCU 毫秒时间戳
+   * @details 限频 2 s 发起一轮：先发软复位（约 3 字节 I2C 写），用 millis 差值跨拍等非阻塞 50 ms，
+   *          再逐拍调用驱动 initNonBlockingStep()；全部通过后启动正式连续测量并标记首帧重建参考零点。
+   *          只在驱动 init 失败（s_baro_init_ok==false）时运行；正常测量期间绝不触发重初始化。
+   */
+  void stepBaroInitRetry(const uint32_t now_ms)
+  {
+    // 恢复触发：①驱动 init 失败；②曾正常采集但连续 >1.5 s 无成功压力样本（持续通信中断）。
+    // 健康时仅做整数比较即返回，零 I2C 操作；1.5 s 门限避免把偶发 FIFO 空读当成断线重初始化。
+    const bool comm_stalled = s_baro_init_ok && s_baro_sample_status.has_sample &&
+        s_baro_sample_status.samples > 0U &&
+        static_cast<uint32_t>(now_ms - s_baro_sample_status.last_sample_ms) > 1500U;
+
+    if (s_baro_retry_state == 0U)
+    {
+      if (s_baro_init_ok && !comm_stalled)
+      {
+        return;
+      }
+      if (!s_baro_retry_timer_started)
+      {
+        s_baro_retry_timer_started = true;
+        s_baro_last_retry_ms = now_ms;
+        return;
+      }
+      if (static_cast<uint32_t>(now_ms - s_baro_last_retry_ms) < BARO_RETRY_INTERVAL_MS)
+      {
+        return;
+      }
+      s_baro_last_retry_ms = now_ms;
+      s_baro_init_ok = false; // 重初始化期间暂停气压融合
+      ++s_baro_retry_attempts;
+      IIC2.beginTransmission(0x77);
+      IIC2.write(0x0C); IIC2.write(0x09);
+      (void)IIC2.endTransmission(); // 普通带 STOP 写（无 repeated-start），NACK 立即返回约 0.1 ms
+      s_baro_retry_state = 1U;
+      s_baro_retry_state_ms = now_ms;
+      Dps310Sensor.resetNonBlockingInit();
+      return;
+    }
+
+    if (s_baro_retry_state == 1U)
+    {
+      if (static_cast<uint32_t>(now_ms - s_baro_retry_state_ms) < BARO_RETRY_RESET_WAIT_MS)
+      {
+        return; // 软复位后的 50 ms 非阻塞计时等待，本拍零 I2C
+      }
+      s_baro_retry_state = 2U;
+    }
+
+    // 每次推进分步初始化前先做带 STOP 的地址级探测：芯片 NACK 立刻收工，绝不调用带 repeated-start 的 readByte。
+    IIC2.beginTransmission(0x77);
+    if (IIC2.endTransmission() != 0)
+    {
+      s_baro_retry_state = 0U;
+      s_baro_last_retry_ms = now_ms;
+      return;
+    }
+
+#ifdef BFS_DPS310_PRESSURE_ONLY_CONT
+    const bool prs_only = true;
+#else
+    const bool prs_only = false;
+#endif
+    const int16_t r = Dps310Sensor.initNonBlockingStep(
+        now_ms, BFS_DPS310_TEMP_MEAS_RATE, BFS_DPS310_TEMP_OSR,
+        BFS_DPS310_PRESS_MEAS_RATE, BFS_DPS310_PRESS_OSR, prs_only);
+    if (r <= 0)
+    {
+      if (r < 0)
+      {
+        s_baro_retry_state = 0U;
+        s_baro_last_retry_ms = now_ms;
+      }
+      return;
+    }
+
+    // 连续测量已在分步内启动：清 FIFO 后交给正常采样流程同步滤波器（必要时重建参考零点）。
+    Dps310Sensor.flushFIFO();
+    s_baro_init_ok = true;
+    s_baro_filter_resync = true;
+    // 从未建立过有效参考且当前未解锁才重建零点；飞行中/解锁后恢复必须保留原起飞参考压力偏移。
+    s_baro_ref_pending = (!s_baro_ever_valid_ref && !g_is_unlocked);
+    s_ref_p_sum = 0.0f;
+    s_ref_t_sum = 0.0f;
+    s_ref_settle_n = 0U;
+    s_baro_retry_state = 0U;
+    ++s_baro_retry_recovered;
   }
 
 #ifdef BFS_DPS310_DIAG
@@ -255,6 +362,7 @@ namespace
  */
 int initDPS310()
 {
+  s_baro_init_ok = false;
   pinMode(DPS310_ADDR_SEL, OUTPUT);
   digitalWrite(DPS310_ADDR_SEL, HIGH); // 设置地址选择为 0x77
 
@@ -361,8 +469,10 @@ int initDPS310()
   baro_altitude_filter.initialize(0.0f);
   temperature_filter.initialize(temperature);
   pressure_filter.initialize(pressure);
+  s_baro_ever_valid_ref = true;
 
   Dps310Sensor.flushFIFO(); // 清空 FIFO 缓冲区
+  s_baro_init_ok = true;
   return 0;
 }
 
@@ -382,6 +492,10 @@ bool readDPS310Data()
 #endif
   int16_t result = Dps310Sensor.getLatestResults(temperature_raw, pressure_raw);
   dps310_last_read_status = result;
+  if (result == DPS__FAIL_INIT_FAILED)
+  {
+    s_baro_init_ok = false;
+  }
   const bool received = result == DPS__SUCCEEDED;
   s_baro_sample_status.recordRead(result, received, received ? millis() : 0U);
 #ifdef BFS_DPS310_DIAG
@@ -392,6 +506,45 @@ bool readDPS310Data()
   {
     temperature = temperature_filter.filter(temperature_raw);
     pressure = pressure_filter.filter(pressure_raw);
+
+    if (s_baro_filter_resync)
+    {
+      // 恢复后首帧真实样本只同步压力/温度滤波器，原参考偏移默认保留。
+      s_baro_filter_resync = false;
+      temperature_filter.initialize(temperature_raw);
+      pressure_filter.initialize(pressure_raw);
+    }
+
+    if (s_baro_ref_pending)
+    {
+      // 冷启动无参考情形：累计连续 8 帧原始压力/温度样本取均值后重建参考零点（滤掉启动首帧瞬态样本）。
+      s_ref_p_sum += pressure_raw;
+      s_ref_t_sum += temperature_raw;
+      ++s_ref_settle_n;
+      if (s_ref_settle_n < 8U)
+      {
+        return true; // 零点建好前 baroMeasurementReady() 保持 false，高度与融合暂不更新
+      }
+      const float avg_p = s_ref_p_sum * 0.125f;
+      const float avg_t = s_ref_t_sum * 0.125f;
+      s_baro_ref_pending = false;
+      s_ref_p_sum = 0.0f;
+      s_ref_t_sum = 0.0f;
+      s_ref_settle_n = 0U;
+      temperature = avg_t;
+      pressure = avg_p;
+      temperature_filter.initialize(avg_t);
+      pressure_filter.initialize(avg_p);
+      baro_altitude_offset = Dps310Sensor.calculateAltitude(avg_p, avg_t);
+#ifdef BFS_COAXIAL_VTVL
+      s_ground_baro.start(avg_p);
+#endif
+      s_baro_ever_valid_ref = true;
+      baro_altitude_raw = 0.0f;
+      baro_altitude = 0.0f;
+      baro_altitude_filter.initialize(0.0f);
+      return true;
+    }
 
     float calculated_altitude;
 #ifdef BFS_COAXIAL_VTVL
@@ -431,6 +584,30 @@ bfs::BaroSampleStatus baroSampleStatus()
   return s_baro_sample_status;
 }
 
+/** @brief 查询驱动初始化状态，供融合新鲜度门控与 DBG health 输出使用。 */
+bool baroDriverInitOk()
+{
+  return s_baro_init_ok;
+}
+
+/** @brief 查询气压是否已初始化且参考零点就绪（可立即用于融合与高度发布）。 */
+bool baroMeasurementReady()
+{
+  return s_baro_init_ok && !s_baro_ref_pending;
+}
+
+/** @brief 返回非阻塞重初始化已发起轮数。 */
+uint32_t baroRetryAttemptCount()
+{
+  return s_baro_retry_attempts;
+}
+
+/** @brief 返回非阻塞重初始化成功恢复次数。 */
+uint32_t baroRetryRecoveredCount()
+{
+  return s_baro_retry_recovered;
+}
+
 /**
  * @brief 把当前气压高度设为相对零点（解锁时调用，使后续高度以起飞点为 0 m）
  * @return true = 压力/温度有效且零点已重置；false = 输入无效（保留旧零点）
@@ -446,6 +623,7 @@ bool resetBaroAltitudeReference()
   }
 
   baro_altitude_offset = absolute_altitude_m;
+  s_baro_ever_valid_ref = true;
 #ifdef BFS_COAXIAL_VTVL
   s_ground_baro.finish();
 #endif
@@ -480,6 +658,8 @@ void handleDPS310()
     return;
   }
 #endif
+  // 非阻塞气压通信恢复状态机（init 失败或持续 >1.5s 断流时推进；健康时立即返回、零 I2C、零 delay）。
+  stepBaroInitRetry(millis());
   dps310_read_success = readDPS310Data(); // 读取并处理DPS310数据
 
   if (!dps310_read_success)
