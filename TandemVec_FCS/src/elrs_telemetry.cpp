@@ -176,7 +176,7 @@ void sendElrsFlightModeData()
   // 零填充后比较整份待发净荷，避免把未初始化的尾部误判为文本变化。
   auto modeText = bfs::elrs::buildFlightModePayload(modeInput);
 
-#ifdef BFS_PILOT_HIL_ONLY
+  if (run_mode::pilot()) {
   // 训练镜像从待机开始标明 SIM；EdgeTX 最多显示 13 字符，不以锁定或请求模式代替实际模式。
   const char *state=!g_hil_mode ? "SIM IDLE" : !isLinkUp ? "SIM NO RC" : !g_is_unlocked ? "SIM LOCK" :
       g_current_flight_mode==AUTO_POSITION ? "SIM POS" : g_current_flight_mode==AUTO_ALTITUDE ? "SIM ALT" :
@@ -185,7 +185,7 @@ void sendElrsFlightModeData()
   else if (g_hil_mode && g_is_unlocked && (modeInput.degraded_heading || modeInput.degraded_gnss)) state="SIM ALT-DEG";
   modeText.fill(0);
   for (unsigned i=0;state[i] && i+1<modeText.size();++i) modeText[i]=state[i];
-#endif
+  }
   static decltype(modeText) s_sentText{};
   static uint32_t s_last_tx_ms = 0;
   static bool s_has_sent = false;

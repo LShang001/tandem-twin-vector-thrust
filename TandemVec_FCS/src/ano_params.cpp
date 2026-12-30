@@ -466,7 +466,7 @@ bool anoParamsHandleRx(AnoComProtocol &ano, uint8_t funcCode,
             // ★ 2026-12-29 安全门禁：恢复默认会直接改写全部控制增益并立即 apply，
             // 解锁或失控保护空中保持解锁时执行等同于飞行中改控制律，必须拒绝。
             // 0xAB 本身不写 Flash（持久化走 DBG `param save`），同样只允许上锁态触发。
-            if (g_is_unlocked || failsafe_in_flight)
+            if (g_is_unlocked || failsafe_in_flight || run_mode::bench())
                 return true;
             if (len >= 2 && data[1] == 0xAA)
             {
@@ -490,7 +490,7 @@ bool anoParamsHandleRx(AnoComProtocol &ano, uint8_t funcCode,
         // LinkHub UDP 回程到达，若不在固件入口拦截，解锁后仍可改写增益并在下一拍生效。
         // 注意：不放进底层 anoParamWriteFloat，因为 main.cpp 上电从 Flash 恢复参数
         // 以及宿主直调库 fw_param_set 需要在模拟运行态直接写参数表。
-        if (g_is_unlocked || failsafe_in_flight)
+        if (g_is_unlocked || failsafe_in_flight || run_mode::bench())
             return true;
         // 长度 → 格式（无歧义）：6=新 float / 5=老 float / 3=新 u8 / 2=老 u8
         const bool legacy = (len == 5 || len == 2);

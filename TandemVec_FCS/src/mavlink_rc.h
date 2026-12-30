@@ -81,6 +81,9 @@ public:
   void reset();
 
   bool linkUp() const { return _link_up; }
+#ifdef BFS_UNIFIED_RUN_MODE
+  bool freshBootChannels() const {return _complete_switches;}
+#endif
   const uint16_t* channels() const { return _ch; }
   uint16_t channel(uint8_t idx) const { return idx < kChannels ? _ch[idx] : kCenterUs; }
 
@@ -105,6 +108,9 @@ private:
   LinkFn _on_link = nullptr;
 
   uint16_t _ch[kChannels] = {};
+#ifdef BFS_UNIFIED_RUN_MODE
+  bool _complete_switches = false;
+#endif
   bool _link_up = false;
   bool _seen_any = false;   ///< 是否收到过任何有效通道帧（区分"从未连上"与"断链"）
   uint8_t _rx_sysid = 255;

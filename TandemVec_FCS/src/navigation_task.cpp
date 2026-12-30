@@ -1228,7 +1228,6 @@ static bool magReferenceValidForCurrentOrigin()
   return distance_km <= 50.0f;
 }
 
-#ifdef BFS_MISSION_HIL_ONLY
 void resetMissionBenchNavigation()
 {
   // 实板可能以任意角度放在桌上，不能把物理 IMU 初始化的四元数传给虚拟机体。
@@ -1252,7 +1251,6 @@ void resetMissionBenchNavigation()
   s_mag_last_consumed_seq=0;s_mag_last_attempt_us=0;
   Icm45686StaticDetectorReset(static_det);
 }
-#endif
 
 /**
  * @brief 导航主任务（200 Hz）：取 IMU → 静止检测 → EKF 初始化/预测 →
@@ -1510,6 +1508,7 @@ static void updateEkfConvergence(const float dt_s)
  */
 void handleNavigationSystem()
 {
+  if (run_mode::bench() && !g_hil_mode) return; // 等待传感器会话，不回退物理导航
   // EKF 总耗时测量 + 零偏诊断
   const uint32_t _ekf_t0 = micros();
   // 任务入口间隔上界：调试接口 health/linkstat 用，定位长停顿。
@@ -1906,15 +1905,13 @@ void handleNavigationSystem()
   float mag_cal_scale_ut = magSensor.calParams().scale;
   bool mag_fresh = magSensor.fresh();
   mag_sample = magSensor.sampleFRD();
-#ifdef BFS_MISSION_HIL_ONLY
-  if (g_hil_mode) {
+  if (run_mode::bench() && g_hil_mode) {
     const auto &mag=hil_link::benchMag();
     mag_sample={mag.field[0],mag.field[1],mag.field[2],mag.seq,mag.stamp};
     mag_fresh=mag.seq && mag_now_us-mag.stamp<100000u;
     mag_present=mag_cal_valid=mag_fresh;
     mag_cal_scale_ut=bfs::kDefaultMagReference.total_ut;
   }
-#endif
   const bool mag_ref_valid = magReferenceValidForCurrentOrigin();
   const float mag_norm_ut = std::sqrt(
       mag_sample.x * mag_sample.x + mag_sample.y * mag_sample.y +
@@ -2068,12 +2065,8 @@ void handleNavigationSystem()
   //   这条门会一并禁掉 ZUPT、静止重力辅助、静态陀螺零偏与静止零位移保持。
   //   真实飞行不会自由落体，HIL 外的行为不变。
   bool is_static_confirmed =
-#ifdef BFS_MISSION_HIL_ONLY
-      // 只在专用台架上锁且有新鲜注入时允许静止对准。虚拟飞行仍禁止静止辅助。
-      (!g_hil_mode || (!g_is_unlocked && g_hil_last_imu_ms && mag_fresh && isGnssInstantValidForNav())) &&
-#else
-      !g_hil_mode &&
-#endif
+      // 只有台架上锁且有新鲜模拟观测时允许初始静止对准，飞行模式保留原有静止判据。
+      (!g_hil_mode || (run_mode::bench() && !g_is_unlocked && g_hil_last_imu_ms && mag_fresh && isGnssInstantValidForNav())) &&
       (static_det.confirmed_static || prelaunch_align_ok) &&
       s_imu_health.staticAidsAllowed();
   // 诊断镜像：静止检测状态（DBG `ekfbias` 读，判「静止校准有没有真正触发」）
@@ -2505,9 +2498,7 @@ void handleNavigationSystem()
     //        notes/06 §1（φ_U≈ε_E/(ω_ie·cosL)）；P0(8,8)=0.2 rad 只是把
     //        “伪磁确定性初始化”的 1σ 写成 0.2（≈11.5°），不是真实航向精度。
     if (is_static_confirmed
-#ifdef BFS_MISSION_HIL_ONLY
-        && (!g_hil_mode || (gnss_instant_valid_for_nav && mag_real_for_init))
-#endif
+        && (!run_mode::bench() || (gnss_instant_valid_for_nav && mag_real_for_init))
        )
     {
       Serial8.println("[Nav] Static Detected. Attempting EKF Init...");

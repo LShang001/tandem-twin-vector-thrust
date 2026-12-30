@@ -100,7 +100,7 @@ void prepareGnssReceiverForLoop()
 void pumpGnssReceiver()
 {
   auto output = bfs::Ubx::EpochOutput::Queue;
-  if (g_hil_mode)
+  if (g_hil_mode || run_mode::bench())
   {
     // 继续解析真实串口，保留诊断并防止 UART 积压；本会话仅用注入历元。
     ubx.DiscardPendingEpochs();

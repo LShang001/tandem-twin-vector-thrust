@@ -2,7 +2,7 @@
  * @file    rc_position.h
  * @module  固件/遥控回传
  * @brief   CRSF 与 MAVLink 共用的只读位置源，注入期间绝不读取旧 UBX 位置
- * @details 只有明确标为 SIM 的飞手专用镜像允许回传仿真定位。读取不消费导航历元。
+ * @details 仅台架模式允许读取仿真定位，自动台架不广播给真实遥控器。读取不消费导航历元。
  * @frame   WGS-84 经纬度、NED 速度。@units deg、m、m/s
  * @ref     MOD-002、VER-014、PROTOCOL-001
  */
@@ -31,16 +31,13 @@ struct Fix {
 inline Fix latest() {
   Fix out;
   if (g_hil_mode) {
-#ifdef BFS_PILOT_HIL_ONLY
+    if (!run_mode::bench()) return {};
     const auto *sample=g_hil_gnss.peek(millis());
     if (!sample || sample->frame.fix<3) return {};
     const auto &f=sample->frame;
     // @formula deg=rad·180/π。仿真站点海拔约定与 popNavigationGnssEpoch 相同。@ref MOD-002、VER-014
     out={f.lat_rad*57.29577951308232,f.lon_rad*57.29577951308232,f.alt_wgs84_m,
          f.vn,f.ve,f.vd,uint8_t(f.fix),uint8_t(f.num_sv)};
-#else
-    return {};
-#endif
   } else {
     if (!isGnssDataFreshForNav() || ubx.fix()<bfs::Ubx::FIX_3D) return {};
     out={ubx.lat_deg(),ubx.lon_deg(),float(ubx.alt_msl_m()),ubx.north_vel_mps(),ubx.east_vel_mps(),

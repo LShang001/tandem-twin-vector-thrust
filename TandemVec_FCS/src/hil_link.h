@@ -31,9 +31,8 @@
 #include <stdint.h>
 #include <cmath>
 #include <string.h>
-#ifdef BFS_PILOT_HIL_ONLY
-#include "PilotHil.h"
-#endif
+#include "../include/RunMode.h"
+#include "../include/PilotHil.h"
 
 namespace hil_link
 {
@@ -45,19 +44,17 @@ constexpr uint8_t kTypeUpRc = 0x02;
 constexpr uint8_t kTypeUpGnss = 0x03;
 constexpr uint8_t kTypeUpCrsf = 0x04;  ///< CRSF 原始字节透传（长度可变）
 constexpr uint8_t kTypeUpBaro = 0x05;  ///< 气压高度（float，相对起飞点向上为正）
-#ifdef BFS_MISSION_HIL_ONLY
-#if !defined(BFS_LINKHUB_MISSION) || !defined(BFS_COAXIAL_VTVL) || defined(BFS_SINGLE_EDF_BENCH_AUTONOMY)
-#error "Mission HIL requires the isolated coaxial LinkHub build"
-#endif
 constexpr uint8_t kTypeUpMag=0x06; // 机体系已标定磁场，三轴 µT
 constexpr uint8_t kTypeDownMission=0x84;
+constexpr uint8_t kTypeMonitor=0x86;
+constexpr uint8_t kMonitorLength=248;
+inline bool &monitoring() { static bool enabled=false;return enabled; }
 // 隔离注入磁场，不写入物理传感器的标定参数或最近一次样本。
 struct BenchMag {
   float field[3]{};
   uint32_t seq=0, stamp=0;
 };
 inline BenchMag &benchMag() { static BenchMag mag; return mag; }
-#endif
 constexpr uint8_t kTypeDownStatus = 0x81;
 constexpr uint8_t kTypeDownDiag = 0x82;   ///< 垂直环诊断（10 x float32）
 constexpr uint8_t kTypeDownRc = 0x83;     ///< 遥控注入诊断（10 x float32）
@@ -177,10 +174,8 @@ struct UpFrame
   GnssFrame gnss;
   CrsfFrame crsf;
   BaroFrame baro;
-#ifdef BFS_MISSION_HIL_ONLY
   float mag[3];
   bool mag_valid;
-#endif
   /// 收到 ASCII 文本 "hil off" 时为真：HIL 模式下 Serial8 是二进制口，
   /// 没有这条通道就只能接线到 Serial6 才能退出，否则要拔电复位。
   bool exit_requested;
@@ -370,8 +365,7 @@ inline UpFrame poll(SerialT &serial)
         }
         else ++s.drop;
       }
-#ifndef BFS_PILOT_HIL_ONLY
-      else if (calc == recv && s.type == kTypeUpRc && s.need == kUpRcLen)
+      else if (!run_mode::pilot() && calc == recv && s.type == kTypeUpRc && s.need == kUpRcLen)
       {
         // 16 通道小端 u16
         for (int i = 0; i < 16; ++i)
@@ -380,7 +374,6 @@ inline UpFrame poll(SerialT &serial)
         }
         out.rc.valid = true;
       }
-#endif
       else if (calc == recv && s.type == kTypeUpGnss && s.need == kUpGnssLen)
       {
         out.gnss.lat_rad = readF64(&s.buf[kGnssOffLat]);
@@ -394,19 +387,20 @@ inline UpFrame poll(SerialT &serial)
         out.gnss.spd_acc_mps = readF32(&s.buf[kGnssOffAcc + 8]);
         out.gnss.fix = static_cast<int8_t>(s.buf[kGnssOffFix]);
         out.gnss.num_sv = static_cast<int8_t>(s.buf[kGnssOffSv]);
-        out.gnss.valid = true;
+        const auto &g=out.gnss;
+        out.gnss.valid=std::isfinite(g.lat_rad) && std::isfinite(g.lon_rad) &&
+          std::isfinite(g.alt_wgs84_m) && std::isfinite(g.vn) && std::isfinite(g.ve) && std::isfinite(g.vd) &&
+          std::isfinite(g.horz_acc_m) && std::isfinite(g.vert_acc_m) && std::isfinite(g.spd_acc_mps);
+        if (!out.gnss.valid) ++s.drop;
       }
-#ifndef BFS_PILOT_HIL_ONLY
-      else if (calc == recv && s.type == kTypeUpCrsf && s.need > 0 && s.need <= kMaxPayload)
+      else if (!run_mode::pilot() && calc == recv && s.type == kTypeUpCrsf && s.need > 0 && s.need <= kMaxPayload)
       {
         // 长度可变：CRSF 帧长由自身 LEN 决定（典型通道帧 26B），这里只做上限保护
         memcpy(out.crsf.bytes, &s.buf[0], s.need);
         out.crsf.len = s.need;
         out.crsf.valid = true;
       }
-#endif
-#ifdef BFS_MISSION_HIL_ONLY
-      else if (calc==recv && s.type==kTypeUpMag && s.need==12) {
+      else if (run_mode::bench() && calc==recv && s.type==kTypeUpMag && s.need==12) {
         out.mag_valid=true;
         for (int i=0;i<3;++i) {
           out.mag[i]=readF32(s.buf+i*4);
@@ -414,11 +408,11 @@ inline UpFrame poll(SerialT &serial)
         }
         if (!out.mag_valid) ++s.drop;
       }
-#endif
       else if (calc == recv && s.type == kTypeUpBaro && s.need == 4)
       {
         out.baro.alt_up_m = readF32(&s.buf[0]);
-        out.baro.valid = true;
+        out.baro.valid = std::isfinite(out.baro.alt_up_m);
+        if (!out.baro.valid) ++s.drop;
       }
       else
       {

@@ -986,7 +986,7 @@ void applyFlightCtrlParams()
     int mode = static_cast<int>(kFlightCtrlParams.heading_aid_mode + 0.5f);
     if (mode < 0) mode = 0;
     if (mode > 2) mode = 2;
-    g_heading_aid_mode = static_cast<uint8_t>(mode);
+    g_heading_aid_mode = run_mode::bench() ? 0U : static_cast<uint8_t>(mode);
     g_heading_align_deg = kFlightCtrlParams.heading_align_deg;
     // ★ 2026-11-10：共轴已统一到通用控制链，不再向 CoaxialVtvController 推送参数。
     //   共轴的物理/输出常量由 flight_control.cpp 每拍从 kFlightCtrlParams.coax 读取，

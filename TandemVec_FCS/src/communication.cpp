@@ -96,6 +96,7 @@ static W25N01GVExport s_pageExport;
 static bool s_flashQuiet = false;
 static uint16_t s_indexNext = 0, s_indexEnd = 0;
 static uint32_t s_exportMaxUs = 0;
+static uint32_t s_exportBlockedUntil = 0;
 
 bool flashExportPending() { return s_pageExport.pending() || s_indexEnd != 0; }
 static void cancelFlashExport() { s_pageExport.cancel(); s_indexEnd = 0; }
@@ -334,6 +335,7 @@ void receiveEngineData()
  */
 bool send_crsf_frame(uint16_t channels[RC_INPUT_MAX_CHANNELS])
 {
+  if (!run_mode::outputs()) return false;
   // 定义CRSF帧结构相关常量
   const int payload_size = CRSF_PAYLOAD_SIZE_RC_CHANNELS;     // 22字节
   const int header_len = 3;                                   // 同步字节 + 长度字节 + 类型字节
@@ -569,6 +571,9 @@ void handleDebugTask()
   }
 
   if (!s_dbg_mode) {
+#ifdef BFS_UNIFIED_RUN_MODE
+    run_mode::ticket().value=0;
+#endif
     return;
   }
 
@@ -604,7 +609,10 @@ void handleDebugTask()
   }
 
   // 新命令（包括 exit）优先，禁止文本应答夹进尚未结束的页流。
-  if (flashExportPending() && s_dbg_port->available()) cancelFlashExport();
+  if (flashExportPending() && s_dbg_port->available()) {
+    cancelFlashExport();
+    s_exportBlockedUntil=millis()+1000u;
+  }
 
   // 有新输入就刷新空闲计时（available 只查询不消费，交给 handleDebugConsole 处理）
   if (s_dbg_port->available()) {
@@ -654,8 +662,8 @@ void handleDebugTask()
  */
 void handleAnoCom()
 {
-#ifdef BFS_PILOT_HIL_ONLY
-  // 飞手镜像不接受 UART6 控制或 USB 参数帧。断开注入后的残余二进制同样不能触发调参。
+  if (run_mode::pilot()) {
+  // 真遥控台架不接受 UART6 控制或 USB 参数帧。断开注入后的残余二进制同样不能触发调参。
   for (unsigned i=0;i<512 && Serial6.available();++i) Serial6.read();
   if (g_hil_mode || s_dbg_mode) return;
   static unsigned pilotPos=0;
@@ -676,7 +684,7 @@ void handleAnoCom()
     else pilotPos=4;
   }
   return;
-#endif
+  }
   // ---- 调试模式入口检测（必须在 receiveData 之前！）----
   // 否则 AnoCom 的 receiveData 会把 "DBG\n" 字节当协议帧头（非 0xAB）丢弃。
   // 进入调试模式后 s_dbg_mode=true，下方跳过所有遥测逻辑。
@@ -749,7 +757,7 @@ void handleAnoCom()
       const int c = Serial8.peek();
       // AnoCom 帧头：停止消费，整帧留给 AnoComUsb.receiveData() 解析
       // （BFS_ANOCOM_ON_USB 时该口同时承载参数链路，不能用 DBG 扫描器吞字节）
-      if (c == ANO_FRAME_HEAD) {
+      if (c == ANO_FRAME_HEAD && !run_mode::bench()) {
         dbg_line_len = 0;
         break;
       }
@@ -863,7 +871,7 @@ void handleAnoCom()
   //   它和上面的 DBG 扫描器、handleImuTask 的 hil_link::poll 是同一个口上的
   //   三个消费者，谁也拿不到完整数据；任务按注册顺序执行，所以丢帧取决于
   //   哪一拍先到期——表现为随机的注入丢失，而不是稳定失败。
-  if (!g_hil_mode)
+  if (!g_hil_mode && !run_mode::bench())
   {
     static bool usb_rx_callback_registered = false;
     if (!usb_rx_callback_registered)
@@ -1135,7 +1143,7 @@ void handleAnoCom()
 
     // HIL 下行状态帧（自定义协议，仅 HIL 模式发）：把执行器输出与当前姿态回给电脑，
     // 供 plant 闭环使用。字段顺序与 tools/hil/hil_proto.py 严格一致。
-    if (g_hil_mode)
+    if (g_hil_mode && !hil_link::monitoring())
     {
       float hv[10];
       hv[0] = tvc_front_ano;
@@ -1722,6 +1730,7 @@ void handleTelemetry()
  */
 void handleDataLogging()
 {
+  if (run_mode::bench()) return;
   const uint32_t currentTime = millis();
   if (isDatalogging || int32_t(currentTime - s_dbgLogUntil) >= 0) s_dbgLogUntil = 0;
   const bool dbgLogging = s_dbgLogUntil != 0;
@@ -2230,9 +2239,7 @@ static void handleGuidanceCommandsMavlink()
  */
 void sendPositionVelocityData()
 {
-#ifdef BFS_MISSION_HIL_ONLY
-  return; // 台架反馈专走 Serial8，不向伴随机发送仿真状态
-#endif
+  if (run_mode::bench()) return; // 台架禁止向伴随机发送仿真状态
   // 机载电脑链路走 MAVLink 时改发标准消息（DBG `onboard mavlink` 切换）
   if (g_onboard_link_proto == 1)
   {
@@ -2331,9 +2338,7 @@ void sendPositionVelocityData()
  */
 void handleGuidanceCommands()
 {
-#ifdef BFS_MISSION_HIL_ONLY
-  return;
-#endif
+  if (run_mode::bench()) return;
   // --- 静态状态保持 (Static State Persistence) ---
   // 机载电脑链路走 MAVLink 时改走 MAVLink 解包
   if (g_onboard_link_proto == 1)
@@ -3298,6 +3303,67 @@ static void debugVanesCmd(Uart &serial)
   serial.println(g_tvc_lower_deg, 3);
 }
 
+#ifdef BFS_UNIFIED_RUN_MODE
+static run_mode::Conditions bootConditions(Uart &serial)
+{
+  const uint32_t now=millis();
+  const bool transferring=flashExportPending() || flashLog.busy() || isDatalogging || s_dbgLogUntil ||
+      (s_exportBlockedUntil && int32_t(s_exportBlockedUntil-now)>0);
+  return {&serial==&Serial8,g_is_unlocked,failsafe_in_flight,g_hil_mode,transferring,
+          isLinkUp,run_mode::physical().ready(now)};
+}
+
+static void reportRunMode(Uart &serial)
+{
+  const auto checks=bootConditions(serial);
+  serial.print(F("[DBG] RUNMODE v=1 mode="));serial.print(run_mode::name(run_mode::current()));
+  serial.print(F(" output="));serial.print(run_mode::outputs()?1:0);
+  serial.print(F(" armed="));serial.print(g_is_unlocked?1:0);
+  serial.print(F(" failsafe="));serial.print(failsafe_in_flight?1:0);
+  serial.print(F(" stream="));serial.print(g_hil_mode?1:0);
+  serial.print(F(" rc="));serial.print(isLinkUp?1:0);
+  serial.print(F(" low="));serial.print(checks.low?1:0);
+  serial.print(F(" busy="));serial.print(checks.transfer?1:0);
+  serial.print(F(" consumed="));serial.print(run_mode::boot().cleared()?1:0);
+  serial.print(F(" fifo="));serial.print(pilot_hil::usbReady()?1:0);
+  serial.print(F(" hold="));serial.print(run_mode::flightHold()?1:0);
+  serial.print(F(" pwm_calls="));serial.print(run_mode::actuatorWrites());
+  serial.print(F(" ignition_high="));serial.println(run_mode::ignitionHigh());
+}
+
+// 只接受本机 USB 专用流程。准备阶段不写备份域，第二条指令必须携带本次短时票据。
+// 票据用于排除误操作和过期重放，不替代对物理 USB 和 LinkHub 的访问控制。
+static void bootCommand(Uart &serial,const char *line)
+{
+  using namespace run_mode;
+  if (!strcmp(line,"runmode")) {reportRunMode(serial);return;}
+  const auto deny=[&](const char *why){ticket().value=0;serial.print(F("[DBG] BOOT DENIED "));serial.println(why);};
+  const char *reason=bootConditions(serial).reject();
+  if (reason) {deny(reason);return;}
+  if (!boot().cleared()) {deny("backup_unavailable");return;}
+  if (!strcmp(line,"runmode prepare")) {
+    const auto token=ticket().issue(millis(),micros() ^ (millis()<<12) ^ 0x31A50000u);
+    serial.print(F("[DBG] BOOT READY "));serial.println(token);
+    return;
+  }
+  RunMode target;
+  const char *number=nullptr;
+  if (!strncmp(line,"runmode next flight ",20)) {target=RunMode::Flight;number=line+20;}
+  else if (!strncmp(line,"runmode next auto ",18)) {target=RunMode::Automatic;number=line+18;}
+  else if (!strncmp(line,"runmode next pilot ",19)) {target=RunMode::Pilot;number=line+19;}
+  else {deny("syntax");return;}
+  const auto size=strlen(number);
+  if (!size || size>10 || strspn(number,"0123456789")!=size) {deny("syntax");return;}
+  const auto value=strtoull(number,nullptr,10);
+  if (value>UINT32_MAX || !ticket().consume(millis(),uint32_t(value))) {deny("expired");return;}
+  if (target==current()) {deny("same_mode");return;}
+  if (!requestReset(target)) {deny("backup_write");return;}
+  serial.print(F("[DBG] BOOT RESET "));serial.println(name(target));
+  serial.flush();
+  NVIC_SystemReset();
+}
+#endif
+
 void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
                         uint8_t maxLen, bool &dbgMode)
 {
@@ -3316,6 +3382,19 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       s_flashQuiet = strncmp(line, "flash ", 6) == 0;
 
       // ---- 解析命令 ----
+#ifdef BFS_UNIFIED_RUN_MODE
+      if (!strncmp(line,"runmode",7) && (line[7]=='\0' || line[7]==' ')) {
+        bootCommand(serial,line);
+        return;
+      }
+      // 任何其他命令（包括 exit）都不能把准备票据留给后续 DBG 会话。
+      run_mode::ticket().value=0;
+      if (run_mode::bench() && (!strncmp(line,"datalog",7) ||
+          (!strncmp(line,"flash ",6) && strcmp(line,"flash stat")))) {
+        serial.println(F("[DBG] denied in bench mode"));
+        return;
+      }
+#endif
       // ★ 2026-11-05：param 子命令（读写参数注册表，与 AnoCom 0xE0/0xE1 同语义）
       if (strncmp(line, "param", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
         // 2026-12-05 / 2026-12-29：解锁状态下拒绝全部改参及 Flash 擦写。
@@ -3330,8 +3409,8 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
             return strncmp(p, word, n) == 0 && (p[n] == '\0' || p[n] == ' ' || p[n] == '\t');
           };
           const bool writesParam = isSub("set") || isSub("save") || isSub("load") || isSub("erase");
-          if ((g_is_unlocked || failsafe_in_flight) && writesParam) {
-            serial.println(F("[DBG] 已解锁或失控保护中，拒绝执行参数修改/Flash 操作（仅允许上锁状态）"));
+          if ((g_is_unlocked || failsafe_in_flight || run_mode::bench()) && writesParam) {
+            serial.println(F("[DBG] 已解锁、失控保护或台架模式，拒绝执行参数修改/Flash 操作"));
             return;
           }
         }
@@ -3346,13 +3425,20 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
     {
       ++arg;
     }
-#ifdef BFS_PILOT_HIL_ONLY
-    if (strcmp(arg,"pilot")==0 && &serial==&Serial8 && !g_hil_mode && pilot_hil::usbReady() &&
-        nav_data_source==NavDataSource::INTERNAL && !failsafe_in_flight &&
-        (!isLinkUp || (pilot_hil::receiver().fresh(millis()) && pilot_hil::receiver().switchesLow())))
+#ifdef BFS_UNIFIED_RUN_MODE
+    const bool monitor=strcmp(arg,"pilot monitor")==0 || strcmp(arg,"auto monitor")==0;
+    const bool pilot=run_mode::pilot() && (!strcmp(arg,"pilot") || !strcmp(arg,"pilot monitor"));
+    const bool automatic=run_mode::automatic() && (!strcmp(arg,"on") || !strcmp(arg,"auto monitor"));
+    const bool enter=(pilot || automatic) && &serial==&Serial8 && !g_hil_mode &&
+      run_mode::boot().cleared() && pilot_hil::usbReady() && nav_data_source==NavDataSource::INTERNAL &&
+      !failsafe_in_flight && !flashLog.busy() && !flashExportPending() &&
+      (!isLinkUp || run_mode::physical().ready(millis()));
+#elif defined(FW_SIL_REAL_IMU)
+    const bool enter=strcmp(arg,"on")==0; // 保留历史双 UART 宿主夹具；实机飞行绝不走这条路径。
 #else
-    if (strcmp(arg, "on") == 0)
+    const bool enter=false;
 #endif
+    if (enter)
     {
       // ★ 解锁状态下拒绝进入 HIL（2026-12-05）。
       //   HIL 会把姿态来源从真实 IMU 换成 Serial8 注入，飞行中误触发等于
@@ -3372,16 +3458,16 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         g_hil_last_baro_ms = 0U;
         hil_link::resetParser();
         isLinkUp = false;  // 等注入帧重新建立链路，不继承上一次的解锁态
+#ifdef BFS_UNIFIED_RUN_MODE
+        hil_link::monitoring()=monitor;
+#endif
         g_hil_mode = true;
-#ifdef BFS_PILOT_HIL_ONLY
         pilot_hil::receiver().enter(millis());
         s_dbg_port->print(F("[DBG] HIL ON: "));
-        s_dbg_port->println(pilot_hil::kMarker);
-#elif defined(BFS_MISSION_HIL_ONLY)
-        s_dbg_port->println(F("[DBG] HIL ON: COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
-#else
-        s_dbg_port->println(F("[DBG] HIL ON: injection active, telemetry resumed"));
-#endif
+        if (hil_link::monitoring()) {
+          s_dbg_port->print(F("MONITOR_V1 "));s_dbg_port->println(run_mode::name(run_mode::current()));
+        } else if (run_mode::pilot()) s_dbg_port->println(pilot_hil::kMarker);
+        else s_dbg_port->println(F("COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
         // ★ 必须退出 DBG：handleAnoCom 在 s_dbg_mode 为真时直接 return，
         //   遥测（含 0xF1 与 HIL 下行帧）全部停发。实测留在 DBG 里时
         //   Serial5 转发正常（另一任务）但 0x81/0xF1 恒为 0。
@@ -3390,31 +3476,16 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         s_dbg_port = &Serial6;
         s_dbg_last_activity_ms = 0;
         anoVarsListCancel();
-#ifdef BFS_PILOT_HIL_ONLY
-        return; // 首个传感器帧可能已经排队，交给唯一的 HIL 消费者。
-#endif
+        return; // 第一帧传感器可能已经排队，必须交还唯一的 HIL 消费者。
       }
     }
-    else if (strcmp(arg, "off") == 0)
+    else if (strcmp(arg,"off")==0)
     {
-      g_hil_mode = false;
-      // 退出即清干净：残留的 GNSS 注入值与时间戳会让下一次 hil on 带上旧状态，
-      // 半帧残留会让首帧解析错位。isLinkUp 一并复位，等真实接收机重新建立。
-      resetHilGnssInput();
-      g_hil_last_rc_ms = 0U;
-      resetHilImuInput();
-      g_hil_last_baro_ms = 0U;
-      hil_link::resetParser();
-      isLinkUp = false;
-      s_dbg_port->println(F("[DBG] HIL OFF: Serial8 back to debug console"));
+      s_dbg_port->println(F("[DBG] HIL OFF: stream idle, boot mode unchanged"));
     }
     else
     {
-#ifdef BFS_PILOT_HIL_ONLY
-      s_dbg_port->println(F("[DBG] HIL refused: use USB hil pilot, internal navigation, CH3/5/6/8 low"));
-#else
-      s_dbg_port->println(F("[DBG] usage: hil on|off"));
-#endif
+      s_dbg_port->println(F("[DBG] HIL refused: boot mode, USB, navigation or CH3/5/6/8 low"));
     }
   }
   else if (strcmp(line, "vanes") == 0) {
@@ -3730,80 +3801,51 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
           serial.print(F("[DBG] GPIOD MODER=0x")); serial.println(GPIOD->MODER, HEX);
         }
       }
-      else if (strcmp(line, "imufifo") == 0) {
-        // 一次性 FIFO 自检：开 FIFO、等 20 ms、读最多 8 个 Packet 3、再关。
-        // 只用于地面诊断，不改变控制路径；数据用于确认 header/量纲/SPI 批量读。
-        if (IMU == nullptr) {
-          serial.println(F("[DBG] imufifo: IMU null"));
-        } else {
-          const int en = IMU->enableFifo();
-          if (en < 0) {
-            serial.println(F("[DBG] imufifo: enable failed"));
-          } else {
-            delay(20);
-            ImuFifoSample smp[8];
-            const int n = IMU->readFifo(smp, 8);
-            serial.print(F("[DBG] imufifo n="));
-            serial.println(n);
-            if (n > 0) {
-              for (int i = 0; i < n; ++i) {
-                serial.print(F("  ax=")); serial.print(smp[i].acc[0], 3);
-                serial.print(F(" ay=")); serial.print(smp[i].acc[1], 3);
-                serial.print(F(" az=")); serial.print(smp[i].acc[2], 3);
-                serial.print(F(" gx=")); serial.print(smp[i].gyr[0], 3);
-                serial.print(F(" gy=")); serial.print(smp[i].gyr[1], 3);
-                serial.print(F(" gz=")); serial.println(smp[i].gyr[2], 3);
-              }
-            }
-            IMU->disableFifo();
-          }
+      else if (strcmp(line, "imufifo") == 0 || strcmp(line, "imufifohist") == 0) {
+        // TIM8 是运行中硬件 FIFO 的唯一读者。诊断不能重配 SPI、另行排空 FIFO、
+        // 等待新样本或关闭采样。读取既有缓存和累计计数，采样中断不增加任何工作。
+        if (g_is_unlocked || failsafe_in_flight || g_hil_mode || run_mode::bench()) {
+          serial.println(F("[DBG] IMU snapshot unavailable: locked flight mode required"));
+          return;
         }
-      }
-      else if (strcmp(line, "imufifohist") == 0) {
-        // FIFO 包数直方图：未解锁时临时开 FIFO，每 1ms 读 8 包上限，统计
-        // 每次实际拿到的包数，再关闭。只做地面诊断，不接控制路径。
-        if (IMU == nullptr) {
-          serial.println(F("[DBG] imufifohist: IMU null"));
-        } else if (g_is_unlocked) {
-          serial.println(F("[DBG] imufifohist refused: locked required"));
-        } else if (IMU->enableFifo() < 0) {
-          serial.println(F("[DBG] imufifohist: enable failed"));
+        const auto &cache = imuRawChannel();
+        serial.print(F("[DBG] ")); serial.print(line);
+        serial.print(F(" source=cache total=")); serial.print(cache.total());
+        serial.print(F(" held=")); serial.print(cache.count());
+#ifdef BFS_IMU_ISR_RING
+        serial.print(F(" isr_f=")); serial.print(imuIsrFrameCount());
+        serial.print(F(" fifo_q_avg=")); serial.print(imuFifoPendingAvg());
+        serial.print(F(" fifo_q_max=")); serial.print(imuFifoPendingMax());
+        serial.print(F(" ring_drop=")); serial.print(imuRingDropCount());
+        serial.print(F(" imu_age_us=")); serial.print(imuLastSampleAgeUs());
+        serial.print(F(" dt_us=")); serial.print(imuLastTsDeltaUs());
+#endif
+        serial.println();
+        ImuRawSample current{};
+        if (!cache.latest(current)) return;
+        if (!strcmp(line,"imufifohist")) {
+          // 分桶的是主循环入档时间差，并非芯片时间戳。批处理时会出现连续短间隔。
+          uint16_t bins[5]{};
+          for (size_t age=1; age<cache.count(); ++age) {
+            ImuRawSample older{};
+            if (!cache.byAge(age,older)) break;
+            const uint32_t us=current.stamp_us-older.stamp_us;
+            ++bins[us<250u?0:us<500u?1:us<1000u?2:us<2000u?3:4];
+            current=older;
+          }
+          serial.print(F("[DBG] consumer_dt_us bins_lt=250/500/1000/2000/inf counts="));
+          for (unsigned i=0;i<5;++i) {
+            if (i) serial.print('/');
+            serial.print(bins[i]);
+          }
+          serial.println();
         } else {
-          uint16_t hist[9] = {0};
-          uint32_t total = 0;
-          uint16_t ts_first = 0, ts_last = 0;
-          bool ts_seen = false;
-          const uint32_t t0 = micros();
-          for (int i = 0; i < 200; ++i) {
-            delay(1);
-            ImuFifoSample smp[8];
-            const int n = IMU->readFifo(smp, 8);
-            if (n >= 0 && n <= 8) {
-              ++hist[n];
-              total += static_cast<uint32_t>(n);
-              if (n > 0) {
-                if (!ts_seen) { ts_first = smp[0].timestamp; ts_seen = true; }
-                ts_last = smp[n - 1].timestamp;
-              }
-            }
-          }
-          const uint32_t dt_us = micros() - t0;
-          IMU->disableFifo();
-          serial.print(F("[DBG] imufifohist calls=200 n="));
-          for (int i = 0; i <= 8; ++i) {
-            serial.print(hist[i]);
-            if (i < 8) serial.print('/');
-          }
-          serial.print(F(" total="));
-          serial.print(total);
-          serial.print(F(" avg="));
-          serial.print(total / 200.0f, 3);
-          serial.print(F(" elapsed_ms="));
-          serial.print(dt_us / 1000.0f, 1);
-          serial.print(F(" ts0="));
-          serial.print(ts_first);
-          serial.print(F(" ts1="));
-          serial.println(ts_last);
+          // 最新已消费样本，原始轴序 RUB。需要多拍时用 imuraw N。
+          serial.print(F("[DBG] raw RUB acc_g="));
+          for (float v : current.acc_g) {serial.print(v,4);serial.print(' ');}
+          serial.print(F("gyr_dps="));
+          for (float v : current.gyr_dps) {serial.print(v,4);serial.print(' ');}
+          serial.println();
         }
       }
       else if (strncmp(line, "tasks", 5) == 0) {
@@ -4096,13 +4138,16 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
       {
         // 一屏汇总：模式/IMU/气压/GNSS/EKF/Serial5 上行
         serial.println(F("[DBG] == HEALTH =="));
-#ifdef BFS_PILOT_HIL_ONLY
-        serial.print(F("[DBG] "));
-        serial.println(pilot_hil::kMarker);
-        serial.print(F("[DBG] pilot_uart8_fifo="));
-        serial.println(pilot_hil::usbReady() ? 1 : 0);
-#elif defined(BFS_MISSION_HIL_ONLY)
-        serial.println(F("[DBG] COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
+#ifdef BFS_UNIFIED_RUN_MODE
+        reportRunMode(serial);
+        if (run_mode::pilot()) {
+          serial.print(F("[DBG] "));
+          serial.println(pilot_hil::kMarker);
+          serial.print(F("[DBG] pilot_uart8_fifo="));
+          serial.println(pilot_hil::usbReady() ? 1 : 0);
+        } else if (run_mode::automatic()) {
+          serial.println(F("[DBG] COAX_RTL_BENCH_V4 PWM_DISABLED IGNITION_LOW"));
+        }
 #endif
         serial.print(F("[DBG] veh="));
 // 机型标签必须与构建 env 一致，便于上板后一眼确认烧的是哪一型。
@@ -5300,6 +5345,10 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         dbgMode = false;
       }
       else if (strncmp(line, "reset", 5) == 0) {
+        if (run_mode::bench() || g_is_unlocked || failsafe_in_flight || flashExportPending() || flashLog.busy()) {
+          serial.println(F("[DBG] reset denied: armed, busy or HIL"));
+          return;
+        }
         // ★2026-08-10 软件复位（用户要求）：DBG 模式软重启单片机
         serial.println(F("[DBG] Software reset in 300ms..."));
         serial.flush();

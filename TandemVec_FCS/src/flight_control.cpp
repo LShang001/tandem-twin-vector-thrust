@@ -41,13 +41,14 @@
 #include "sensor_baro.h"
 #ifdef BFS_LINKHUB_MISSION
 #include "FlightMission.h"
-#ifdef BFS_MISSION_HIL_ONLY
 #include "hil_link.h"
 #include "MissionWire.h"
-#ifdef BFS_PILOT_HIL_ONLY
 #include "rc_receiver.h"
 #endif
-#endif
+#include "PilotHil.h"
+#ifdef BFS_UNIFIED_RUN_MODE
+#include "FlyingRcIna226.h"
+#include "rc_position.h"
 #endif
 #include "sensor_imu.h"      // readIMUData()：GNC 前强制排空 IMU ring，保证用最新采样
 // 纵列双发矢量推力：推进正向映射 + 差速分配 + 物理模型逆解控制分配
@@ -272,15 +273,19 @@ void process_control_inputs(ControlInputs_t &inputs)
   //   <= 1500: 禁止点火
   // 使用 5 点中值滤波
   inputs.is_ignition_enabled = (ignitionMedian.filter(static_cast<float>(raw_rc_values[5])) > 1500.0f);
-#ifdef BFS_PILOT_HIL_ONLY
-  // 专用镜像只允许在完整的仿真会话中虚拟解锁。主机不能提供 RC 或写这道门。
+  if (run_mode::flightHold() || (run_mode::bench() && !g_hil_mode)) {
+    inputs.is_unlocked=false;
+    inputs.is_ignition_enabled=false;
+  }
+  if (run_mode::pilot()) {
+  // 真遥控模式只允许在完整的仿真会话中虚拟解锁。主机不能提供 RC 或写这道门。
   const bool simulationReady=g_hil_last_imu_ms && g_hil_last_baro_ms &&
     nav_system_initialized && g_ekf_converged && !nav_initialized_with_fake_origin &&
     g_heading_hold_allowed && g_gnss_outage_age_s>=0.f && g_gnss_outage_age_s<.5f;
   inputs.is_unlocked=pilot_hil::receiver().permit(millis(),g_hil_mode,isLinkUp,failsafe_in_flight,
                                                 simulationReady,g_is_unlocked,inputs.is_unlocked);
   if (!inputs.is_unlocked) inputs.is_ignition_enabled=false;
-#endif
+  }
 
   // 通道 8 (TVC Manual): TVC 手动/自动切换开关
   //   < 1200: 手动 TVC 模式 (摇杆直接控制舵机，旁路姿态控制器)
@@ -314,19 +319,11 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
   // ========================================================================
   // 步骤 4: 同步状态标志
   // ========================================================================
-#ifdef BFS_MISSION_HIL_ONLY
-  isDatalogging = false; // 虚拟架次不能覆盖已有板载记录
-#else
-  isDatalogging = inputs.is_unlocked; // 解锁时启动黑匣子数据记录
-#endif
+  isDatalogging = run_mode::outputs() && inputs.is_unlocked; // 虚拟架次不能覆盖原始 NAND 日志
   // 轨迹规划模式: 模式通道 > 1750 (高档) 且点火开关开启
   // 这意味着只有在制导模式档位且点火开关打开时，才允许接收上位机轨迹规划指令
-#ifdef BFS_PILOT_HIL_ONLY
-  // 飞手模式禁用了伴随机和地面制导入口。CH7 高档应进入定点，不能先选 GUIDED 再超时掉回手动。
-  trajectoryPlanningStarted = false;
-#else
-  trajectoryPlanningStarted = inputs.mode_channel_val > 1750 && inputs.is_ignition_enabled;
-#endif
+  // 真遥控台架不接受伴随机或地面制导，高档保持定点。飞行及自动 HIL 保留原有选择。
+  trajectoryPlanningStarted = !run_mode::pilot() && inputs.mode_channel_val > 1750 && inputs.is_ignition_enabled;
 
   // ========================================================================
   // 步骤 5: 解锁上升沿处理 (一次性初始化)
@@ -491,11 +488,11 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
 #endif
   // 点火控制 (ignition 引脚)
   // 条件：必须已解锁 (isUnlocked 为 true) 且点火开关已打开 (isIgnitionEnabled 为 true)
-#ifdef BFS_MISSION_HIL_ONLY
-  digitalWrite(ignition, LOW); // 台架二进制任何模式均禁止点火
-#else
-  digitalWrite(ignition, (inputs.is_unlocked && inputs.is_ignition_enabled) ? HIGH : LOW);
+  const bool igniting=run_mode::outputs() && inputs.is_unlocked && inputs.is_ignition_enabled;
+#ifdef BFS_UNIFIED_RUN_MODE
+  if (igniting) ++run_mode::ignitionHigh();
 #endif
+  digitalWrite(ignition, igniting ? HIGH : LOW);
 }
 
 /**
@@ -3481,16 +3478,11 @@ void runGNCExecutive()
   const auto centered = [](uint16_t v) { return v > 1475U && v < 1525U; };
   const float height = InsRelativeHeightUpFromNedDown(relative_down);
   const bool external=nav_data_source==NavDataSource::DETA100;
-#ifdef BFS_PILOT_HIL_ONLY
-  const bool allowedSource=false; // 真遥控训练时禁止 CH10 让渡给局部任务控制器
-#elif defined(BFS_MISSION_HIL_ONLY)
-  // 此构建始终无硬件输出，且只能在 Serial8 持续注入时进入任务模式。
-  const bool allowedSource=g_hil_mode && g_hil_last_imu_ms && g_hil_last_baro_ms &&
+  // 真实飞行与自动台架分别授权。真遥控模式始终由 Serial1 飞手掌控。
+  const bool allowedSource=run_mode::automatic() ?
+      g_hil_mode && g_hil_last_imu_ms && g_hil_last_baro_ms &&
       millis()-g_hil_last_imu_ms<=hil_link::kImuTimeoutMs &&
-      millis()-g_hil_last_baro_ms<=hil_link::kBaroTimeoutMs;
-#else
-  const bool allowedSource=!g_hil_mode;
-#endif
+      millis()-g_hil_last_baro_ms<=hil_link::kBaroTimeoutMs : run_mode::outputs() && !g_hil_mode;
   const bool validHome=mission::launchSite().observe(
       {origin_lat_rad,origin_lon_rad,origin_alt_m,external},
       g_is_unlocked && nav_system_initialized && nav_has_real_gnss_anchor && is_origin_lla_set &&
@@ -3606,15 +3598,13 @@ void runGNCExecutive()
   update_online_identification(controller_inputs, controller_outputs);
 #endif
 
-#ifdef BFS_MISSION_HIL_ONLY
-  // 200 Hz 实板反馈只送注入口，不等待串口。回传限幅后的四个输出百分比，不复用纵列语义。
-#ifdef BFS_PILOT_HIL_ONLY
-  constexpr uint8_t feedback=pilot_hil::kFeedback, length=pilot_hil::kPayload;
-#else
-  constexpr uint8_t feedback=hil_link::kTypeDownMission, length=64;
-#endif
-  if (g_hil_mode && Serial8.availableForWrite()>=length+6) {
-    uint8_t frame[length+6]={hil_link::kHead0,hil_link::kHead1,feedback,length};
+#ifdef BFS_UNIFIED_RUN_MODE
+  // 台架反馈不等待串口。0x84 自动台架与 0x85 真遥控共享前 64 字节。
+  const bool monitor=hil_link::monitoring();
+  const uint8_t feedback=monitor ? hil_link::kTypeMonitor : run_mode::pilot() ? pilot_hil::kFeedback : hil_link::kTypeDownMission;
+  const uint8_t length=monitor ? hil_link::kMonitorLength : run_mode::pilot() ? pilot_hil::kPayload : 64;
+  if (run_mode::bench() && g_hil_mode && Serial8.availableForWrite()>=length+6) {
+    uint8_t frame[hil_link::kMonitorLength+6]={hil_link::kHead0,hil_link::kHead1,feedback,length};
     const uint32_t flags=(g_is_unlocked?1u:0u) | (g_ekf_converged?2u:0u) |
       (g_heading_hold_allowed?4u:0u) | (nav_initialized_with_fake_origin?8u:0u) |
       (nav_has_real_gnss_anchor?16u:0u) | (isLinkUp?32u:0u) | (validHome?64u:0u) |
@@ -3626,20 +3616,40 @@ void runGNCExecutive()
       g_gnss_outage_age_s,g_imu_health_sample_rate_hz,g_imu_health_no_sample_s};
     memcpy(frame+12,values,sizeof(values));
     mission::put32(frame+64,hil_link::parserState().drop);
-#ifdef BFS_PILOT_HIL_ONLY
+    if (run_mode::pilot() || monitor) {
     // 原始接收机值单独留存。断链计划覆盖 raw_rc_values 后不可当成飞手输入回报。
     const auto &rx=pilot_hil::receiver();
     for(unsigned i=0;i<16;++i) mission::put16(frame+68+2*i,rx.channels[i]);
-    frame[100]=uint8_t(rx.gate);
+    frame[100]=run_mode::pilot() ? uint8_t(rx.gate) : uint8_t(g_is_unlocked ? 4 : 0);
     frame[101]=uint8_t(rcInputProto() | (failsafe_in_flight ? 2u : 0u) |
                         (controller_inputs.is_ignition_enabled ? 4u : 0u));
     const uint32_t age=millis()-rx.lastMs;
     mission::put16(frame+102,rx.seen ? uint16_t(age<65535u ? age : 65534u) : 65535u);
     mission::put32(frame+104,rx.frames);
-#endif
+    }
+    if (monitor) {
+      // 0x86 在同一 GNC 拍捕获板端已经接收的模拟传感器、融合状态、控制目标和实板电源。
+      // 不在此读总线。0x84/85 旧布局继续可用，真值由上位机独立保存，不能冒充 EKF。
+      const auto power=flyingrc::latestCurrentSample();
+      const auto gps=rc_position::latest();
+      const auto &mag=hil_link::benchMag();
+      const float detail[]={float(IMU_Packet.accelerometer_x),float(IMU_Packet.accelerometer_y),float(IMU_Packet.accelerometer_z),
+        float(IMU_Packet.gyroscope_x),float(IMU_Packet.gyroscope_y),float(IMU_Packet.gyroscope_z),
+        mag.field[0],mag.field[1],mag.field[2],baro_altitude,
+        float(INS_GNSS_Packet.velocity_north),float(INS_GNSS_Packet.velocity_east),-float(INS_GNSS_Packet.velocity_down),
+        rollTarget,pitchTarget,gnc_tel.omega_ref_dps[2],targetVelNorth,targetVelEast,target_vertical_velocity,
+        gnc_tel.alpha_ref_radps2[0],gnc_tel.alpha_ref_radps2[1],gnc_tel.alpha_ref_radps2[2],throttlePercent,
+        power.valid?power.volts:0.f,power.valid?power.amps:0.f,
+        float((power.valid?1:0) | (nav_system_initialized?2:0) | (mag.seq && micros()-mag.stamp<100000u?4:0) |
+              (g_hil_last_baro_ms?8:0) | (run_mode::automatic()?16:0) | (g_hil_last_imu_ms?32:0)),
+        gps.vn,gps.ve,gps.vd,gps.alt,float(gps.quality),float(gps.sv)};
+      static_assert(sizeof(detail)==128 && sizeof(double)==8 && 104+128+16==hil_link::kMonitorLength,"HIL telemetry layout");
+      memcpy(frame+108,detail,sizeof(detail));
+      memcpy(frame+236,&gps.lat,8);memcpy(frame+244,&gps.lon,8);
+    }
     const uint16_t crc=hil_link::crc16(frame+2,length+2);
     frame[length+4]=uint8_t(crc>>8);frame[length+5]=uint8_t(crc);
-    Serial8.write(frame,sizeof(frame));
+    Serial8.write(frame,length+6);
   }
 #endif
   // --- 3. 清理工作 ---

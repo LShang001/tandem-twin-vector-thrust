@@ -303,6 +303,7 @@ run_one "$NROOT/test_host/test_flight_control_axis.cpp"  fca ""
 run_one "$NROOT/test_host/test_failsafe_plan.cpp"       fsplan ""
 run_one "$NROOT/test_host/test_mission_transport.cpp" mstransport "-I$NROOT/lib/MAVLink -Wno-address-of-packed-member"
 run_one "$NROOT/test_host/test_flight_mission.cpp"    mission ""
+run_one "$NROOT/test_host/test_run_mode.cpp"           runmode ""
 run_one "$NROOT/test_host/test_arm_gate.cpp"           armgate ""
 
 # ELRS 飞行模式回传文本（ElrsFlightModeText.h，纯平台无关——未解锁/实际模式/降级标记

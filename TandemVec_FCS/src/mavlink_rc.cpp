@@ -11,6 +11,7 @@
  */
 
 #include "mavlink_rc.h"
+#include "RunMode.h"
 
 MavlinkRc mavlinkRc;
 
@@ -51,6 +52,9 @@ void MavlinkRc::reset() {
   }
   _link_up = false;
   _seen_any = false;
+#ifdef BFS_UNIFIED_RUN_MODE
+  _complete_switches = false;
+#endif
   _rssi_raw = 255;
 }
 
@@ -121,12 +125,17 @@ void MavlinkRc::handleMessage(const mavlink_message_t& msg) {
           m.chan13_raw, m.chan14_raw, m.chan15_raw, m.chan16_raw,
       };
 
-#ifdef BFS_PILOT_HIL_ONLY
+#ifdef BFS_UNIFIED_RUN_MODE
+      // 飞行时仍执行原有的部分更新语义，只有本帧实际收到的开关可续期复位条件。
+      _complete_switches=run_mode::PhysicalRc::complete(raw);
+      if (!_complete_switches) run_mode::physical()=run_mode::PhysicalRc{};
+#endif
+      if (run_mode::pilot() || run_mode::flightHold()) {
       // 训练中必须每帧都收到真实的主操纵及开关通道。不能用部分覆盖帧给旧油门/解锁续期。
       for (unsigned i=0;i<9;++i) {
         if (raw[i]<800 || raw[i]>2200) { ++_dropped; return; }
       }
-#endif
+      }
       bool any = false;
       for (uint8_t i = 0; i < kChannels; ++i) {
         if (raw[i] != 0) {

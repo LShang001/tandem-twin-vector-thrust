@@ -37,10 +37,9 @@
 #endif
 
 // ===== 模块化头文件 =====
-#ifdef BFS_PILOT_HIL_ONLY
 #include "PilotHil.h"
-#endif
-#include "state_data.h"        // 全局变量声明、枚举/结构体定义
+#include "state_data.h"
+#include "run_mode_boot.h"        // 全局变量声明、枚举/结构体定义
 #include "math_utils.h"        // 纯数学工具函数 (inline header-only)
 #include "task_scheduler.h"    // 任务调度器
 #include "sensor_imu.h"        // IMU 运行态采集
@@ -167,6 +166,13 @@ void handleDeta100()
  */
 void setup()
 {
+#ifdef BFS_UNIFIED_RUN_MODE
+  run_mode::startup(); // 在配置执行器、开启串口和注册任何任务之前锁存且立即消费请求。
+  if (!run_mode::outputs()) {
+    digitalWrite(ignition,LOW);
+    pinMode(ignition,OUTPUT);
+  }
+#endif
   // ====================================================================
   // 1. 串口初始化 (按波特率从高到低排列)
   // ====================================================================
@@ -178,8 +184,9 @@ void setup()
 #define BFS_DBG_UART_BAUD 4000000
 #endif
   Serial8.begin(BFS_DBG_UART_BAUD); // UART8: USB Type-C 调试输出
-#if defined(BFS_PILOT_HIL_ONLY) && !defined(FW_SIL_REAL_IMU)
-  // 4 Mbit/s 每字节仅 2.5 µs。沿用 UART4 的 HAL FIFO 重装顺序；只配置专用镜像的 UART8。
+#if defined(BFS_UNIFIED_RUN_MODE) && defined(ARDUINO_ARCH_STM32)
+  if (run_mode::bench()) {
+  // 4 Mbit/s 每字节仅 2.5 µs。沿用 UART4 的 HAL FIFO 重装顺序；只在台架启动模式配置 UART8。
   // 保留串口原有中断优先级，不用抢占实时采样换取接收余量。设备初始化失败则拒绝进入训练。
   auto *usb=Serial8.getHandle();
   if (usb && usb->Instance==UART8 && usb->pRxBuffPtr && usb->RxState==HAL_UART_STATE_BUSY_RX) {
@@ -193,6 +200,7 @@ void setup()
     pilot_hil::usbReady()=st==HAL_OK && (UART8->CR1 & USART_CR1_FIFOEN) &&
         usb->FifoMode==UART_FIFOMODE_ENABLE && usb->RxState==HAL_UART_STATE_BUSY_RX;
     HAL_NVIC_EnableIRQ(UART8_IRQn);
+  }
   }
 #endif
   beginGnssReceiverPort();
@@ -217,7 +225,10 @@ void setup()
   // 若两者在同一次循环里都无差别调用，会互相窃取字节。因此这里按帧轮换:
   // 奇数轮只喂 DETA100 解析器、偶数轮只喂 UBX 解析器，保证两类协议的字节都能进入
   // 各自的状态机，避免一方饿死另一方 (检测窗口内 1ms delay 下轮换频率约 500Hz)。
-  {
+  if (run_mode::bench()) {
+    nav_data_source=NavDataSource::INTERNAL;
+    deta100_detect_done=true;
+  } else {
     Serial8.println("[DETA100] Detecting on Serial4...");
     uint32_t detect_start = millis();
     uint8_t detect_toggle = 0; // 帧轮换计数器: 奇数轮 DETA100, 偶数轮 UBX
@@ -255,7 +266,7 @@ void setup()
     }
   }
 
-  configureInternalGnssReceiver();
+  if (!run_mode::bench()) configureInternalGnssReceiver();
 
   // ====================================================================
   // 2. CRSF 遥控协议初始化
@@ -469,6 +480,9 @@ void setup()
     }
   }
 
+  // 台架磁场来自电脑。仅覆盖本次运行的航向源，不写入持久化参数或更改飞行默认配置。
+  if (run_mode::bench()) g_heading_aid_mode=0;
+
   // --- DETA100 数据源 (仅当检测到 DETA100 时注册) ---
   // 必须在状态估计层之前注册，确保同周期内 handleNavigationSystem 读到本周期最新的 DETA100 数据。
   if (nav_data_source == NavDataSource::DETA100)
@@ -542,6 +556,9 @@ void setup()
   // addTask(handleMTF02PFlowTelemetry, 20.0f); // MTF02P 光流调试打印 (50Hz) - 调光流补偿时启用
 
   Serial8.println("VTVL_ElectricDualRotor_FC Initialized.");
+#ifdef BFS_UNIFIED_RUN_MODE
+  Serial8.print(F("[BOOT] runmode="));Serial8.println(run_mode::name(run_mode::current()));
+#endif
   Serial8.println("System Setup Complete. Starting main loop...");
 
   prepareGnssReceiverForLoop();
@@ -586,7 +603,7 @@ void loop()
   // 2026-11-25：改为 rcInputPoll()，按 rc_proto 分发到 CRSF 或 MAVLink 解析器
   // （两条路径写同一组全局量；默认仍是 CRSF，行为不变）。
   //
-  // ★ 自动注入 HIL 必须跳过；真遥控专用镜像恰好相反，Serial1 是它唯一的通道源。
+  // ★ 自动注入 HIL 必须跳过；真遥控台架模式恰好相反，Serial1 是它唯一的通道源。
   //   自动注入时 HIL 的遥控由上位机注入到 Serial8，而 rcInputPoll()
   //   读的是 Serial1（真实接收机口）。串口没数据 → CrsfSerial::checkLinkDown()
   //   触发 linkDownCallback() → isLinkUp=false 并把 raw_rc_values 改写成
@@ -595,12 +612,13 @@ void loop()
   //   HIL 的链路状态由 g_hil_last_rc_ms 超时兜底管理（见 sensor_imu.cpp），
   //   0x04 CRSF 透传路径也会在 injectBytes() 内跑 checkPacketTimeout/checkLinkDown，
   //   所以跳过 rcInputPoll() 不会漏掉断链检测。
-#ifndef BFS_PILOT_HIL_ONLY
-  if (!g_hil_mode)
-#endif
+  if (!g_hil_mode || run_mode::pilot())
   {
-    // 真遥控专用镜像的 Serial8 从协议层拒绝 RC，Serial1 在仿真期间仍须轮询。
+    // 真遥控台架模式的 Serial8 从协议层拒绝 RC，Serial1 在仿真期间仍须轮询。
     rcInputPoll();
+  } else if (run_mode::automatic()) {
+    // 自动台架不把真实接收机交给解析器。持续有界排空避免退出时把旧低档误认作新帧。
+    for (unsigned i=0;i<64 && Serial1.available();++i) Serial1.read();
   }
 
   // ====================================================================

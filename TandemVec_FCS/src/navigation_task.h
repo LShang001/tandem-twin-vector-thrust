@@ -228,7 +228,5 @@ void handleVerticalEstimation();
  */
 void handleHorizontalEstimation();
 
-#ifdef BFS_MISSION_HIL_ONLY
-/// 仅在专用无输出镜像进出 HIL 时重置导航对准门。
+/// 仅在开机锁定台架模式内，开始与结束数据流时重新对准。
 void resetMissionBenchNavigation();
-#endif

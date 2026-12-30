@@ -22,8 +22,8 @@ else:
 
 class Host:
     """仅对接 fs_pilot 的标准输入输出，传感器口与接收机口不能混用。"""
-    def __init__(self, binary):
-        self.proc = subprocess.Popen([str(binary.resolve())], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def __init__(self, binary, mode='pilot'):
+        self.proc = subprocess.Popen([str(binary.resolve())] + ([] if mode=='pilot' else [mode]), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.active = self.armed = False
         self.i = 0
         self.tx = bytearray()
@@ -158,7 +158,8 @@ def run(binary, plant, noisy=False, output=None, mavlink=False):
         host.command('hil pilot')
         require(host.active, '宿主 Serial8 无法进入真遥控 HIL')
         host.tx.clear()
-        hold = channels(); high = channels(True, 1900, True)
+        hold = channels(); hold[2] = 988  # 真实 ELRS 低位，避免 CRSF 量化后出现 999 哨兵
+        high = channels(True, 1900, True)
         bad = frame(2, struct.pack('<16H', *high)) + build_up_crsf(high)
         armed_at = lift = hover = None
         phase = ''
@@ -214,8 +215,12 @@ def run(binary, plant, noisy=False, output=None, mavlink=False):
         verify_telemetry(host.tx, mavlink, t)
         host.command('hil off')
         require(not host.active and not host.armed, '正常退出未上锁')
-        for _ in range(3): host.send(rx=encode(hold))
+        # 只有连续 300 ms 新物理低档帧才允许重启训练。单帧保持不得通过。
+        host.send(rx=encode(hold))
         host.command('DBG')
+        host.command('hil pilot')
+        require(not host.active, '单帧低档不应通过复位门')
+        for i in range(320): host.send(rx=encode(hold) if i%8==0 else b'')
         host.command('hil pilot')
         require(host.active, '保持在线的接收机无法重入')
         again = PilotLoop(plant, noisy=False)

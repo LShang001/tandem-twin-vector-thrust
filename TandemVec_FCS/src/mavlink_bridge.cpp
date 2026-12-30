@@ -270,7 +270,7 @@ static void mavHandleCommand(const mavlink_command_long_t &cmd)
         //   控制是红线”安全拒绝，唯独重启命令没有判断 —— 飞行中一条 GCS/脚本命令
         //   即可软复位飞控，电机停转、飞机坠落。失控保护期间 g_is_unlocked 被
         //   failsafe 旁路为真，因此显式再排除 failsafe_in_flight。
-        if (g_is_unlocked || failsafe_in_flight)
+        if (g_is_unlocked || failsafe_in_flight || run_mode::bench())
         {
             mavlinkSendStatustext(MAV_SEVERITY_WARNING,
                                   "Reboot denied: armed/in-flight");
@@ -479,13 +479,13 @@ void mavlinkHandleRx(const mavlink_message_t &msg)
         int16_t id = mavParamIdFromMavName(set.param_id);  // 短名反向映射
         // 与 AnoCom 0xE1 / DBG param set 同口径：解锁或失控保护空中保持解锁时拒绝改写参数。
         // 地面站远程解锁本就是红线，飞行中通过 UDP 转发 MAVLink PARAM_SET 同样不可放行。
-        if (g_is_unlocked || failsafe_in_flight)
+        if (g_is_unlocked || failsafe_in_flight || run_mode::bench())
         {
-            mavlinkSendStatustext(MAV_SEVERITY_WARNING, "Param set denied: armed");
+            mavlinkSendStatustext(MAV_SEVERITY_WARNING, "Param set denied: armed or HIL");
         }
         if (id >= 0)
         {
-            if (!g_is_unlocked && !failsafe_in_flight)
+            if (!g_is_unlocked && !failsafe_in_flight && !run_mode::bench())
                 anoParamWriteFloat((uint16_t)id, set.param_value);
         }
         // ★ 文档要求：无论成败都回当前值（QGC 比对期望值判断写入成功）

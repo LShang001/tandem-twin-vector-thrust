@@ -33,13 +33,14 @@
 #include "../sil_sensor_model.h"
 
 #include <cstdio>
-#if defined(BFS_PILOT_HIL_ONLY) && defined(_WIN32)
+#if defined(BFS_UNIFIED_RUN_MODE) && defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
 #endif
 
 void setup();
 void loop();
+bool debugProfileOutputAllowed();
 
 namespace
 {
@@ -227,11 +228,26 @@ void verifyGnssSourceSwitch()
 }
 }  // namespace
 
-#ifdef BFS_PILOT_HIL_ONLY
+#ifdef BFS_UNIFIED_RUN_MODE
+// 在 Arduino 引脚边界审计所有真实写调用，独立于固件自报的门控和计数。
+static unsigned pinPwm=0, pinIgnition=0;
+void silPinWrite(uint8_t pin,int level,bool pwm) {
+  if (pwm && (pin==SERVO1_PIN || pin==SERVO2_PIN || pin==SERVO3_PIN || pin==SERVO4_PIN || pin==SERVO7_PIN)) ++pinPwm;
+  if (!pwm && pin==uint8_t(ignition) && level==HIGH) ++pinIgnition;
+}
+namespace run_mode {
+static RunMode requested=RunMode::Pilot;
+RunMode hostBootTarget() {return requested;}
+}
 // 宿主专用双串口夹具。Serial1 收独立的接收机线帧，Serial8 收与真板相同的传感器字节。
 // 不能用直接写全局通道/导航状态的捷径。仅在此进程替换时钟、SPI 和 UART。
-int main()
+int main(int argc,char **argv)
 {
+  if (argc>1) {
+    if (!std::strcmp(argv[1],"flight")) run_mode::requested=run_mode::RunMode::Flight;
+    else if (!std::strcmp(argv[1],"auto")) run_mode::requested=run_mode::RunMode::Automatic;
+    else return 4;
+  }
 #ifdef _WIN32
   _setmode(_fileno(stdin),_O_BINARY);
   _setmode(_fileno(stdout),_O_BINARY);
@@ -243,7 +259,10 @@ int main()
   for (;;) {
     uint16_t len[2]{};
     const size_t got=std::fread(len,1,sizeof(len),stdin);
-    if (got==0 && std::feof(stdin)) return 0;
+    if (got==0 && std::feof(stdin)) {
+      if (run_mode::outputs() && !pinPwm) return 8;
+      return 0;
+    }
     uint8_t data[2048];
     const unsigned n=len[0]+len[1];
     if (got!=sizeof(len) || n>sizeof(data) || std::fread(data,1,n,stdin)!=n) return 2;
@@ -253,6 +272,8 @@ int main()
     Serial1.silClearTx();
     // 每批 1.25 ms，仍由真实 TIM8 调度器驱动 8 个 tick。
     for (int tick=0;tick<8;++tick) { advanceQ4(625); loop(); }
+    if (run_mode::bench() && (pinPwm || pinIgnition || run_mode::outputs() || isDatalogging)) return 6;
+    if (run_mode::current()!=run_mode::requested || !run_mode::boot().cleared()) return 7;
     const uint16_t header[]={uint16_t(Serial8.silTxLen()),uint16_t(g_hil_mode),uint16_t(g_is_unlocked),
                              uint16_t(Serial1.silTxLen())};
     std::fwrite(header,1,sizeof(header),stdout);
@@ -292,6 +313,18 @@ int main()
               static_cast<unsigned>(schedulerWindowMs()));
   check(cpu < 1000U, "调度器统计接口可用且负荷 < 100%");
   verifyGnssSourceSwitch();
+  // FIFO 自检必须只用消费侧缓存。旧版重配 SPI 并同步等待 20/200 ms，
+  // 可能与 TIM8 争用外设。比较寄存器写次数和调度时钟，可同时抓住两类回归。
+  feedConsole("DBG\n");
+  check(debugProfileOutputAllowed(), "进入 DBG 检查只读 IMU 快照");
+  const auto beforeWrites=SPI.silWriteCount();
+  const uint64_t beforeTime=g_abs_q4;
+  feedConsole("imufifo\n");
+  feedConsole("imufifohist\n");
+  check(SPI.silWriteCount()==beforeWrites && g_abs_q4-beforeTime==80000ULL,
+        "两个 FIFO 诊断不写 SPI、不等待新样本");
+  feedConsole("exit\n");
+  check(!debugProfileOutputAllowed(), "退出诊断后恢复遥测");
 
   // 取自独立编码器 build_up_crsf(channels()) 的固定接收机线帧。尾字节 0xDE，
   // 故意先送尾字节为 0 的坏帧。若误链接恒返回 0 的桩，两项断言都会失败。

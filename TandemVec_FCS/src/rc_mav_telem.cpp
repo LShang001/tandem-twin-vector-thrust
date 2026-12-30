@@ -85,9 +85,7 @@ uint16_t headingCdeg() {
 // ---- 白名单消息 1/6：HEARTBEAT（模式名 + 解锁标记 `*`），1 Hz ----
 void sendHeartbeat() {
   uint8_t base = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
-#ifdef BFS_PILOT_HIL_ONLY
-  base |= MAV_MODE_FLAG_HIL_ENABLED;
-#endif
+  if (run_mode::bench()) base |= MAV_MODE_FLAG_HIL_ENABLED;
   if (g_is_unlocked) {
     base |= MAV_MODE_FLAG_SAFETY_ARMED;
   }

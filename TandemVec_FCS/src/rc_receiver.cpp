@@ -13,14 +13,23 @@
 #include "FailsafeLinkLossPlan.h"
 #include "mavlink_rc.h"
 #include "rc_mav_telem.h"
-#ifdef BFS_PILOT_HIL_ONLY
+#ifdef BFS_UNIFIED_RUN_MODE
 #include "PilotHil.h"
 // 虚拟飞行中只有真实 Serial1 的两个合法通道回调能够续期，链路统计帧不算。
-static void publishPilotChannels()
+static void publishPilotChannels(bool complete=true)
 {
-  auto &rx=pilot_hil::receiver();
-  rx.received(raw_rc_values,millis());
-  if (!isLinkUp) linkUpCallback();
+  if (run_mode::automatic() && g_hil_mode) {
+    pilot_hil::receiver().received(raw_rc_values,millis());
+    return; // 此时回调来自透传注入，绝非物理开关
+  }
+  const uint32_t now=millis();
+  if (complete) run_mode::observeRc(raw_rc_values,now);
+  // 自动 HIL 待机只凭物理帧判断能否重启，不能以真实杆量驱动控制器。
+  if (run_mode::automatic()) {
+    for (int i=0;i<RC_INPUT_MAX_CHANNELS;++i) raw_rc_values[i]=0;
+  }
+  if (run_mode::pilot()) pilot_hil::receiver().received(raw_rc_values,now);
+  if (run_mode::bench() && !isLinkUp) linkUpCallback();
 }
 #endif
 
@@ -56,7 +65,7 @@ static void packetChannels()
   {
     raw_rc_values[i] = crsf.getChannel(i + 1); // 获取通道的值
   }
-#ifdef BFS_PILOT_HIL_ONLY
+#ifdef BFS_UNIFIED_RUN_MODE
   publishPilotChannels();
 #endif
 }
@@ -111,8 +120,8 @@ static void mavlinkRcChannels(const uint16_t us[16])
   {
     raw_rc_values[i] = us[i];
   }
-#ifdef BFS_PILOT_HIL_ONLY
-  publishPilotChannels();
+#ifdef BFS_UNIFIED_RUN_MODE
+  publishPilotChannels(mavlinkRc.freshBootChannels());
 #endif
 }
 
@@ -159,7 +168,7 @@ void rcInputPoll()
     mavlinkRc.loop(now);
     // ★ 回传必须同协议：ELRS RX 在 MAVLink 模式下只转发 MAVLink 帧，
     //   飞控若继续发 CRSF 遥测帧会被 RX 直接丢弃（遥控器上无数据）。
-    rcMavTelemLoop(now);
+    if (!run_mode::automatic()) rcMavTelemLoop(now);
   }
   else
   {
@@ -181,7 +190,7 @@ uint8_t rcInputProto()
  */
 bool crsfTelemetryAllowed()
 {
-  return s_rc_proto == RcProto::Crsf;
+  return !run_mode::automatic() && s_rc_proto == RcProto::Crsf;
 }
 
 /**
@@ -233,9 +242,7 @@ static void elrsLinkStatsCallback(crsfLinkStatistics_t *ls)
  */
 void linkUpCallback()
 {
-#ifdef BFS_PILOT_HIL_ONLY
   if (!g_hil_mode)
-#endif
     Serial8.println("Link is up!");
   isLinkUp = true; // 设置链接状态为正常
   failsafe_in_flight = false;  // 链路恢复，清除失控保护标志
@@ -268,11 +275,12 @@ void linkDownCallback()
   static_assert(bfs::failsafe::kMaxChannels == RC_INPUT_MAX_CHANNELS,
                 "断链通道计划长度必须与 RC_INPUT_MAX_CHANNELS 一致");
 
-#ifdef BFS_PILOT_HIL_ONLY
   if (!g_hil_mode)
-#endif
     Serial8.println("Link is down! Failsafe activated.");
   isLinkUp = false;
+#ifdef BFS_UNIFIED_RUN_MODE
+  run_mode::physical()=run_mode::PhysicalRc{};
+#endif
   s_led_crsf_stats_seen = false;
 
   bfs::failsafe::Inputs in;
@@ -282,12 +290,9 @@ void linkDownCallback()
 
   bfs::failsafe::Plan plan{};
   bfs::failsafe::computeLinkLossPlan(in, plan);
-#ifdef BFS_PILOT_HIL_ONLY
-  // 待机中拨高开关或断开遥控都不能凭空引发“空中”失控状态。
-  failsafe_in_flight = g_hil_mode && g_is_unlocked && plan.in_flight;
-#else
-  failsafe_in_flight = plan.in_flight;
-#endif  // 记录失控保护模式
+  // 台架待机不使用物理开关判空中。飞行模式保持原失控判据。
+  failsafe_in_flight = plan.in_flight && !run_mode::flightHold() &&
+      (!run_mode::bench() || (g_hil_mode && g_is_unlocked));
 
   for (int i = 0; i < RC_INPUT_MAX_CHANNELS; ++i)
   {

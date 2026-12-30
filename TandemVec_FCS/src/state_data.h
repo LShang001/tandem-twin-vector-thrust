@@ -34,6 +34,7 @@
  *   - 不包含任何函数实现（函数在各模块 .cpp 中）
  */
 #pragma once
+#include "RunMode.h"
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -817,6 +818,7 @@ extern float estimated_height;
 extern float estimated_velocity;
 
 // HIL 硬件在环模式开关：Serial8 改收 HIL 注入帧并回报状态。
+// 仅表示本次传感器流是否正在注入。模式和输出权限只读 run_mode 的启动锁存。
 extern bool g_hil_mode;
 
 // HIL 遥控注入的最后一次收帧时刻（millis）。0 = 还没收到过。

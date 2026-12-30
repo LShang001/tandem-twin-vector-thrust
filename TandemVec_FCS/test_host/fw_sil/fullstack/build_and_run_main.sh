@@ -34,7 +34,7 @@ case "${1:-}" in
   --pilot-hil)
     # 专门构建双串口宿主桥。由 tools/hil/check_pilot_loop.py 驱动，不能在真板上注入遥控。
     export OBJ_NAME=fs_pilot
-    CXXFLAGS="$CXXFLAGS -g0 -DBFS_COAXIAL_VTVL -DBFS_DBG_USB_SERIAL8 -DBFS_LINKHUB_MISSION -DBFS_MISSION_HIL_ONLY -DBFS_PILOT_HIL_ONLY -DBFS_HEADING_AID_MODE=0"
+    CXXFLAGS="$CXXFLAGS -g0 -DBFS_COAXIAL_VTVL -DBFS_DBG_USB_SERIAL8 -DBFS_LINKHUB_MISSION -DBFS_UNIFIED_RUN_MODE"
     ;;
   "") ;;
   *) echo "Usage: $0 [--pilot-hil]" >&2; exit 2 ;;

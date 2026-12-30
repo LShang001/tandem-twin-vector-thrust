@@ -473,9 +473,15 @@ extern HardwareSerial Serial7;
 extern HardwareSerial Serial8;
 
 inline void pinMode(uint8_t, uint8_t) {}
+#ifdef BFS_UNIFIED_RUN_MODE
+void silPinWrite(uint8_t pin,int value,bool pwm);
+inline void digitalWrite(uint8_t pin,uint8_t level) {silPinWrite(pin,level,false);}
+inline void analogWrite(uint8_t pin,int level) {silPinWrite(pin,level,true);}
+#else
 inline void digitalWrite(uint8_t, uint8_t) {}
-inline int digitalRead(uint8_t) { return 0; }
 inline void analogWrite(uint8_t, int) {}
+#endif
+inline int digitalRead(uint8_t) { return 0; }
 inline int analogRead(uint8_t) { return 0; }
 // 与 STM32/Arduino 一致返回 32 bit，避免 Linux 64 bit unsigned long 掩盖
 // micros() 71.6 min 回绕与 dt_s 模运算路径。

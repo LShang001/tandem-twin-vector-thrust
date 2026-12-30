@@ -2,7 +2,7 @@
  * @file    PilotHil.h
  * @module  固件/真实遥控硬件在环
  * @brief   独立于普通 HIL 的接收机帧龄、起始低档和仿真会话门控
- * @details 仅无输出共轴台架编译。Serial1 是唯一遥控源，允许电脑先注入传感器后打开遥控。
+ * @details 仅在锁存的真遥控 HIL 模式生效。Serial1 是唯一遥控源，允许电脑先注入传感器后打开遥控。
  * @frame   N/A（遥控通道编号，无坐标变换）
  * @units   通道 µs，时间 ms，累计帧数
  * @ref     VER-014、PROTOCOL-001
@@ -10,9 +10,7 @@
 #pragma once
 #include <stdint.h>
 
-#if defined(BFS_PILOT_HIL_ONLY) && (!defined(BFS_MISSION_HIL_ONLY) || !defined(BFS_LINKHUB_MISSION) || !defined(BFS_COAXIAL_VTVL) || !defined(BFS_DBG_USB_SERIAL8))
-#error "Pilot HIL requires the isolated coaxial HIL build with USB debug"
-#endif
+#include "RunMode.h"
 
 namespace pilot_hil {
 // 版本独立于自动脚本台架。上位机只在看到完整标识后才允许进入传感器注入。

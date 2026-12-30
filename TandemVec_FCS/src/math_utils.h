@@ -137,10 +137,7 @@ inline void recordPwmOutput(int pin, float us)
  */
 inline void SetServoPos(float percent, int pwmPin)
 {
-#ifdef BFS_MISSION_HIL_ONLY
-  // 专用 HIL 固件从上电到退出均不配置执行器 PWM，模拟输出仅走 Serial8。
-  (void)percent; (void)pwmPin;
-#else
+  if (!run_mode::outputs()) return; // 最末端拦截，包含手动 TVC 和退出注入后的台架待机
   // 舵机位置和脉宽范围常量
   const float MIN_PERCENT = -50.0f;           // 最小百分比位置
   const float MAX_PERCENT = 150.0f;           // 最大百分比位置
@@ -161,9 +158,11 @@ inline void SetServoPos(float percent, int pwmPin)
 
   // 计算占空比并输出
   float dutyCycle = (pulse_width_us / pwm_period_us) * max_pwm_value;
+#ifdef BFS_UNIFIED_RUN_MODE
+  ++run_mode::actuatorWrites();
+#endif
   analogWrite(pwmPin, static_cast<uint32_t>(dutyCycle));
   recordPwmOutput(pwmPin, pulse_width_us);
-#endif
 }
 
 /**
@@ -177,18 +176,18 @@ inline void SetServoPos(float percent, int pwmPin)
  */
 inline void setPulseWidth(float pulse_width_us, int pwmPin)
 {
-#ifdef BFS_MISSION_HIL_ONLY
-  (void)pulse_width_us; (void)pwmPin;
-#else
+  if (!run_mode::outputs()) return;
   // 限幅到标准脉宽范围
   pulse_width_us = constrain(pulse_width_us, 500.0f, 2500.0f);
   // 计算占空比
   float pwm_period_us = 1000000.0f / CUSTOM_PWM_FREQUENCY;       // PWM周期
   float max_pwm_value = static_cast<float>((1 << CUSTOM_PWM_RESOLUTION) - 1); // 最大计数值
   uint32_t dutyCycle = static_cast<uint32_t>((pulse_width_us / pwm_period_us) * max_pwm_value);
+#ifdef BFS_UNIFIED_RUN_MODE
+  ++run_mode::actuatorWrites();
+#endif
   analogWrite(pwmPin, dutyCycle);
   recordPwmOutput(pwmPin, pulse_width_us);
-#endif
 }
 
 /**
