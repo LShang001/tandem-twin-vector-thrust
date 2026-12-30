@@ -56,7 +56,7 @@ class SelectBoot(Device):
 
 class Launch(Device):
     mode: Literal['pilot', 'auto'] = 'pilot'
-    scenario: Literal['idle','hover','leg'] = 'idle'
+    scenario: Literal['idle','hover','leg','curve'] = 'idle'
     noisy: bool = Field(default=True, strict=True)
     yaw: int = Field(default=0, ge=-180, le=180, strict=True)
     isolated: bool = Field(strict=True)

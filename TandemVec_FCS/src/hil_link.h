@@ -45,6 +45,8 @@ constexpr uint8_t kTypeUpGnss = 0x03;
 constexpr uint8_t kTypeUpCrsf = 0x04;  ///< CRSF 原始字节透传（长度可变）
 constexpr uint8_t kTypeUpBaro = 0x05;  ///< 气压高度（float，相对起飞点向上为正）
 constexpr uint8_t kTypeUpMag=0x06; // 机体系已标定磁场，三轴 µT
+// 自动 HIL 的小型测试任务复用 v3 F6/F7。最多 5 点，无分片、无手动或实机通路。
+constexpr uint8_t kTypeUpMission=0x07, kTypeMissionAck=0x87;
 constexpr uint8_t kTypeDownMission=0x84;
 constexpr uint8_t kTypeMonitor=0x86;
 constexpr uint8_t kMonitorLength=248;
@@ -176,6 +178,9 @@ struct UpFrame
   BaroFrame baro;
   float mag[3];
   bool mag_valid;
+#ifdef BFS_UNIFIED_RUN_MODE
+  uint8_t route[kMaxPayload], routeLength;
+#endif
   /// 收到 ASCII 文本 "hil off" 时为真：HIL 模式下 Serial8 是二进制口，
   /// 没有这条通道就只能接线到 Serial6 才能退出，否则要拔电复位。
   bool exit_requested;
@@ -400,6 +405,13 @@ inline UpFrame poll(SerialT &serial)
         out.crsf.len = s.need;
         out.crsf.valid = true;
       }
+#ifdef BFS_UNIFIED_RUN_MODE
+      else if (run_mode::automatic() && !run_mode::outputs() && monitoring() && calc==recv &&
+               s.type==kTypeUpMission && s.need>=16 && s.buf[0]==3 && s.buf[1]<=5 && !out.routeLength) {
+        memcpy(out.route,s.buf,s.need);
+        out.routeLength=s.need;
+      }
+#endif
       else if (run_mode::bench() && calc==recv && s.type==kTypeUpMag && s.need==12) {
         out.mag_valid=true;
         for (int i=0;i<3;++i) {

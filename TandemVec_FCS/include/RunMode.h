@@ -54,18 +54,21 @@ struct PhysicalRc {
 };
 struct Conditions {
   bool usb,armed,failsafe,stream,transfer,linked,low;
-  const char *reject() const {
+  // 无接收机只允许显式 USB 自动台架往返。开机后曾有真实帧则按断链处理。
+  const char *reject(bool isolatedAuto=false) const {
     if (!usb) return "usb_only";
     if (armed || failsafe) return "armed_or_failsafe";
     if (stream) return "injection_active";
     if (transfer) return "logging_or_transfer";
+    if (isolatedAuto && !linked && !low) return nullptr;
     if (!linked || !low) return "physical_rc_low_required";
     return nullptr;
   }
 };
 struct Ticket {
   uint32_t value=0,issued=0;
-  uint32_t issue(uint32_t now,uint32_t nonce) { issued=now;value=nonce ? nonce : 1;return value; }
+  bool noReceiver=false;
+  uint32_t issue(uint32_t now,uint32_t nonce,bool isolated=false) { noReceiver=isolated; issued=now;value=nonce ? nonce : 1;return value; }
   bool consume(uint32_t now,uint32_t candidate) {
     const bool ok=value && value==candidate && now-issued<=kTicketMs;
     value=0;return ok;
@@ -78,7 +81,8 @@ template<class Store> bool schedule(Store &s,RunMode target) {
   const uint32_t word=encode(target);
   s.request(0);s.inverse(0);
   if (s.request() || s.inverse()) return false;
-  if (target==RunMode::Flight) return true;
+  // 从台架返回时重新写入输出保护。必须在新启动中再次观测实体低档才可放行。
+  if (target==RunMode::Flight) { s.guard(kReturn);return s.guard()==kReturn; }
   if (!word) return false;
   s.guard(kReturn);
   if (s.guard()!=kReturn) return false;

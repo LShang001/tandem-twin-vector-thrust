@@ -224,6 +224,36 @@ class BenchTelemetry(LinkHubServerTest):
         board.write.assert_called_once()
         self.link._ser=None
 
+    def test_no_receiver_is_not_a_low_switch(self):
+        base = dict(consumed=1, armed=0, failsafe=0, stream=0, busy=0, rc=0, low=0)
+        for source in ('auto', 'flight', 'pilot'):
+            for target in ('auto', 'flight', 'pilot'):
+                state = dict(base, mode=source)
+                self.assertEqual(not worker.boot_reject(state, target), {source,target} == {'auto','flight'})
+                for blocked in ('armed','failsafe','stream','busy','rc','low','consumed'):
+                    self.assertTrue(worker.boot_reject(dict(state, **{blocked:1-base[blocked]}), target))
+
+    def test_curve_requires_stable_position_before_permission(self):
+        with patch.object(worker,'Plant'):
+            loop=worker.PilotLoop('unused',mode='auto',scenario='curve',monitor=True)
+        r=loop.last=sample(0)
+        r[4],r[5],r[8],r[9],r[16],r[20]=1,2,1,1,2.5,.04
+        r[78:81]=[0.,0.,0.]
+        loop.start_at=5.
+        loop.hover_at=10.
+        loop.elapsed_us=15000000
+        self.assertLess(loop._script()[9],1300)
+        self.assertEqual(loop._mission(),b'')
+        r[5]=1
+        self.assertLess(loop._script()[9],1300)
+        loop.elapsed_us+=999000
+        self.assertLess(loop._script()[9],1300)
+        loop.elapsed_us+=1000
+        self.assertGreater(loop._script()[9],1700)
+        self.assertTrue(loop._mission())
+        r[3]|=128
+        with self.assertRaises(RuntimeError):loop._script()
+
     def test_boot_is_explicit_and_idle_only(self):
         dev={'serial':'TEST','port':'COM3'}
         req=dict(dev,target='auto',previous='flight')

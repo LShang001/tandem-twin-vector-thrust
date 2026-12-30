@@ -28,6 +28,9 @@
 #include "sensor_imu.h"
 #include "navigation_task.h"
 #include "hil_link.h"     // HIL 注入链路
+#ifdef BFS_UNIFIED_RUN_MODE
+#include "MissionWire.h"
+#endif
 #include "hil_gnss_input.h"
 #include "math_utils.h"
 #include "QuaternionMath.h"
@@ -891,6 +894,18 @@ void handleImuTask()
     }
 
     const uint32_t now_ms = millis();
+#ifdef BFS_UNIFIED_RUN_MODE
+    // 仅已禁物理输出的自动 HIL 可在注入串口执行任务，仍走真实授权、时效和包线检查。
+    if (f.routeLength && run_mode::automatic() && !run_mode::outputs() && hil_link::monitoring() &&
+        Serial8.availableForWrite()>=mission::kReplyBytes+6) {
+      uint8_t ack[mission::kReplyBytes+6]={0xAA,0x55,hil_link::kTypeMissionAck,mission::kReplyBytes};
+      if (mission::exchange(mission::controller(),now_ms,f.route,f.routeLength,ack+4)==mission::kReplyBytes) {
+        const uint16_t crc=hil_link::crc16(ack+2,mission::kReplyBytes+2);
+        ack[mission::kReplyBytes+4]=uint8_t(crc>>8);ack[mission::kReplyBytes+5]=uint8_t(crc);
+        Serial8.write(ack,sizeof(ack));
+      }
+    }
+#endif
     if (f.imu.valid)
     {
       icm_gyro_x = f.imu.gyro[0];

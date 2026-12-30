@@ -163,7 +163,10 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
     for (const id of ['pilotSite','pilotDevice','pilotRefresh','pilotYaw','pilotNoise','pilotModeSelect','pilotScenario']) $(id).disabled=busy;
     const unavailable=busy || !$('pilotDevice').value || !device() || device().busy;
     $('pilotRead').disabled=unavailable;
-    $('pilotSwitch').disabled=unavailable || !boot || !!boot.reason || boot.mode===$('pilotModeSelect').value;
+    const goal=$('pilotModeSelect').value;
+    const isolated=boot?.isolated_auto && ((boot.mode==='flight'&&goal==='auto')||(boot.mode==='auto'&&goal==='flight'));
+    $('pilotSwitch').disabled=unavailable || !boot || (!!boot.reason&&!isolated) || boot.mode===goal;
+    if(isolated&&!busy)message('无接收机 · 仅限隔离自动台架往返。返回后保持禁输出，等待实体遥控低档。');
     $('pilotStart').disabled=unavailable || !boot || boot.mode!==$('pilotModeSelect').value || boot.mode==='flight' || boot.output || !boot.consumed || !boot.fifo ||
       boot.armed || boot.failsafe || boot.stream || boot.busy || (boot.rc && !boot.low);
     $('pilotStart').textContent=boot?.mode==='auto'?'开始自动仿真':'开始仿真';
@@ -294,7 +297,7 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
     set('pilotConfirmTitle',reboot?'复位飞控并切换模式':'开始硬件在环仿真');
     set('pilotTarget',`${pending.site==='remote'?'远端':'本机'} · ${pending.port} · ${pending.serial} · ${action}`);
     set('pilotWarning',reboot?(target==='flight'?'复位后将使用真实传感器和接收机。低档检查通过后，飞控允许物理 PWM 和点火。':
-      '启动请求只用一次。仿真期间由软件禁用 PWM 和点火。再次复位将回到正常飞行。'):
+      '启动请求只用一次。仿真全程由软件禁用 PWM 和点火。退出复位后仍需实体遥控低档才能放行。'):
       (mode==='pilot'?'真实遥控器控制虚拟飞行器，回传带 SIM 标记。':'电脑注入传感器和遥控。飞行场景会自动虚拟解锁。')+
       '结束仿真只会停止注入并上锁，飞控仍在台架模式。');
     set('pilotAccept',reboot?'确认复位':'确认并连接');

@@ -58,6 +58,15 @@ int main() {
   for (auto flag:{&checks.usb,&checks.armed,&checks.failsafe,&checks.stream,&checks.transfer,&checks.linked,&checks.low}) {
     *flag=!*flag;assert(checks.reject());*flag=!*flag;
   }
+  Conditions absent{true,false,false,false,false,false,false};
+  assert(absent.reject() && !absent.reject(true));
+  for(auto flag:{&absent.usb,&absent.armed,&absent.failsafe,&absent.stream,&absent.transfer,&absent.linked,&absent.low}){
+    *flag=!*flag;assert(absent.reject(true));*flag=!*flag;
+  }
+  Memory guarded{};assert(schedule(guarded,RunMode::Flight));BootLatch returned;
+  assert(returned.latch(guarded,true) && !returned.outputs());
+  returned.lowObserved(guarded,false);assert(!returned.outputs());
+  returned.lowObserved(guarded,true);assert(returned.outputs());
   Ticket t;t.issue(10,11);assert(!t.consume(10,99) && !t.consume(10,11));
   t.issue(1000,123);assert(t.consume(1010,123) && !t.consume(1011,123));
   t.issue(1100,42);assert(!t.consume(11101,42));

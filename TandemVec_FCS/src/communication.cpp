@@ -3279,11 +3279,15 @@ static void bootCommand(Uart &serial,const char *line)
   using namespace run_mode;
   if (!strcmp(line,"runmode")) {reportRunMode(serial);return;}
   const auto deny=[&](const char *why){ticket().value=0;serial.print(F("[DBG] BOOT DENIED "));serial.println(why);};
-  const char *reason=bootConditions(serial).reject();
+  const bool prepareIsolated=!strcmp(line,"runmode prepare isolated-auto");
+  const bool noReceiver=prepareIsolated || (ticket().value && ticket().noReceiver && !strncmp(line,"runmode next ",13));
+  const bool eligible=noReceiver && !physical().seen && !isLinkUp && !pilot();
+  const char *reason=bootConditions(serial).reject(eligible);
   if (reason) {deny(reason);return;}
   if (!boot().cleared()) {deny("backup_unavailable");return;}
-  if (!strcmp(line,"runmode prepare")) {
-    const auto token=ticket().issue(millis(),micros() ^ (millis()<<12) ^ 0x31A50000u);
+  if (noReceiver && !eligible) {deny("receiver_changed");return;}
+  if (prepareIsolated || !strcmp(line,"runmode prepare")) {
+    const auto token=ticket().issue(millis(),micros() ^ (millis()<<12) ^ 0x31A50000u,prepareIsolated);
     serial.print(F("[DBG] BOOT READY "));serial.println(token);
     return;
   }
@@ -3293,6 +3297,8 @@ static void bootCommand(Uart &serial,const char *line)
   else if (!strncmp(line,"runmode next auto ",18)) {target=RunMode::Automatic;number=line+18;}
   else if (!strncmp(line,"runmode next pilot ",19)) {target=RunMode::Pilot;number=line+19;}
   else {deny("syntax");return;}
+  if (noReceiver && !((target==RunMode::Automatic && current()==RunMode::Flight) ||
+                      (target==RunMode::Flight && automatic()))) {deny("isolated_auto_only");return;}
   const auto size=strlen(number);
   if (!size || size>10 || strspn(number,"0123456789")!=size) {deny("syntax");return;}
   const auto value=strtoull(number,nullptr,10);

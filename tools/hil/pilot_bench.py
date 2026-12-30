@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import binascii
 import csv
 import ctypes
 import gc
@@ -24,9 +25,9 @@ import threading
 import time
 
 if __package__:
-    from .mission_bench import Parser, Plant, Sensors, read_for, channels as automatic_channels
+    from .mission_bench import Parser, Plant, Sensors, read_for, frame, channels as automatic_channels
 else:
-    from mission_bench import Parser, Plant, Sensors, read_for, channels as automatic_channels
+    from mission_bench import Parser, Plant, Sensors, read_for, frame, channels as automatic_channels
 
 MARKER = b'COAX_PILOT_V2 SERIAL1_ONLY PWM_DISABLED IGNITION_LOW'
 STATE = struct.Struct('<II13fI16HBBHI')
@@ -57,7 +58,7 @@ class PilotLoop:
         self.plant.dll.coax_actuators.restype = None
         self.drive = (ctypes.c_float * 4)()
         self.sensors = Sensors(seed, noisy)
-        if mode not in ('pilot', 'auto') or scenario not in ('idle','hover','leg') or (mode=='pilot' and scenario!='idle'):
+        if mode not in ('pilot', 'auto') or scenario not in ('idle','hover','leg','curve') or (mode=='pilot' and scenario!='idle'):
             raise ValueError('训练模式与场景不匹配')
         self.mode, self.scenario, self.monitor = mode, scenario, monitor
         self.parser = Parser(0x86, MONITOR) if monitor else Parser(0x85, STATE)
@@ -68,11 +69,70 @@ class PilotLoop:
         self.last = None
         self.height_peak = 0.
         self.was_armed = False
+        self.task_ack=Parser(0x87,struct.Struct('<55s'))
+        self.task_state=None
+        self.task_pending=None
+        self.task_seq=0
+        self.task_sent=-100000
+        self.permission_ready=None
+        self.permission_sent=False
+        self.task_start=None
+        self.task_end=None
+        self.task_log=[]
+        if scenario=='curve' and not monitor:
+            raise ValueError('三维航线只允许自动 HIL 监控通路')
 
     def inject(self):
         if self.mode == 'pilot':
             return self.sensors.batch(self.plant, None)
-        return self.sensors.batch(self.plant, self._script())
+        payload=self.sensors.batch(self.plant, self._script())
+        if self.scenario=='curve':payload+=self._mission()
+        return payload
+
+    def _mission(self):
+        """自动台架固定三维闭环，使用真实 F6/F7 载荷。网页无注入裸字节或遥控值入口。"""
+        if self.task_end is not None or self.hover_at is None:return b''
+        now=self.elapsed_us
+        # 等第一次虚拟授权请求再轮询。即使中途被保护撤销，也要持续接收中止回执。
+        if not self.permission_sent:return b''
+        if self.task_pending:
+            if now-self.task_sent>350000:raise RuntimeError('自动 HIL 航线应答超时')
+            return b''
+        if now-self.task_sent<100000:return b''
+        op=0;body=b'';key=stamp=0
+        if self.task_state:
+            phase,key,stamp=self.task_state
+            if phase==1 and self.task_start is None:
+                op=1
+                # 厘米。前两点带速通过，末点停稳，先升后降。
+                points=[(100,0,25,65,255),(180,80,45,65,255),(100,160,0,65,0)]
+                body=bytes((len(points),192))+b''.join(struct.pack('<hhhBB',*p) for p in points)
+                self.task_start=now
+            elif phase in (2,3):
+                op=2
+                xyz=self.task_log[-1][4:]
+                error=math.dist(xyz[:3],xyz[3:])*.01
+                body=bytes([max(35,min(100,round(100-65*(error-.30))))])
+            elif self.task_start is not None:raise RuntimeError('轨迹未完成或飞手接管')
+        self.task_seq+=1
+        request=struct.pack('<BBIII',3,op,key,self.task_seq,stamp)+body
+        self.task_pending=op,self.task_seq
+        self.task_sent=now
+        return frame(7,request+struct.pack('<H',binascii.crc_hqx(request,0xffff)))
+
+    def _feedback(self,chunk):
+        for (raw,) in self.task_ack.feed(chunk):
+            v,op,result,phase,seq,stamp,key,accepted,why,index,count,*xyz=struct.unpack('<BBBBIIIIBBB6h',raw[:35])
+            if (v!=3 or self.task_pending!=(op,seq) or binascii.crc_hqx(raw[:-2],0xffff)!=int.from_bytes(raw[-2:],'little')
+                    or (result and phase!=6) or (op and phase!=6 and seq!=accepted)):
+                raise RuntimeError(f'自动 HIL 轨迹命令被拒或回执失配 op={op} phase={phase} result={result} reason={why}')
+            self.task_log.append([self.elapsed_us,phase,index,why,*xyz])
+            self.task_pending=None
+            self.task_state=phase,key,stamp
+            if phase==6:
+                if self.task_start is None or index!=2 or count!=3 or why!=0:raise RuntimeError('终点回执不完整')
+                self.task_end=self.elapsed_us/1e6
+            elif phase==7:raise RuntimeError(f'自动 HIL 交还控制 reason={why}')
 
     def _script(self):
         """仅自动台架使用内置场景。永不读入网页、用户或模型生成的原始遥控值。"""
@@ -92,7 +152,7 @@ class PilotLoop:
             if t>20:
                 raise RuntimeError('自动场景等待导航超时，已中止')
             return low
-        if t-self.start_at>35.:
+        if t-self.start_at>(65. if self.scenario=='curve' else 35.):
             raise RuntimeError('自动场景未按期落地，已中止')
         if self.landed_at is not None:
             self.complete = t-self.landed_at>.6 and not r[4]
@@ -104,6 +164,21 @@ class PilotLoop:
         if self.hover_at is None:
             return automatic_channels(True, 1000 if t-self.start_at<.5 else 1880, True)
         elapsed=t-self.hover_at
+        if self.scenario=='curve':
+            if self.task_end is None:
+                if elapsed>19 and self.task_start is None:raise RuntimeError('自动 HIL 未取得虚拟 CH10 授权')
+                # 按板端回执等定点、航向、锚点和低速稳定，不能按起飞后固定秒数预拨 CH10。
+                if self.task_start is None:
+                    stable=(r[5]==1 and r[8] and r[9] and not (r[3]&128) and r[20]<.2 and
+                            math.hypot(*r[78:81])<.3 and 2.1<r[16]<24)
+                    if not stable:self.permission_ready=None
+                    elif self.permission_ready is None:self.permission_ready=t
+                high=self.permission_ready is not None and t-self.permission_ready>=1.
+                if self.permission_sent and not high:
+                    raise RuntimeError('虚拟授权条件丢失，已停止自动场景')
+                self.permission_sent |= high
+                return automatic_channels(True,1500,True,high)
+            elapsed=t-self.task_end+6
         if elapsed>7 and r[32]<.01 and abs(r[35])<.08:
             self.landed_at=t
             return low
@@ -113,6 +188,7 @@ class PilotLoop:
         return rc
 
     def read(self, chunk, wall_s):
+        if self.scenario=='curve':self._feedback(chunk)
         for data in self.parser.feed(chunk):
             tick, flags = data[:2]
             gate, extra, age, count = data[32:36]
@@ -156,7 +232,7 @@ class PilotLoop:
                     raise RuntimeError(f'训练停止 · {name} {value:.2f}{unit} 超过 {limit:.2f}{unit}')
 
     def stats(self):
-        return dict(frames=self.parser.frames, crc=self.parser.bad, gap_count=self.gaps,
+        return dict(mission_feedback=self.task_log,mission_complete=self.task_end is not None,frames=self.parser.frames, crc=self.parser.bad, gap_count=self.gaps,
                     max_gap_us=self.longest_us, sensor_frames=self.sensors.sent[:],
                     virtual_arm=self.was_armed, max_height_m=round(self.height_peak, 3))
 
@@ -208,13 +284,15 @@ def parse_mode(data):
     return result
 
 
-def boot_reject(state):
+def boot_reject(state, target=None):
     if not state['consumed']:
         return '备份寄存器未确认清除'
     if state['armed'] or state['failsafe']:
         return '已解锁或失控保护中'
     if state['stream'] or state['busy']:
         return '注入、日志录制或传输尚未结束'
+    if not state['rc'] and not state['low'] and (state['mode'],target) in (('flight','auto'),('auto','flight')):
+        return ''
     if not state['rc'] or not state['low']:
         return '请接通真实接收机，油门最低、CH5/6/8 低档保持 0.3 秒'
     return ''
@@ -242,14 +320,16 @@ def select_boot(device, serial, target, previous):
             if b'[DBG] RUNMODE v=1 ' in reply:
                 break
         state=parse_mode(reply)
-        state['reason']=boot_reject(state)
+        state['reason']=boot_reject(state, target)
+        state['isolated_auto']=not state['rc'] and not boot_reject(state, 'auto' if state['mode']=='flight' else 'flight')
         if target=='read':
             return state
         if previous!=state['mode'] or target==previous:
             raise RuntimeError('当前模式已变化或与目标相同，请重新读取')
         if state['reason']:
             raise RuntimeError(state['reason'])
-        ack=query(port,b'runmode prepare',.14)
+        isolated=not state['rc']
+        ack=query(port,b'runmode prepare isolated-auto' if isolated else b'runmode prepare',.14)
         challenge=re.search(rb'\[DBG\] BOOT READY ([1-9][0-9]{0,9})\r?\n',ack)
         if not challenge:
             raise RuntimeError('飞控拒绝准备复位，请核对上锁、开关与日志状态')
@@ -275,7 +355,10 @@ def select_boot(device, serial, target, previous):
         if (result['mode']!=target or result['stream'] or result['armed'] or result['failsafe'] or
                 not result['consumed'] or (target!='flight' and not result['fifo'])):
             raise RuntimeError('重启后的模式、上锁或一次性标记验证失败，请保持物理隔离')
+        if isolated and target=='flight' and (not result['hold'] or result['output']):
+            raise RuntimeError('未确认返回时的输出保护，保持断动力并检查飞控')
         result['reason']=boot_reject(result)
+        result['isolated_auto']=not result['rc'] and not boot_reject(result,'auto' if target=='flight' else 'flight')
         return result
     finally:
         try:
@@ -410,8 +493,38 @@ class Recorder:
             raise RuntimeError(self.error or '写入未完成，临时记录已保留')
 
 
-def drive(loop, port, log, stop, seconds):
+def _fast_cpu():
+    """异构 Linux 仅将当前注入线程留在一颗大核。记录和心跳线程已先启动，保持原调度。"""
+    if not sys.platform.startswith('linux'):
+        return None
+    try:
+        allowed = os.sched_getaffinity(0)
+        speeds = {cpu: int(Path(f'/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq').read_text())
+                  for cpu in allowed}
+        if len(set(speeds.values())) > 1:
+            os.sched_setaffinity(0, {max(allowed, key=lambda cpu:(speeds[cpu],cpu))})
+            return allowed
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def drive(loop, port, log, stop, seconds, timing=None):
     """控制计算全部留在串口所在电脑，远端只看输出。发生长时间调度暂停时不补发过期数据。"""
+    # Linux 的 pyserial 在写入成功后仍 select 等待下次可写。CH343/CDC ACM
+    # 约 2 ms 才唤醒，慢于 1.25 ms 模型步长。使用现有非阻塞 fd，仍严格核对写入字节数。
+    write = port.write
+    if sys.platform.startswith('linux') and hasattr(port,'fileno'):
+        fd = port.fileno()
+        if not os.get_blocking(fd):
+            def write(buf):
+                try:
+                    return os.write(fd,buf)
+                except BlockingIOError as exc:
+                    raise RuntimeError('USB 发送积压，已停止注入') from exc
+    affinity = _fast_cpu()
+    # 800 Hz 时步。大核上缩短睡眠，给调度唤醒留余量，不更改系统优先级。
+    margin = .00065 if affinity else .00016
     start = time.perf_counter()
     i = 0
     t = worst = latest = 0.
@@ -424,8 +537,8 @@ def drive(loop, port, log, stop, seconds):
                 break
             lag = t - i * STEP
             if lag < 0:
-                if lag < -.00022:
-                    time.sleep(-lag - .00016)
+                if lag < -margin - .00006:
+                    time.sleep(-lag - margin)
                 continue
             worst = max(worst, lag)
             if lag > .065:
@@ -438,13 +551,17 @@ def drive(loop, port, log, stop, seconds):
             if t - latest > (.12 if loop.last else .25):
                 raise RuntimeError('飞控反馈超时，已停止模拟传感器')
             chunk = loop.inject()
-            if port.write(chunk) != len(chunk):
+            if write(chunk) != len(chunk):
                 raise RuntimeError('传感器数据未完整写入')
             i += 1
         return dict(max_lag_ms=round(worst * 1000, 3), batches=i, duration_s=round(t, 5))
     finally:
         if was_gc:
             gc.enable()
+        if timing is not None:
+            timing.update(max_lag_ms=round(worst*1000,3), fast_core=bool(affinity))
+        if affinity:
+            os.sched_setaffinity(0,affinity)
 
 
 def run(args):
@@ -482,7 +599,7 @@ def run(args):
             port = open_pilot(args.port, args.serial, mode=args.mode, monitor=args.monitor)
             try:
                 emit(type='start', marker=marker.decode(), mode=args.mode)
-                stats.update(drive(loop, port, log, stop, args.seconds))
+                stats.update(drive(loop, port, log, stop, args.seconds, stats))
             finally:
                 stats['exit'] = close_pilot(port, args.mode, monitor=args.monitor)
                 stats['locked'] = True
@@ -528,7 +645,7 @@ def main(argv=None):
     ap.add_argument('--yaw-deg', type=float, default=0)
     ap.add_argument('--seed', type=int, default=1230)
     ap.add_argument('--mode', choices=['pilot','auto'], default='pilot')
-    ap.add_argument('--scenario', choices=['idle','hover','leg'], default='idle')
+    ap.add_argument('--scenario', choices=['idle','hover','leg','curve'], default='idle')
     ap.add_argument('--monitor', action='store_true')
     ap.add_argument('--noisy', action='store_true')
     ap.add_argument('--pipe', action='store_true', help='LinkHub 子进程，随父进程管道关闭退出')
