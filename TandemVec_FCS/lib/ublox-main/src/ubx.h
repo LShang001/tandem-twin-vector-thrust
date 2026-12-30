@@ -78,6 +78,7 @@ namespace bfs
     float vert_acc_m = 0.0f;     // 垂直位置精度估计【m】
     float spd_acc_mps = 0.0f;    // 速度精度估计【m/s】
     float pvt_pdop = 0.0f;       // 来自 NAV-PVT 的位置 DOP，几何质量判据
+    bool has_pvt_eoe = false;    // 仅完整 UBX PVT/EOE 具备 GPS 周内时标。NMEA 与注入均为 false。
   };
 
   class Ubx

@@ -304,6 +304,7 @@ run_one "$NROOT/test_host/test_failsafe_plan.cpp"       fsplan ""
 run_one "$NROOT/test_host/test_mission_transport.cpp" mstransport "-I$NROOT/lib/MAVLink -Wno-address-of-packed-member"
 run_one "$NROOT/test_host/test_flight_mission.cpp"    mission ""
 run_one "$NROOT/test_host/test_run_mode.cpp"           runmode ""
+run_one "$NROOT/test_host/test_s05_protocol.cpp"       s05wire ""
 run_one "$NROOT/test_host/test_arm_gate.cpp"           armgate ""
 
 # ELRS 飞行模式回传文本（ElrsFlightModeText.h，纯平台无关——未解锁/实际模式/降级标记
@@ -349,6 +350,23 @@ else
   fi
   echo
 fi
+
+# 杆臂修正须覆盖整状态回放和共轴实板外推。长矩阵保留单独入口，日常宿主跑全部确定性判据。
+for kind in replay embedded; do
+  lever_flags=""
+  if [ "$kind" = embedded ]; then
+    lever_flags="-DBFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY=1 -DBFS_NAVIGATION_GNSS_MEAS_EXTRAPOLATE=1 -DBFS_NAVIGATION_EMBEDDED_FLOAT_COVARIANCE=1 -DBFS_NAVIGATION_GNSS_DELAY_S=0.12f"
+  fi
+  echo "---- GNSS lever $kind ----"
+  if ! $CXX -std=$STD -O2 -DEKF_HOST_REGRESSION -D_USE_MATH_DEFINES $lever_flags \
+      $INCLUDES -I$NROOT/src -I$NROOT/lib/navigation-main/src -I$NROOT/lib/units/src \
+      "$NROOT/test_host/test_gnss_lever.cpp" "$NROOT/lib/units/src/convang.cpp" \
+      "$NROOT/lib/units/src/convangacc.cpp" "$NROOT/lib/units/src/convangvel.cpp" \
+      -o "$BIN_DIR/lever_$kind$EXE_SUFFIX" || ! "$BIN_DIR/lever_$kind$EXE_SUFFIX"; then
+    echo "[FAIL] GNSS lever $kind"
+    fail=1
+  fi
+done
 
 # 固件算法宿主直调接口（fw_algo）：经 C ABI 的句柄必须与直接调用 Ekf15State
 # 逐位一致。EKF_NAV_TELEMETRY 只增加只读协方差访问器，不改滤波数学。

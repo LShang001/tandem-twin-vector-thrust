@@ -77,6 +77,7 @@
 
 #include "aid_source_status.h"                   // NOLINT
 #include "constants.h"                           // NOLINT
+#include "gnss_lever_arm.h"
 #include "earth_model.h"                         // NOLINT
 #include "transforms.h"                          // NOLINT
 #include "utils.h"                               // NOLINT
@@ -520,6 +521,7 @@ namespace bfs
      * @param[in] mag     初始磁力计读数（定航向；无磁时传伪磁向量）
      * @param[in] ned_vel 初始 NED 速度 [m/s]（通常为零，空中对准时非零）
      * @param[in] lla     初始位置 (纬度 rad, 经度 rad, 椭球高 m)
+     * @param[in] antenna_fix 仅实测天线位置传 true。无定位的伪原点和 IMU 参考点不平移。
      * @param[in] yaw_offset_rad 初始航向偏置 [rad]（真实磁北→真北的磁偏角；
      *                  伪磁初始化传 0，保持历史确定性行为）
      * @return 无；就地初始化名义状态、P0、Rw/R 与 Fs 静态块
@@ -538,7 +540,8 @@ namespace bfs
      */
     void Initialize(const Eigen::Vector3f &accel, const Eigen::Vector3f &gyro,
                     const Eigen::Vector3f &mag, const Eigen::Vector3f &ned_vel,
-                    const Eigen::Vector3d &lla, const float yaw_offset_rad = 0.0f)
+                    const Eigen::Vector3d &lla, const float yaw_offset_rad = 0.0f,
+                    const bool antenna_fix = false)
     {
       // 初始化入口也做传感器兜底，防止单帧坏数据把初始姿态、零偏或地理坐标置为NaN。
       const Eigen::Vector3f safe_accel = SanitizeAccelForInit(accel);
@@ -582,6 +585,7 @@ namespace bfs
        * @ref REF-121 §2.2.1 (2.2.4b–c) p.33；REF-120 §9.8.1 (9.8.3) p.317–322
        */
       h_.setZero();
+      lever_jacobian_ = false;
       h_.block(0, 0, 6, 6) = Eigen::Matrix<float, 6, 6>::Identity();
 
       // ----------------------------------------------------------------------
@@ -725,6 +729,18 @@ namespace bfs
           t_b2ned.transpose() * nav_frame_rate_ned;
       gyro_bias_radps_ = safe_gyro - expected_physical_gyro_body;
       ins_gyro_radps_ = safe_gyro - gyro_bias_radps_;
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+      lever_history_.clear();
+#endif
+      // 静基座对准后才知道 C_b^n。只对实际天线定位平移，初速是静止 IMU 的零约束。
+      if (antenna_fix && has_gnss_lever() && IsValidLlaForEarthModel(lla)) {
+        const Eigen::Vector3f offset = t_b2ned * gnss_lever_arm_body_m_;
+        const Eigen::Vector3d imu = ned2lla(-offset.cast<double>(), safe_lla, AngPosUnit::RAD);
+        if (IsValidLlaForEarthModel(imu)) {
+          ins_lla_rad_m_ = imu;
+          gravity_mps2_ = ComputeEarthModelTerms(imu(0), imu(2)).gravity_mps2;
+        }
+      }
     }
 
     /**
@@ -762,18 +778,11 @@ namespace bfs
         return;
       }
 
+      SaveLeverSample(dt_s);
       PropagateState(accel, gyro, dt_s);
       last_valid_dt_s_ = dt_s;
+      AdvanceGnssClock(dt_s);
 #if !BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
-      const bool was_in_gnss_outage = time_since_gnss_update_s_ >= GNSS_REACQUIRE_MIN_OUTAGE_S;
-      time_since_gnss_update_s_ = std::min(time_since_gnss_update_s_ + dt_s,
-                                           GNSS_OUTAGE_TIME_CAP_S);
-      if (!was_in_gnss_outage)
-      {
-        gnss_reacquire_timer_s_ = std::max(0.0f, gnss_reacquire_timer_s_ - dt_s);
-      }
-
-      GrowGnssOutageCovariance(dt_s);
       RecordSnapshot(buf_head_, accel, gyro, dt_s);
       state_buffer_[buf_head_].has_two_sample_increment = false;
 
@@ -843,6 +852,7 @@ namespace bfs
       const Eigen::Vector3f avg_corrected_accel_mps2 =
           (corrected_delta_v_1_mps + corrected_delta_v_2_mps) / dt_s;
 
+      SaveLeverSample(dt_s);
       PropagateStateFromIncrements(avg_corrected_accel_mps2,
                                    avg_corrected_gyro_radps,
                                    corrected_delta_theta_1_rad,
@@ -852,16 +862,8 @@ namespace bfs
                                    dt_s,
                                    true);
       last_valid_dt_s_ = dt_s;
+      AdvanceGnssClock(dt_s);
 #if !BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
-      const bool was_in_gnss_outage = time_since_gnss_update_s_ >= GNSS_REACQUIRE_MIN_OUTAGE_S;
-      time_since_gnss_update_s_ = std::min(time_since_gnss_update_s_ + dt_s,
-                                           GNSS_OUTAGE_TIME_CAP_S);
-      if (!was_in_gnss_outage)
-      {
-        gnss_reacquire_timer_s_ = std::max(0.0f, gnss_reacquire_timer_s_ - dt_s);
-      }
-
-      GrowGnssOutageCovariance(dt_s);
       RecordSnapshot(buf_head_, avg_raw_accel_mps2, avg_raw_gyro_radps, dt_s);
       state_buffer_[buf_head_].has_two_sample_increment = true;
       state_buffer_[buf_head_].delta_theta_1 = delta_theta_1_rad;
@@ -957,6 +959,24 @@ namespace bfs
                                                        const float measurement_age_s,
                                                        const bool require_delayed_snapshot)
     {
+      Eigen::Vector3f velocity = gnss_vel;
+      Eigen::Vector3d lla = gnss_lla;
+      // 先把同一历元的位置和速度归算到 IMU，再按平动速度外推或回放历史。
+      GnssLeverOffset offset;
+      if (!AntennaToImu(velocity, lla, measurement_age_s, &offset)) return {};
+      return MeasurementUpdateAtImu(velocity, lla, dt_avg_s, measurement_age_s, require_delayed_snapshot,
+                                    has_gnss_lever() ? &offset : nullptr);
+    }
+
+    /// 已经是 IMU 参考点的量测入口。静止零速、重锚和普通融合共用一次几何修正。
+    MeasurementUpdateResult MeasurementUpdateAtImu(const Eigen::Vector3f &gnss_vel,
+                                                   const Eigen::Vector3d &gnss_lla,
+                                                   const float dt_avg_s,
+                                                   const float measurement_age_s,
+                                                   const bool require_delayed_snapshot=true,
+                                                   const GnssLeverOffset *offset=nullptr,
+                                                   bool static_velocity=false)
+    {
       MeasurementUpdateResult result;
       if (!IsFiniteVector(gnss_vel) || !IsValidLlaForEarthModel(gnss_lla) ||
           !IsValidTimeStep(dt_avg_s) || !std::isfinite(measurement_age_s) ||
@@ -1039,31 +1059,14 @@ namespace bfs
        * gnss_lla 与 hist_lla 均为弧度，必须显式传 RAD——若按 DEG 解释，
        * 新息会被缩小 π/180 倍且旋转矩阵建在错误纬度上。
        */
-      // GNSS 杆臂补偿：量测在天线处，状态在 IMU 处。
-      // 位置 p_ant = p_imu + C_b^n r；速度 v_ant = v_imu + C_b^n(ω×r)。
-      // 必须在【量测时刻的历史姿态】上计算，不能用当前姿态（高角速率下
-      // 20–200 ms 的姿态差会留下米级残差）。@ref REF-120 §9.6 杆臂/旋转项。
-      Eigen::Vector3f lever_ned = Eigen::Vector3f::Zero();
-      Eigen::Vector3f lever_vel_ned = Eigen::Vector3f::Zero();
-      if (gnss_lever_arm_body_m_.squaredNorm() > 1e-12f)
-      {
-        lever_ned = t_b2ned * gnss_lever_arm_body_m_;
-        Eigen::Vector3f omega = can_repropagate
-                                    ? state_buffer_[hist_idx].gyro_input
-                                    : ins_gyro_radps_;
-        omega -= gyro_bias_radps_;
-        lever_vel_ned =
-            t_b2ned * omega.cross(gnss_lever_arm_body_m_);
-      }
-      y_.segment(0, 3) =
-          lla2ned(gnss_lla_meas, hist_lla, bfs::AngPosUnit::RAD).cast<float>() -
-          lever_ned;
+      // 进入此函数前已统一参考点。原始天线速度不会用于平动外推。
+      y_.segment(0, 3) = lla2ned(gnss_lla_meas, hist_lla, bfs::AngPosUnit::RAD).cast<float>();
 
       /*
        * 计算速度误差 (后3维):
        * 直接计算 GNSS 速度与 INS 估计速度的差值。
        */
-      y_.segment(3, 3) = gnss_vel_meas - hist_vel - lever_vel_ned;
+      y_.segment(3, 3) = gnss_vel_meas - hist_vel;
       result.innovation_norm = y_.norm();
 
       // 正常跟踪期的单帧大跳点显式拒绝。高振动/高延迟时 P 可能膨胀到让
@@ -1129,7 +1132,7 @@ namespace bfs
           if (gnss_vel_subset_streak_ >= kVelSubsetStreakFrames &&
               // ★ 杆臂：子集更新把量测当作【IMU 原点】速度，必须扣掉天线处
               //   C_b^n(ω×r)；27.8°/s + 2 m 杆臂约 1 m/s，高滚转率下更大。
-              ApplyGnssVelocitySubsetSoftUpdate(gnss_vel - lever_vel_ned))
+              ApplyGnssVelocitySubsetSoftUpdate(gnss_vel))
           {
             ++gnss_velocity_subset_recovery_count_;
             if (gnss_vel_subset_fires_since_full_ < 255U)
@@ -1139,6 +1142,11 @@ namespace bfs
             gnss_vel_subset_streak_ = 0U;
             result.fused = true;
             result.subset_velocity = true;
+            // 恢复历史后若在速度分支提前返回，也必须推进回当前时刻。
+            if (can_repropagate) {
+              OverwriteSnapshotState(hist_idx);
+              RepropagateFromDelayedSnapshot(hist_idx);
+            }
             result.outlier_rejected = false;
             result.innovation_norm = y_.norm();
             return result;
@@ -1169,6 +1177,8 @@ namespace bfs
        * p_: 预测的状态协方差矩阵 (由 TimeUpdate 得到)。
        * r_: 观测噪声协方差矩阵 (代表 GPS 的不确定度)。
        */
+      // 量测残差已经在 IMU 点。仍须把杆臂随姿态和陀螺零偏变化的导数传给增益和 NIS。
+      UpdateLeverJacobian(offset,can_repropagate ? 0.f : measurement_age_s,static_velocity);
       UpdateGnssNoiseMatrix();
       Eigen::Matrix<float, 6, 6> gnss_update_noise = r_;
 
@@ -1179,15 +1189,8 @@ namespace bfs
       {
         // 高振动/长失联下纯惯导可漂出数百米，物理残差门会永久拒绝 GNSS。
         // 连续多帧互相一致的 GNSS 才硬重锚，单帧跳点仍按离群值拒绝。
-        // ★ 杆臂：硬重锚把量测【直接写进状态】，必须先把天线量测换算到 IMU
-        //   原点，否则 |r| 米级位置偏差与 |ω×r| 速度偏差被当成真实导航状态。
-        const Eigen::Vector3d gnss_lla_imu =
-            lever_ned.squaredNorm() > 1e-12f
-                ? ned2lla((-lever_ned).cast<double>(), gnss_lla,
-                          bfs::AngPosUnit::RAD)
-                : gnss_lla;
-        if (TryResetAfterPersistentImplausibleGnss(gnss_vel - lever_vel_ned,
-                                                   gnss_lla_imu,
+        // 已在量测入口统一到 IMU，三帧一致性和重锚均使用同一个参考点。
+        if (TryResetAfterPersistentImplausibleGnss(gnss_vel, gnss_lla,
                                                    measurement_age_s,
                                                    can_repropagate, hist_idx))
         {
@@ -2077,12 +2080,53 @@ namespace bfs
        C_b^n(ω×r) 偏移；不补偿会把杆臂运动误当成载体运动。 */
     inline void gnss_lever_arm_body_m(const Eigen::Vector3f &lever_m)
     {
+      // 参数表单轴范围 ±5 m。异常配置保留上次有效几何，不向状态矩阵灌入非有限数。
+      if (!lever_m.allFinite() || lever_m.cwiseAbs().maxCoeff() > 5.f) return;
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+      // 关停时不记录新历史，再次启用不得跨中断拼旧样本。
+      if (lever_m != gnss_lever_arm_body_m_) lever_history_.clear();
+#endif
       gnss_lever_arm_body_m_ = lever_m;
     }
     inline Eigen::Vector3f gnss_lever_arm_body_m() const
     {
       return gnss_lever_arm_body_m_;
     }
+    inline bool has_gnss_lever() const { return gnss_lever_arm_body_m_.squaredNorm() > 1.e-12f; }
+
+    /// 按 GNSS 观测时刻扣除天线相位中心的位移与切向速度。失败时保持输入完好。
+    /// @formula p_I = p_A − C r；v_I = v_A − C (ω_eb × r)。@ref REF-120 §9.6、MOD-002 §0
+    bool AntennaToImu(Eigen::Vector3f &velocity, Eigen::Vector3d &lla, float age_s,
+                      GnssLeverOffset *offset=nullptr) const
+    {
+      if (!IsValidLlaForEarthModel(lla) || !velocity.allFinite() || !std::isfinite(age_s) || age_s<0.f) return false;
+      if (!has_gnss_lever()) return true;
+      Eigen::Quaternionf q = quat_;
+      Eigen::Vector3f omega = ins_gyro_radps_; // 已去偏。快照保存的是原始 gyro_input。
+      if (age_s>0.f) {
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+        omega+=gyro_bias_radps_;
+        if (!lever_history_.at(age_s,q,omega)) return false;
+        omega-=gyro_bias_radps_;
+#else
+        int idx=-1;
+        if (!GetDelayedSnapshotIndexByAge(age_s,&idx)) return false;
+        const auto &snap=state_buffer_[idx];
+        q=snap.quat;
+        omega=snap.gyro_input-snap.gyro_bias;
+#endif
+      }
+      if (!omega.allFinite() || !q.coeffs().allFinite() || std::abs(q.squaredNorm()-1.f)>.001f) return false;
+      const auto delta=gnssLeverOffset(quat2dcm(q).transpose(),omega,
+          earthrate(lla(0),AngPosUnit::RAD).cast<float>(),gnss_lever_arm_body_m_);
+      const Eigen::Vector3d p=ned2lla(-delta.position.cast<double>(),lla,AngPosUnit::RAD);
+      const Eigen::Vector3f v=velocity-delta.velocity;
+      if (!IsValidLlaForEarthModel(p) || !v.allFinite()) return false;
+      lla=p; velocity=v;
+      if (offset) *offset=delta;
+      return true;
+    }
+
     inline uint32_t gnss_velocity_reanchor_count() const
     {
       return gnss_vel_reanchor_count_;
@@ -2119,6 +2163,11 @@ namespace bfs
 #ifdef EKF_HOST_REGRESSION
     /* 宿主机回归专用：直接设置姿态/协方差，构造 P(8,v) 非零的航向 consider 用例。
        生产固件不编译这些接口（EKF_HOST_REGRESSION 仅 host 测试定义）。 */
+    // 仅供数值微分对拍：以当前右乘误差坐标系检查观测矩阵，不改变状态与协方差。
+    Eigen::Matrix<float,6,15> lever_jacobian_for_test(const GnssLeverOffset *offset, float age, bool stationary) {
+      UpdateLeverJacobian(offset,age,stationary);
+      return h_;
+    }
     inline void set_quaternion_for_test(const Eigen::Quaternionf &q)
     {
       quat_ = q.normalized();
@@ -2396,8 +2445,9 @@ namespace bfs
       GnssSubsetResult out;
 
       // ---- 位置子集 ----
-      Eigen::Matrix<float, 3, 15> hp = Eigen::Matrix<float, 3, 15>::Zero();
-      hp.block<3, 3>(0, 0).setIdentity();
+      const Eigen::Matrix<float, 3, 15> hp = h_.topRows<3>();
+      const Eigen::Matrix<float, 3, 15> hv = h_.bottomRows<3>();
+      Eigen::Vector3f correction = Eigen::Vector3f::Zero();
       const Eigen::Matrix3f rp = measurement_noise.block<3, 3>(0, 0);
       const Eigen::Vector3f yp = y_.segment<3>(0);
       const Eigen::Matrix3f sp = hp * p_ * hp.transpose() + rp;
@@ -2416,15 +2466,14 @@ namespace bfs
              kp * rp * kp.transpose();
         StabilizeCovariance();
         x_ = kp * yp;
+        if (lever_jacobian_) correction=hv.rightCols<9>() * x_.tail<9>();
         InjectErrorState();
         out.pos_fused = true;
       }
 
       // ---- 速度子集：位置更新后重算残差 ----
-      Eigen::Matrix<float, 3, 15> hv = Eigen::Matrix<float, 3, 15>::Zero();
-      hv.block<3, 3>(0, 3).setIdentity();
       const Eigen::Matrix3f rv = measurement_noise.block<3, 3>(3, 3);
-      const Eigen::Vector3f yv = gnss_vel_ned - ins_ned_vel_mps_;
+      const Eigen::Vector3f yv = gnss_vel_ned - ins_ned_vel_mps_ - correction;
       const Eigen::Matrix3f sv = hv * p_ * hv.transpose() + rv;
       const Eigen::Matrix3f sv_inv = sv.inverse();
       out.nis_vel = yv.dot(sv_inv * yv);
@@ -3957,7 +4006,11 @@ namespace bfs
 
       // 误差状态姿态反馈同样使用指数映射，避免AHRS/重力量测一次性修正较大倾角时低估修正量。
       delta_quat_ = BuildDeltaQuatFromRotationVector(x_.segment(6, 3));
-      quat_ = (quat_ * delta_quat_).normalized();
+      const Eigen::Quaternionf corrected = (quat_ * delta_quat_).normalized();
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+      if (has_gnss_lever()) lever_history_.align(quat_,corrected);
+#endif
+      quat_ = corrected;
       if (quat_.w() < 0)
       {
         quat_ = Eigen::Quaternionf(-quat_.w(), -quat_.x(), -quat_.y(),
@@ -4611,6 +4664,56 @@ namespace bfs
       r_(5, 5) = safe_gnss_vel_d_std_mps * safe_gnss_vel_d_std_mps;
     }
 
+    /// 右乘小角误差在机体系，历史观测的共同导航系小角近似为 C_now δθ。
+    /// @formula H_pθ=−[Δp]× C，H_vθ=−[Δv]× C，H_vb=C_obs [r]×。外推位置还含 Δt·H_v。
+    /// @ref MOD-002 §0、REF-121 `2.2、S05-机载制导协议 §4。忽略地球自转的二阶小量。
+    void UpdateLeverJacobian(const GnssLeverOffset *offset,float age,bool static_velocity)
+    {
+      if (!offset) {
+        if (lever_jacobian_) h_.rightCols<9>().setZero();
+        lever_jacobian_=false;
+        return;
+      }
+      lever_jacobian_=true;
+      h_.rightCols<9>().setZero();
+      h_.block<3,3>(0,6) = -Skew(offset->position) * t_b2ned;
+      if (static_velocity) return; // 静止零速是 IMU 点的约束，不含天线切向速度。
+      h_.block<3,3>(3,6) = -Skew(offset->velocity) * t_b2ned;
+      h_.block<3,3>(3,12) = offset->rotation * Skew(gnss_lever_arm_body_m_);
+#if BFS_NAVIGATION_GNSS_MEAS_EXTRAPOLATE
+      h_.block<3,3>(0,6) += age * h_.block<3,3>(3,6);
+      h_.block<3,3>(0,12) = age * h_.block<3,3>(3,12);
+#else
+      (void)age;
+#endif
+    }
+
+    void SaveLeverSample(float dt_s)
+    {
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+      if (has_gnss_lever()) lever_history_.push(quat_, ins_gyro_radps_+gyro_bias_radps_, dt_s);
+#else
+      (void)dt_s; // 已有完整回放快照，无须再次存储。
+#endif
+    }
+
+    void AdvanceGnssClock(float dt_s)
+    {
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+      // 旧外推构型把失锁时钟也裁掉了。带杆臂时恢复既有重捕门；零杆臂保留实飞基线。
+      if (!has_gnss_lever()) return;
+#endif
+      const bool was_in_gnss_outage = time_since_gnss_update_s_ >= GNSS_REACQUIRE_MIN_OUTAGE_S;
+      time_since_gnss_update_s_ = std::min(time_since_gnss_update_s_ + dt_s,
+                                           GNSS_OUTAGE_TIME_CAP_S);
+      if (!was_in_gnss_outage)
+      {
+        gnss_reacquire_timer_s_ = std::max(0.0f, gnss_reacquire_timer_s_ - dt_s);
+      }
+
+      GrowGnssOutageCovariance(dt_s);
+    }
+
     void RecordSnapshot(const int idx, const Eigen::Vector3f &accel,
                         const Eigen::Vector3f &gyro, const float dt_s)
     {
@@ -4653,7 +4756,7 @@ namespace bfs
       // 首快照 dt 使用最近一次通过校验的真实导航周期，而不是硬编码 5 ms：
       // 57.14 Hz 高精度环境的周期是 17.5 ms，硬编码会让重锚定后第一次
       // GNSS 延迟回溯按错误时间对齐历史状态。
-      RecordSnapshot(buf_head_, ins_accel_mps2_, ins_gyro_radps_, last_valid_dt_s_);
+      RecordSnapshot(buf_head_, ins_accel_mps2_, ins_gyro_radps_ + gyro_bias_radps_, last_valid_dt_s_);
       buf_head_ = 1;
       buf_count_ = 1;
     }
@@ -5237,7 +5340,8 @@ namespace bfs
     // ==================================================================
 
     /* 观测矩阵 H (6×15)：将 15 维状态空间映射到 6 维 GNSS 观测空间。
-       H[0:5, 0:5] = I₆，即前 6 个误差状态 (位置+速度) 被 GNSS 直接观测。 */
+       H[0:5, 0:5] = I₆，非零杆臂另含姿态和陀螺零偏的观测导数。 */
+    bool lever_jacobian_ = false;
     Eigen::Matrix<float, 6, 15> h_ = Eigen::Matrix<float, 6, 15>::Zero();
 
     /* GNSS 6 维观测噪声协方差矩阵 R (6×6)，由 UpdateGnssNoiseMatrix() 动态更新。 */
@@ -5333,6 +5437,9 @@ namespace bfs
     bool gnss_vertical_reanchor_allowed_ = true;
     uint32_t gnss_horizontal_reanchor_count_ = 0;
     Eigen::Vector3f gnss_lever_arm_body_m_ = Eigen::Vector3f::Zero();
+#if BFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY
+    GnssLeverHistory lever_history_;
+#endif
 
     /* P0-1：连续速度子集被拒计数与软重锚次数。
        连续 N 次速度子集被拒后膨胀 P_vv（不清速度/历史），让速度重新进入闭环。 */

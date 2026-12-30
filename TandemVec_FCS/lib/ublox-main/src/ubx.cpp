@@ -528,6 +528,7 @@ namespace bfs
     UbxEpoch epoch = {};
     epoch.pvt_tow_ms = ubx_nav_pvt_.payload.i_tow;
     epoch.eoe_tow_ms = ubx_nav_eoe_.payload.i_tow;
+    epoch.has_pvt_eoe = true;
     epoch.receive_time_us =
         (eoe_receive_time_us_ != 0U) ? eoe_receive_time_us_ : pump_receive_time_us_;
     epoch.gps_tow_s = tow_s_;
