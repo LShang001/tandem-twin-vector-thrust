@@ -74,6 +74,19 @@ def session(core):
             raise RuntimeError('请先停止录制和回放')
         with core._lock:
             mode = anocom.FUNC_FLIGHT_MODE
+        # 连续“列表→下载”时前一次 DBG 刚退出，5Hz 的 0x06 缓存可能只是过期且仍为未解锁。
+        # 仅在这种情况最多等 1s 让新帧刷新；已解锁或状态异常立即走原判据拒绝，绝不放宽安全门。
+        deadline = time.monotonic() + 1.0
+        while True:
+            with core._lock:
+                st = core._latest.get(mode)
+                age = time.time() - core._func_rx.get(mode, 0)
+                need_wait = (st is not None and st.get('unlocked') is False
+                             and not (0 <= age < 2) and time.monotonic() < deadline)
+            if not need_wait:
+                break
+            time.sleep(0.05)
+        with core._lock:
             age = time.time() - core._func_rx.get(mode, 0)
             if mode in core._latest and (not 0 <= age < 2 or core._latest[mode].get('unlocked') is not False):
                 raise RuntimeError('未收到最近两秒内的上锁状态，拒绝进入 DBG')

@@ -427,7 +427,7 @@ W25N01GVLog flashLog(flash);
 
 AnoComProtocol AnoCom(&Serial6);
 #ifdef BFS_ANOCOM_ON_USB
-// USB 调试口上的 AnoCom 上行（参数读写）；下行遥测仍只走 Serial6。
+// USB 调试口上的 AnoCom 实例：上行参数/命令与下行全量遥测共用（下行受 s_usbTeleEnabled 与模式门控）。
 AnoComProtocol AnoComUsb(&Serial8);
 #endif                // 匿名地面站协议驱动 (Serial6)
 CrsfSerial crsf(receiverSerial, CRSF_BAUDRATE); // CRSF遥控协议驱动 (Serial1, 420kbaud)

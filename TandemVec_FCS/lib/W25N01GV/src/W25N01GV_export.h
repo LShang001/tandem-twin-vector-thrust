@@ -10,6 +10,7 @@
  */
 #pragma once
 #include "W25N01GV.h"
+#include <cstdio>
 
 class W25N01GVExport {
 public:
@@ -19,6 +20,7 @@ public:
     if (pending() || !count || page >= W25N01GV_TOTAL_PAGES || count > W25N01GV_TOTAL_PAGES - page)
       return false;
     _page = page; _stop = page + count; _last = millis(); _state = State::Check;
+    _crc = 0xffffffffU; _countTotal = count; _trailerLen = 0;
     return true;
   }
 
@@ -51,20 +53,45 @@ public:
         if (!chip.readCacheSlice(_column, data, chunk) || port.write(data, chunk) != chunk) {
           cancel(); return;
         }
+        for (uint8_t i = 0; i < chunk; ++i) {
+          _crc ^= data[i];
+          for (uint8_t bit = 0; bit < 8; ++bit)
+            _crc = (_crc & 1U) ? ((_crc >> 1) ^ 0xEDB88320U) : (_crc >> 1);
+        }
         _last = millis(); _column += chunk;
         if (_column == W25N01GV_PAGE_SIZE) {
-          if (++_page < _stop) _state = State::Load;
-          else { cancel(); port.println(); }
+          if (++_page < _stop) {
+            _state = State::Load;
+          } else {
+            // 结束标记给出精确页字节 CRC32（与 zlib.crc32 同式），主机据此区分
+            // 字节完整收全与中途残留/丢字节；非阻塞，等 TX 缓冲可容纳整行再发。
+            const int n = snprintf(reinterpret_cast<char *>(_trailer), sizeof(_trailer),
+                                   "\r\n[DBG] export end count=%lu crc32=%08lX\r\n",
+                                   static_cast<unsigned long>(_countTotal),
+                                   static_cast<unsigned long>(_crc ^ 0xffffffffU));
+            if (n <= 0 || static_cast<unsigned>(n) >= sizeof(_trailer)) { cancel(); return; }
+            _trailerLen = static_cast<uint16_t>(n);
+            _last = millis(); _state = State::Trailer;
+          }
         }
         break;
       }
+      case State::Trailer:
+        if (port.availableForWrite() >= _trailerLen + 2) {
+          port.write(_trailer, _trailerLen);
+          cancel();
+        }
+        break;
       case State::Idle: break;
     }
   }
 
 private:
-  enum class State : uint8_t { Idle, Check, Load, Poll, Send };
+  enum class State : uint8_t { Idle, Check, Load, Poll, Send, Trailer };
   State _state = State::Idle;
   uint32_t _page = 0, _stop = 0, _last = 0;
   uint16_t _column = 0;
+  uint32_t _crc = 0xffffffffU, _countTotal = 0;
+  uint16_t _trailerLen = 0;
+  uint8_t _trailer[64] = {};
 };

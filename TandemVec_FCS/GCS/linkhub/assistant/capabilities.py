@@ -161,6 +161,7 @@ DBG_POLICY = {
     'tasks': ('confirmed', 'tasks', '任务时序统计（打印后清零窗口并开启 profiler，需确认）'),
     'prof': ('confirmed', 'prof on|off', '开关任务/导航性能统计'),
     'vars': ('confirmed', 'vars add/remove/clear/rate', '改变 0xF2 上报变量集合与频率'),
+    'usbtele': ('confirmed', 'usbtele on|off', '开关 USB 串口8 的 AnoCom 遥测输出'),
     'datalog': ('confirmed', 'datalog <secs>', '地面台架强制记录一段日志到 NAND（上锁）'),
     'i2cscan': ('confirmed', 'i2cscan', 'I2C 总线地址探测（主动总线事务，上锁确认）'),
     'magprobe': ('confirmed', 'magprobe', '运行期重新初始化磁力计（上锁确认）'),
@@ -199,7 +200,7 @@ VIEW_WIDGETS = {
 
 # 固件一级 DBG 命令的构建期基准（用于 PyInstaller 打包后磁盘无 communication.cpp 时核对矩阵完整）。
 # 源码存在时 audit() 以实时解析源码为准并与基准双向比对。
-PACKAGED_FIRMWARE_TOKENS = ['crash', 'datalog', 'diag', 'ekf', 'ekfbias', 'exit', 'feature', 'flash', 'flow', 'flowdump', 'gpio', 'gpsproto', 'health', 'help', 'hil', 'i2cscan', 'id', 'imufifo', 'imufifohist', 'imuraw', 'ina226', 'magcal', 'magdec', 'magprobe', 'magraw', 'nmea', 'onboard', 'param', 'prof', 'proto', 'rc', 'rcbaud', 'rcproto', 'reset', 'rstcause', 'runmode', 'tasks', 'tim4', 'ubxcfg', 'ubxstat', 'vanes', 'vars', 'ver', 'ws', 'wsfault', 'wsmode', 'wsoff', 'wsseq', 'wsstat', 'wsstatic']
+PACKAGED_FIRMWARE_TOKENS = ['crash', 'datalog', 'diag', 'ekf', 'ekfbias', 'exit', 'feature', 'flash', 'flow', 'flowdump', 'gpio', 'gpsproto', 'health', 'help', 'hil', 'i2cscan', 'id', 'imufifo', 'imufifohist', 'imuraw', 'ina226', 'magcal', 'magdec', 'magprobe', 'magraw', 'nmea', 'onboard', 'param', 'prof', 'proto', 'rc', 'rcbaud', 'rcproto', 'reset', 'rstcause', 'runmode', 'tasks', 'tim4', 'ubxcfg', 'ubxstat', 'usbtele', 'vanes', 'vars', 'ver', 'ws', 'wsfault', 'wsmode', 'wsoff', 'wsseq', 'wsstat', 'wsstatic']
 
 _TOKEN_COVERAGE = {
     'health': 'health', 'ver': 'ver', 'feature': 'feature', 'diag': 'diag', 'help': 'help',
@@ -210,6 +211,7 @@ _TOKEN_COVERAGE = {
     'prof': 'prof', 'vars': 'vars list', 'param': 'param', 'datalog': 'datalog', 'i2cscan': 'i2cscan',
     'magprobe': 'magprobe', 'imufifo': 'imufifo', 'imufifohist': 'imufifohist', 'gpio': 'gpio',
     'tim4': 'tim4',
+    'usbtele': 'usbtele',
     'ws': 'ws wsmode wsfault wsoff wsseq wsstatic', 'wsmode': 'ws wsmode wsfault wsoff wsseq wsstatic',
     'wsfault': 'ws wsmode wsfault wsoff wsseq wsstatic', 'wsoff': 'ws wsmode wsfault wsoff wsseq wsstatic',
     'wsseq': 'ws wsmode wsfault wsoff wsseq wsstatic', 'wsstatic': 'ws wsmode wsfault wsoff wsseq wsstatic',

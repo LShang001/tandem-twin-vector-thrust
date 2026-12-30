@@ -219,3 +219,116 @@ def test_timing_non_monotonic_and_missing_sample_timestamp():
                             'timestamp_sample': np.array([900, 0, 1000, 1000], dtype=np.uint64)})
     assert report['hz'] is None and report['backward'] == report['duplicate'] == 1
     assert report['max_ms'] == .2 and report['age_invalid'] == 2 and report['age_p99_ms'] == .1
+
+
+def _multi_ugl3_pages():
+    seal = lambda d: d + struct.pack('<H', bb.crc16(d))
+    names = ','.join(f'v{i}' for i in range(22)).encode()
+    pages = {}
+    seq = 0
+    start = 5000
+    for page_idx in range(10):
+        addr = 64 + page_idx
+        is_first = page_idx == 0
+        last = page_idx == 9
+        body = seal(struct.pack('<3sHI225s', b'\xaa\x55S', 7, start, names)) if is_first else b''
+        n_i = 3 if last else 18
+        for _ in range(n_i):
+            vals = [float(seq)] + [0.0] * 21
+            body += seal(struct.pack('<3sHI22f', b'\xaa\x55I', seq, start + 5 * seq, *vals))
+            seq += 1
+        if last:
+            body += seal(struct.pack('<3sHII', b'\xaa\x55E', 7, seq * 5, seq))
+        hdr = seal(struct.pack('<4sIIIHHBB', b'UGL3', 4, 7, start, addr, 24 + len(body), int(last), 22))
+        pages[addr] = (hdr + body).ljust(2048, b'\xff')
+    assert seq == 165
+    return pages
+
+
+class _FlakyPySerial:
+    def __init__(self, mode='ok'):
+        self.rx = bytearray()
+        self.timeout = 0.5
+        self.sent = []
+        self.mode = mode
+        self.export_calls = 0
+        self.health_calls = 0
+        self.pages = _multi_ugl3_pages()
+
+    @property
+    def in_waiting(self):
+        return len(self.rx)
+
+    def reset_input_buffer(self):
+        self.rx.clear()
+
+    def write(self, data):
+        import zlib
+        cmd = data.decode().strip()
+        self.sent.append(cmd)
+        if cmd == 'exit':
+            resp = b'[DBG] Debug mode OFF. Back to telemetry.\r\n'
+        elif cmd == 'DBG':
+            resp = b'[DBG] Debug mode ON\r\n'
+        elif cmd == 'health':
+            self.health_calls += 1
+            un = b'1' if self.mode == 'armed' else b'0'
+            if self.mode == 'flaky_health' and self.health_calls == 1:
+                un = b'X'
+            resp = b'[DBG] veh=CoaxialVTVL mode=0 unlock=' + un + b' uptime_s=58\r\n'
+        elif cmd == 'flash stat':
+            resp = b'[DBG] ready=1 enabled=1\r\n[DBG] navPrint=0\r\n[DBG] busy=NO\r\n'
+        elif cmd.startswith('flash index '):
+            s = int(cmd.split()[-1])
+            row = b'[DBG] block=1 gen=4 flight=7 tms=5000\r\n' if s <= 1 < s + 32 else b''
+            resp = row + b'[DBG] index end\r\n'
+        elif cmd.startswith('flash export '):
+            s, c = map(int, cmd.split()[2:4])
+            body = b''.join(self.pages.get(s + i, b'\xff' * 2048) for i in range(c))
+            self.export_calls += 1
+            crc = zlib.crc32(body)
+            if self.mode == 'corrupt_chunk' and self.export_calls == 1:
+                body = body[:2100] + body[2220:] + b'\x00' * 120
+                crc = zlib.crc32(body)
+            elif self.mode == 'bad_crc32' and self.export_calls == 1:
+                crc ^= 1
+            trailer = f'\r\n[DBG] export end count={c} crc32={crc:08X}\r\n'.encode()
+            resp = f'[DBG] export start={s} count={c}\r\n'.encode() + body + trailer
+        else:
+            raise AssertionError(cmd)
+        self.rx.extend(resp)
+        return len(data)
+
+    def read_until(self, marker, limit):
+        idx = self.rx.find(marker)
+        end = idx + len(marker) if idx >= 0 else min(len(self.rx), limit)
+        out = bytes(self.rx[:end])
+        del self.rx[:end]
+        return out
+
+    def read(self, size):
+        out = bytes(self.rx[:size])
+        del self.rx[:size]
+        return out
+
+
+@pytest.mark.parametrize('mode', ['corrupt_chunk', 'bad_crc32'])
+def test_download_retries_bad_batch_and_decodes_complete(tmp_path, mode):
+    port = _FlakyPySerial(mode)
+    blocks = nand_log.read_index(port)
+    assert blocks == [(7, 4, 1, 5000)]
+    raw = tmp_path / f'{mode}.bin'
+    nand_log.download(port, blocks, raw)
+    report = nand_log.decode(raw, tmp_path / f'{mode}.csv')
+    assert report['complete'] and report['rows'] == 165 and report['gaps'] == 0
+    assert port.export_calls == 3 and 'exit' in port.sent and port.sent.count('DBG') >= 2
+
+
+def test_read_index_retries_corrupted_health_only():
+    port = _FlakyPySerial('flaky_health')
+    assert nand_log.read_index(port) == [(7, 4, 1, 5000)]
+    assert port.health_calls == 2
+    armed = _FlakyPySerial('armed')
+    with pytest.raises(ValueError, match='disarmed'):
+        nand_log.read_index(armed)
+    assert armed.health_calls == 1

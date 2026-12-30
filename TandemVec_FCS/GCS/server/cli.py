@@ -780,6 +780,25 @@ def _flash_export(a):
     if not raw:
         print('✗ 导出失败：无数据')
         return
+    if raw[:4] == b'UGL3':
+        # UGL3 新格式为 22 通道、每采样独立 I 帧，旧 blackbox 差分帧解析不适用。
+        import nand_log
+        from pathlib import Path
+        tmp_bin = Path(a.out).with_suffix('.ugl3.bin') if a.out else Path('ugl3_export.bin')
+        tmp_bin.write_bytes(raw)
+        out_path = Path(a.out) if a.out and Path(a.out).suffix.lower() in ('.csv', '.ulg') else (
+            Path(a.out).with_suffix('.csv') if a.out else Path('ugl3_export.csv'))
+        out_path.unlink(missing_ok=True)
+        try:
+            report = nand_log.decode(tmp_bin, out_path)
+        except ValueError as exc:
+            print(f'✗ UGL3 严格解码失败（可能串口丢字节/页损坏）：{exc}')
+            print('  建议改用 python server/nand_log.py --port <串口> --flight <架次号> --out out.csv')
+            return
+        print(f'UGL3 解码：{report["rows"]} 行，complete={report["complete"]}，gaps={report["gaps"]}，页数={report["pages"]}')
+        print(f'✓ CSV/ULog 已写出 {out_path}')
+        tmp_bin.unlink(missing_ok=True)
+        return
     frames = bb.extract_frames(raw)
     print(f'收到 {len(raw)} 字节 → {len(frames)} 帧 '
           f'(I={sum(1 for t, _ in frames if t == bb.TYPE_I)}, '

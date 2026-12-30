@@ -95,6 +95,9 @@ static constexpr uint32_t BFS_DBG_IDLE_TIMEOUT_MS = 600000UL; // 10 分钟
 // 诊断帧运行时开关（2026-12-05）：控制 0xF4/0xF5 是否发送，默认开启（保持原有行为）。
 // 关闭可省约 250 B/s 带宽；DBG `diag off` 关闭、`diag on` 恢复。
 static bool s_anoComDiagEnabled = true;
+// USB 调试口（Serial8）AnoCom 遥测下行开关：默认开启，DBG `usbtele on|off` 运行时切换。
+// 开启时与 Serial6 同组采样、同分频组包，DBG/Flash 导出/HIL 期间自动暂停。
+static bool s_usbTeleEnabled = true;
 // I2C 总线诊断（DBG `i2cscan`）：定义在文件后部，命令分发处先用前向声明
 static void debugI2cScan(Uart &serial);
 // ★ 2026-11-05：DBG 控制台的当前串口。默认 Serial6（数传）；编译期开启
@@ -193,6 +196,7 @@ static constexpr uint8_t kOnboardMavChan = MAVLINK_COMM_3;
 // 串口发送非阻塞保护：TX 缓冲剩余空间不足时跳过本帧发送，避免阻塞控制环。
 // 统计各通道跳过次数，供调试参考（可通过 Serial8 查看）。
 static uint32_t ano_tx_skipped = 0;
+static uint32_t s_usb_tele_skipped = 0;
 static uint32_t s_mav_tx_skipped = 0;
 
 uint32_t anoTelemetryTxSkipCount()
@@ -453,6 +457,15 @@ static uint32_t ano_rx_device_info_sent = 0;
  *   应答帧 20B = CMD(1)+ID(2)+TYPE(1)+NAME(16)。@ref AGENTS.md 踩坑记录（AnoVars 三坑③）
  * - 0xF2 为下行值帧，无上行分支。
  */
+// 参数/命令应答发往当前请求来源口：余量必须查来源口的串口，不能错查 Serial6。
+static int anoReplyTxFree()
+{
+#ifdef BFS_ANOCOM_ON_USB
+  if (s_ano_port == &AnoComUsb) return Serial8.availableForWrite();
+#endif
+  return Serial6.availableForWrite();
+}
+
 static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
                          uint8_t rxSumCheck, uint8_t rxAddCheck)
 {
@@ -489,7 +502,7 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
   {
     // 回传源帧真实校验值（SC_GET/AC_GET），地面站据此确认通信完成
     // TX 非阻塞保护: 缓冲不足时跳过回传, 避免阻塞控制环
-    if (Serial6.availableForWrite() >= 12) // 0x00 校验帧 = 8 帧开销 + 3 DATA + 1 余量
+    if (anoReplyTxFree() >= 12) // 0x00 校验帧 = 8 帧开销 + 3 DATA + 1 余量
     {
       s_ano_port->sendDataCheck(funcCode, rxSumCheck, rxAddCheck);
       ano_rx_check_sent++;
@@ -500,7 +513,7 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
     if (funcCode == ANO_FUNC_PARAM_CMD && len >= 1 && data[0] == 0x00)
     {
       // 0xE3 设备信息帧 = 8 帧开销 + DATA(9 + nameLen)，本机 27B
-      if (Serial6.availableForWrite() >= 40)
+      if (anoReplyTxFree() >= 40)
       {
         s_ano_port->sendDeviceInfo(ANO_DEVICE_ID, ANO_HW_VERSION, ANO_SW_VERSION,
                               ANO_BL_VERSION, ANO_PT_VERSION, ANO_DEVICE_NAME);
@@ -725,9 +738,9 @@ void handleAnoCom()
 
 
 #ifdef BFS_DBG_USB_SERIAL8
-  // ★ 2026-11-05：USB 调试口（Serial8）DBG 入口——没有数传接线时也能进控制台。
-  // Serial8 只用于 printf 输出、不承载 AnoCom 帧，因此可直接 read（无需 Serial6 的
-  // peek/帧头保护）；进入后 s_dbg_port 指向 Serial8，命令回显与打印都走 USB。
+   // ★ 2026-11-05：USB 调试口（Serial8）DBG 入口——没有数传接线时也能进控制台。
+   // 非 0xAB 帧头字节才可消费作 DBG 文本；遇 0xAB 留给 AnoComUsb.receiveData() 解析。
+   // 进入后 s_dbg_port 指向 Serial8 并暂停 USB 遥测，命令回显与打印都走 USB。
   if (!s_dbg_mode && !g_hil_mode) {
     while (Serial8.available() && !s_dbg_mode) {
       const int c = Serial8.peek();
@@ -840,8 +853,8 @@ void handleAnoCom()
   }
   AnoCom.receiveData();
 #ifdef BFS_ANOCOM_ON_USB
-  // ★ USB 调试口的 AnoCom 上行（参数读写/变量请求）：匿名上位机插 USB 也能调参。
-  //   下行遥测仍只走 Serial6（避免 USB 口被 200Hz 遥测占满、影响 DBG 文本可读性）。
+  // ★ USB 调试口的 AnoCom 上行（参数读写/变量请求）：匿名上位机或 LinkHub 插 USB 即可调参。
+  //   下行遥测在下方与 Serial6 同源组包发到 AnoComUsb（Serial8），DBG 模式下整体跳过。
   // ★ HIL 模式下必须跳过：Serial8 此刻是 HIL 二进制注入口，receiveData() 会
   //   while(available) 读空缓冲区去找 0xAB 帧头，把 HIL 帧的字节整批吃掉。
   //   它和上面的 DBG 扫描器、handleImuTask 的 hil_link::poll 是同一个口上的
@@ -960,19 +973,36 @@ void handleAnoCom()
   const bool tspeed_tick = (t % 40 == 8);    //   5Hz 0x0B 目标速度
   const bool gps_tick  = (t % 10 == 2);      //  20Hz 轮询；块内按新 PVT 去重→实际跟随 GNSS 定位率（F9P 8Hz/F10N 10Hz）
 
-  if (fast_tick || mode_tick || state_tick || pos_tick || bat_tick || rc_tick || pwm_tick || tspeed_tick || gps_tick || mag_tick)
+#ifdef BFS_ANOCOM_ON_USB
+  // 串口 8（USB）与串口 6（数传）共享同一拍采集值与多速率分频，各自独立组包和背压计数。
+  // USB 遥测在 DBG（本函数前段已返回）、Flash 导出、HIL、台架 bench/pilot 或 MAVLink 模式下暂停。
+  const uint8_t tele_targets = (s_usbTeleEnabled && !g_hil_mode && !run_mode::bench() &&
+                                !run_mode::pilot() && !s_mav_active && !flashExportPending()) ? 2U : 1U;
+#else
+  const uint8_t tele_targets = 1U;
+#endif
+  for (uint8_t target = 0; target < tele_targets; ++target)
   {
-    // 非阻塞保护：按本 tick 最大组需求检查 TX 缓冲，不足跳过本 tick 发送。
-    // ★ 2026-08-10 全面审查修复：最坏组（t≡30 同拍）= RC(20) + disp(86) +
-    //   pos(20) + gps(31) + volt(18) ≈ 175B——原守卫 120B 在余量 120-174 时
-    //   阻塞写 ~1.9ms（占 5ms 主循环 38%）。保守上限提到 190。
-    if (Serial6.availableForWrite() < 190)
+#ifdef BFS_ANOCOM_ON_USB
+    AnoComProtocol &ano = (target == 0) ? AnoCom : AnoComUsb;
+    auto &tele_uart = (target == 0) ? Serial6 : Serial8;
+#else
+    AnoComProtocol &ano = AnoCom;
+    auto &tele_uart = Serial6;
+#endif
+    const uint8_t ti = target;
+    if (fast_tick || mode_tick || state_tick || pos_tick || bat_tick || rc_tick || pwm_tick || tspeed_tick || gps_tick || mag_tick)
     {
-      ano_tx_skipped++;
+    // 非阻塞保护：按本 tick 最大组需求检查 TX 缓冲，不足跳过本目标发送。
+    // ★ 2026-08-10 全面审查修复：最坏组（t≡30 同拍）≈ 175B——保守守卫取 190B。
+    if (tele_uart.availableForWrite() < 190)
+    {
+      if (target == 0) ano_tx_skipped++;
+      else s_usb_tele_skipped++;
     }
     else
     {
-      AnoCom.beginGroup();   // 组模式：同 tick 多帧合并单次 write（COMM-001 A3）
+      ano.beginGroup();   // 组模式：同 tick 多帧合并单次 write（COMM-001 A3）
 
       // ---- 快环：IMU 200Hz（每拍）；欧拉 100Hz；目标姿态 + 控制量 + 执行器（50Hz）----
       if (fast_tick)
@@ -985,7 +1015,7 @@ void handleAnoCom()
         //   200Hz 原始波形时回退本分频或烧调试版，不要指望 0xF2 轮转凑频谱。
         if (imu_tick)
         {
-          AnoCom.sendIMUData(acc_x_ano, acc_y_ano, acc_z_ano, gyr_x_ano, gyr_y_ano, gyr_z_ano, 0);
+          ano.sendIMUData(acc_x_ano, acc_y_ano, acc_z_ano, gyr_x_ano, gyr_y_ano, gyr_z_ano, 0);
         }
         // 0x03 飞控姿态欧拉角（7B）：ROL/PIT/YAW int16 ×100 [deg] + FUSION_STA u8。
         // FUSION_STA 为固件自定义位域：bit7=DETA100 在线、bit6=数据源=DETA100、
@@ -994,14 +1024,14 @@ void handleAnoCom()
         //   省下带宽给 GNSS 等有效载荷。IMU 原始量仍 200Hz（振动分析需要）。
         if (att_tick)
         {
-          AnoCom.sendAttitudeEuler(roll_ano, pitch_ano, yaw_ano, fusionSta); // `system_id` = 1
+          ano.sendAttitudeEuler(roll_ano, pitch_ano, yaw_ano, fusionSta); // `system_id` = 1
         }
         // 0x0A 目标姿态（6B）：3×int16 ×100。★ 第 3 字段在官方手册是目标航向角，
         // 本工程承载的是目标航向**角速率** [deg/s]（航向为纯速率指令，无角度回中），
         // GCS 侧 decode_target_attitude 同口径；字节/缩放不变。@ref PROTOCOL-001 §二.1.9
         if (fast_aux_tick)
         {
-          AnoCom.sendTargetAttitude(target_roll_ano, target_pitch_ano, target_yaw_ano);
+          ano.sendTargetAttitude(target_roll_ano, target_pitch_ano, target_yaw_ano);
         }
         // 参数顺序必须与 AnoComProtocol::sendAttitudeControl(ctrlRol, ctrlPit, ctrlThr, ctrlYaw) 一致：
         // 第3个参数是油门、第4个是偏航（曾错位传成 yaw, throttle，导致地面站油门/偏航字段互换）
@@ -1010,7 +1040,7 @@ void handleAnoCom()
         // @ref PROTOCOL-001 §二.2.2 + 本工程差异对照表（0x21 行）
         if (fast_aux_tick)
         {
-          AnoCom.sendAttitudeControl(roll_ctrl_ano, pitch_ctrl_ano, throttle_ctrl_ano, yaw_ctrl_ano);
+          ano.sendAttitudeControl(roll_ctrl_ano, pitch_ctrl_ano, throttle_ctrl_ano, yaw_ctrl_ano);
         }
 #ifdef BFS_ANOCOM_DIAG
         // 0xF4 运行时健康帧（灵活格式帧）——**仅调试环境编译**。
@@ -1033,39 +1063,39 @@ void handleAnoCom()
           //   [0] IMU 采样率 Hz   [1] CPU 千分比   [2] 单趟最大耗时 us
           //   [3] 主循环频率 Hz   [4] 统计窗口 ms  [5] 遥测发送跳过次数
           //   [6] ring 丢帧       [7] ring 空读   [8] 本帧序号（检测自身丢帧）
-          static uint32_t s_loop_cnt = 0;
-          static uint32_t s_loop_win_ms = 0;
-          static float s_loop_hz = 0.0f;
-          static uint32_t s_health_seq = 0;
-          s_loop_cnt++;
+          static uint32_t s_loop_cnt[2] = {0, 0};
+          static uint32_t s_loop_win_ms[2] = {0, 0};
+          static float s_loop_hz[2] = {0.0f, 0.0f};
+          static uint32_t s_health_seq[2] = {0, 0};
+          s_loop_cnt[ti]++;
           const uint32_t now_ms = static_cast<uint32_t>(millis());
-          if (s_loop_win_ms == 0) { s_loop_win_ms = now_ms; }
-          if (now_ms - s_loop_win_ms >= 1000U)
+          if (s_loop_win_ms[ti] == 0) { s_loop_win_ms[ti] = now_ms; }
+          if (now_ms - s_loop_win_ms[ti] >= 1000U)
           {
-            s_loop_hz = s_loop_cnt * 1000.0f /
-                        static_cast<float>(now_ms - s_loop_win_ms);
-            s_loop_cnt = 0;
-            s_loop_win_ms = now_ms;
+            s_loop_hz[ti] = s_loop_cnt[ti] * 1000.0f /
+                            static_cast<float>(now_ms - s_loop_win_ms[ti]);
+            s_loop_cnt[ti] = 0;
+            s_loop_win_ms[ti] = now_ms;
           }
           const float imu_health_f[9] = {
               g_imu_health_sample_rate_hz,
               static_cast<float>(schedulerCpuPermille()),
               static_cast<float>(schedulerLoopMaxPassUs()),
-              s_loop_hz,
+              s_loop_hz[ti],
               static_cast<float>(schedulerWindowMs()),
               static_cast<float>(anoTelemetryTxSkipCount()),
               imu_ring_drop,
               imu_isr_empty,
-              static_cast<float>(s_health_seq++)
+              static_cast<float>(s_health_seq[ti]++)
           };
           std::memcpy(imu_health, imu_health_f, sizeof(imu_health));
           // 0xF4诊断帧降载：100Hz→约10Hz（空口反压会阻塞主循环，实测导致P1 ring积压）。
-          static uint32_t s_imu_health_div = 0;
+          static uint32_t s_imu_health_div[2] = {0, 0};
           // ★ 2026-11-06：0xF4 挂在 fast_tick 里，而 fast_tick 已从 100Hz 提到 200Hz。
           //   分频从 %10 改成 %40 才能维持 5Hz（改前实测跑到了 19Hz，白占 600B/s）。
-          if ((++s_imu_health_div % 40U) == 0U)
+          if ((++s_imu_health_div[ti] % 40U) == 0U)
           {
-            AnoCom.sendData(ANO_GND_STATION_ADDR,
+            ano.sendData(ANO_GND_STATION_ADDR,
                             static_cast<uint8_t>(ANO_FUNC_FLEX_DATA_START + 3),
                             imu_health, sizeof(imu_health));
           }
@@ -1077,15 +1107,15 @@ void handleAnoCom()
         if (s_anoComDiagEnabled && (t % 200U) == 1U)
         {
           uint8_t diag[32];
-          static uint32_t s_diag_seq = 0;
+          static uint32_t s_diag_seq[2] = {0, 0};
           auto put32 = [](uint8_t *p, uint32_t v) {
             p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF;
             p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF;
           };
-          put32(diag + 0, s_diag_seq++);
+          put32(diag + 0, s_diag_seq[ti]++);
           put32(diag + 4, millis());
           put32(diag + 8, anoTelemetryTxSkipCount());
-          put32(diag + 12, AnoCom.txDropped());
+          put32(diag + 12, ano.txDropped());
           put32(diag + 16, mavTelemetryTxSkipCount());
           put32(diag + 20, g_nav_gap_max_us / 1000U);
           uint32_t ring_drop = 0, isr_empty = 0;
@@ -1095,7 +1125,7 @@ void handleAnoCom()
 #endif
           put32(diag + 24, ring_drop);
           put32(diag + 28, isr_empty);
-          AnoCom.sendData(ANO_GND_STATION_ADDR,
+          ano.sendData(ANO_GND_STATION_ADDR,
                           static_cast<uint8_t>(ANO_FUNC_FLEX_DATA_START + 4),
                           diag, sizeof(diag));
         }
@@ -1115,7 +1145,7 @@ void handleAnoCom()
           put16(act + 8, (int16_t)constrain(dw_ano * 1000.0f, -32768.0f, 32767.0f));
           act[10] = act_sat_ano;
           act[11] = 0;
-          AnoCom.sendData(ANO_GND_STATION_ADDR, ANO_FUNC_FLEX_DATA_START, act, 12);
+          ano.sendData(ANO_GND_STATION_ADDR, ANO_FUNC_FLEX_DATA_START, act, 12);
 
     // HIL 下行状态帧（自定义协议，仅 HIL 模式发）：把执行器输出与当前姿态回给电脑，
     // 供 plant 闭环使用。字段顺序与 tools/hil/hil_proto.py 严格一致。
@@ -1178,7 +1208,7 @@ void handleAnoCom()
       // Serial8，上位机按官方帧格式解析，不依赖自定义下行帧的字段重排。
       {
         uint8_t anoBuf[ANO_MAX_DATA_LEN + 8];
-        const uint16_t alen = AnoCom.buildFrame(
+        const uint16_t alen = ano.buildFrame(
             anoBuf, 0, ANO_GND_STATION_ADDR, ANO_FUNC_FLEX_DATA_START, act, 12);
         Serial8.write(anoBuf, alen);
       }
@@ -1207,9 +1237,9 @@ void handleAnoCom()
           if (magSensor.calValid()) { mag_sta |= 0x02; }
           if (mag_status.ref_valid) { mag_sta |= 0x04; }
           if (mag_smp.seq != 0U && mag_age_ms < 500U) { mag_sta |= 0x08; }
-          static uint32_t s_mag_fused_prev = 0;
-          if (mag_status.fused != s_mag_fused_prev) { mag_sta |= 0x10; }
-          s_mag_fused_prev = mag_status.fused;
+          static uint32_t s_mag_fused_prev[2] = {0, 0};
+          if (mag_status.fused != s_mag_fused_prev[ti]) { mag_sta |= 0x10; }
+          s_mag_fused_prev[ti] = mag_status.fused;
           if (mag_status.init_source != 0U) { mag_sta |= 0x20; }
           auto mag_i16 = [](float ut) -> int16_t {
             const float scaled = ut * 10.0f;
@@ -1217,7 +1247,7 @@ void handleAnoCom()
                        ? static_cast<int16_t>(constrain(scaled, -32767.0f, 32767.0f))
                        : static_cast<int16_t>(0);
           };
-          AnoCom.sendMagPressTempData(mag_i16(mag_smp.x), mag_i16(mag_smp.y),
+          ano.sendMagPressTempData(mag_i16(mag_smp.x), mag_i16(mag_smp.y),
                                       mag_i16(mag_smp.z), imu_die_temp_c, mag_sta);
         }
       }
@@ -1225,14 +1255,14 @@ void handleAnoCom()
       // ---- 位置 50Hz（飞行轨迹分析，2026-11-12 由 100Hz 降）----
       if (pos_tick)
       {
-        AnoCom.sendPosOffset(relative_north * 100.0f, relative_east * 100.0f,
+        ano.sendPosOffset(relative_north * 100.0f, relative_east * 100.0f,
                              -relative_down * 100.0f); // 取反为高度 (cm)
       }
 
       // ---- RC 25Hz（遥控器数据帧，无遥控时 raw_rc 全 0）----
       if (rc_tick)
       {
-        AnoCom.sendRCData(raw_rc_values);
+        ano.sendRCData(raw_rc_values);
       }
 
       // ---- 核心飞行状态：速度/高度 50Hz（state_tick）；模式解锁独立 5Hz（mode_tick）----
@@ -1242,31 +1272,31 @@ void handleAnoCom()
       //   足够反映模式/解锁变化，省下带宽给 GNSS 等有效载荷。
       if (mode_tick)
       {
-        AnoCom.sendFlightMode(static_cast<uint8_t>(g_current_flight_mode),
+        ano.sendFlightMode(static_cast<uint8_t>(g_current_flight_mode),
                               g_is_unlocked ? 1 : 0, 0, 0, 0);
       }
 
       if (state_tick)
       {
         // NED 速度（EKF 输出，向上为正；无 GNSS 时 ZUPT/Gravity 闭环约束）
-        AnoCom.sendFlightSpeed(INS_GNSS_Packet.velocity_north * 100,
+        ano.sendFlightSpeed(INS_GNSS_Packet.velocity_north * 100,
                                INS_GNSS_Packet.velocity_east * 100,
                                -INS_GNSS_Packet.velocity_down * 100);
         // 高度：气压 / 2状态垂直KF / EKF融合（与 EKF 对比用，激光通道空闲）
-        AnoCom.sendAltitudeData(baro_altitude, vfk_height, estimated_height, 1);
+        ano.sendAltitudeData(baro_altitude, vfk_height, estimated_height, 1);
       }
 
       // ---- 辅助显示帧：PWM 2Hz + 目标速度 5Hz（调参观察量，无需高频）----
       if (pwm_tick)
       {
         // 0x20 手册语义 = PWM 控制量（0.01% 油门）：mix 输出级电机指令 % → ×100
-        AnoCom.sendPWMOutput((uint16_t)constrain(ch3_output * 100.0f, 0.0f, 10000.0f),
+        ano.sendPWMOutput((uint16_t)constrain(ch3_output * 100.0f, 0.0f, 10000.0f),
                              (uint16_t)constrain(ch4_output * 100.0f, 0.0f, 10000.0f),
                              0, 0, 0, 0, 0, 0);
       }
       if (tspeed_tick)
       {
-        AnoCom.sendTargetSpeed(target_speed_x_ano, target_speed_y_ano, target_speed_z_ano);
+        ano.sendTargetSpeed(target_speed_x_ano, target_speed_y_ano, target_speed_z_ano);
       }
 
       // ---- GPS：20Hz 轮询 + 新历元去重，实际帧率跟随 GNSS 定位率（F9P 8Hz / F10N 10Hz）----
@@ -1274,12 +1304,12 @@ void handleAnoCom()
       //   更新；按新 PVT 去重后既不漏也不重复旧值。DETA100 模式 ubx PVT 计数不增，
       //   按其输出率约 10Hz（t%20）发送。
       const bool gps_deta100 = (nav_data_source == NavDataSource::DETA100) && deta100_online;
-      static uint32_t s_gps_last_pvt = 0;
+      static uint32_t s_gps_last_pvt[2] = {0, 0};
       const uint32_t gps_cur_pvt = ubx.nav_pvt_count();
-      const bool gps_send = gps_deta100 ? (t % 20 == 2) : (gps_cur_pvt != s_gps_last_pvt);
+      const bool gps_send = gps_deta100 ? (t % 20 == 2) : (gps_cur_pvt != s_gps_last_pvt[ti]);
       if (gps_tick && gps_send)
       {
-        s_gps_last_pvt = gps_cur_pvt;
+        s_gps_last_pvt[ti] = gps_cur_pvt;
         // ★ 2026-08-10 全面审查修复：GPS 遥测数据源按 nav_data_source 分流——
         //   INTERNAL 取 ubx 缓存，DETA100 取 Status/Geodetic 包（两模式不可混用）。
         const bool deta100_gnss = gps_deta100;
@@ -1336,7 +1366,7 @@ void handleAnoCom()
         // ★ 2026-08-10 全面审查修复：实参交换为 (pdop, sacc, vacc)——此前传 (vacc, sacc)，
         //   使 data[21]=垂直精度、data[22]=速度精度，与手册 p[21]=SACC/p[22]=VACC 相反；
         //   GCS 解码标签因此也反（变量名与内容互换，前端未消费故未暴露）
-        AnoCom.sendGPSInfo1(fix_type, num_sat, lon, lat, h_msl, vn, ve, vd, pdop, sacc, vacc);
+        ano.sendGPSInfo1(fix_type, num_sat, lon, lat, h_msl, vn, ve, vd, pdop, sacc, vacc);
         // 氧压（发动机控制器回传，经 0x0D 电压/电流通道承载）+ 电池监测
         // 0x0D 电压电流（10B）：5×u16 = bat_V×100、bat_A×100、fc_V×100、fc_A×100、flags。
         // ★ 本工程 fc 两字段被占用为发动机氧压 P1/P2（`receivedP1/P2`，官方上位机忽略），
@@ -1349,11 +1379,12 @@ void handleAnoCom()
       if (bat_tick)
       {
         const auto battery = flyingrc::batteryFrame();
-        AnoCom.sendVoltCurr(battery.mv / 1000.0f, battery.discharge_a,
+        ano.sendVoltCurr(battery.mv / 1000.0f, battery.discharge_a,
                             receivedP1, receivedP2, 0);
       }
 
-      AnoCom.endGroup();   // 组缓冲一次 write
+      ano.endGroup();   // 组缓冲一次 write
+    }
     }
   }
 
@@ -3430,6 +3461,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.println(F("[DBG]   vars remove <name>/clear - 移出/清空"));
         serial.println(F("[DBG]   vars rate <hz>    - 上报频率 1-200Hz（默认 50）"));
         serial.println(F("[DBG]   proto <anocom|mavlink> - 遥测协议运行时切换（GCS↔QGC/MP）"));
+        serial.println(F("[DBG]   usbtele [on|off]      - USB 串口8 AnoCom 全遥测开关（默认 on）"));
         serial.println(F("[DBG]   exit              - back to normal telemetry"));
       }
       else if (strncmp(line, "ws ", 3) == 0) {
@@ -3804,6 +3836,22 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
           serial.print(F("[DBG] diag "));
           serial.println(s_anoComDiagEnabled ? F("on") : F("off"));
         }
+      }
+      else if (strncmp(line, "usbtele", 7) == 0) {
+#ifdef BFS_ANOCOM_ON_USB
+        const char *arg = line + 7;
+        while (*arg == ' ') ++arg;
+        if (strcmp(arg, "on") == 0) { s_usbTeleEnabled = true; }
+        else if (strcmp(arg, "off") == 0) { s_usbTeleEnabled = false; }
+        serial.print(F("[DBG] usbtele "));
+        serial.print(s_usbTeleEnabled ? F("on") : F("off"));
+        serial.print(F(" skipped="));
+        serial.print(s_usb_tele_skipped);
+        serial.print(F(" dropped="));
+        serial.println(AnoComUsb.txDropped());
+#else
+        serial.println(F("[DBG] usbtele unavailable (BFS_ANOCOM_ON_USB off)"));
+#endif
       }
       else if (strcmp(line, "feature") == 0) {
         // 运行时能力总览（2026-12-05）：所有可通过 DBG 切换、无需重烧的开关。

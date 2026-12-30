@@ -94,7 +94,7 @@
 | Serial5 (UART5) | PD2/PC12 | 921600 | 上位机轨迹规划指令 |
 | Serial6 (USART6) | PC7/PC6 | 见 `SERIAL6_BAUDRATE` | 地面站通信 (MAVLink / AnoCom 互斥) |
 | Serial7 (UART7) | PE7/PE8 | 921600 | LQS48 光流传感器 |
-| Serial8 (UART8) | PE0/PE1 | 4000000 | USB Type-C 调试输出（BFS_DBG_UART_BAUD 可覆盖） |
+| Serial8 (UART8) | PE0/PE1 | 4000000 | USB Type-C 调试/AnoCom 全遥测双向口（默认开遥测，DBG `usbtele on|off` 可切） |
 
 > ⚠️ Serial4 同时承载 DETA100 协议和 UBX GNSS 协议，上电先检测 DETA100，检测到则切换并注册 `handleDeta100`，否则保持内置 UBX 路径。Serial6 同时支持 MAVLink 和 AnoCom，按互斥使用。
 

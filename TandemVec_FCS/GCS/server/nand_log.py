@@ -13,9 +13,11 @@ import csv
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import queue
 import re
 import struct
 import time
+import zlib
 
 PAGE = 2048
 BLOCK = 64
@@ -35,6 +37,38 @@ def header(page: bytes):
     if not gen or not flight or n not in (21, 22) or not 24 < used <= PAGE or end > 1:
         raise ValueError('invalid UGL3 field count or length')
     return gen, flight, start, address, used, end, n
+
+
+def page_frames_ok(page: bytes) -> bool:
+    """逐帧核对页内 S/I/E 帧的边界、身份与 CRC（与 _samples 同口径）。"""
+    try:
+        _gen, flight, start, addr, used, end, n = header(page)
+    except ValueError:
+        return False
+    pos = 24
+    if addr % BLOCK == 0:
+        sf = page[pos:pos + 236]
+        if (used < pos + 236 or sf[:3] != b'\xaa\x55S' or not checked(sf) or
+                struct.unpack_from('<HI', sf, 3) != (flight & 0xffff, start)):
+            return False
+        pos += 236
+    closed = False
+    while pos < used:
+        if closed:
+            return False
+        kind = page[pos:pos + 3]
+        if kind not in (b'\xaa\x55I', b'\xaa\x55E'):
+            return False
+        size = 15 if kind[-1] == ord('E') else 11 + 4 * n
+        frame = page[pos:pos + size]
+        if pos + size > used or not checked(frame):
+            return False
+        if size == 15:
+            if struct.unpack_from('<H', frame, 3)[0] != (flight & 0xffff):
+                return False
+            closed = True
+        pos += size
+    return pos == used and bool(end) == closed
 
 
 def _samples(raw: Path, report: dict):
@@ -201,52 +235,216 @@ def read_index(port):
     """仅在确认已上锁且无待写数据后读取块索引。"""
     port.reset_input_buffer()
     enter_dbg(port)
-    info = request(port, 'health', b' uptime_s=')
-    if not re.search(rb'\[DBG\] veh=\w+ mode=\d+ unlock=0 uptime_s=', info):
+    disarmed_ok = False
+    for _ in range(4):
+        try:
+            info = request(port, 'health', b' uptime_s=') + _drain_quiet(port, 0.05, 0.4)
+        except (ValueError, RuntimeError, TimeoutError):
+            _drain_quiet(port, 0.05, 0.3)
+            continue
+        m = re.search(rb'\[DBG\] veh=\w+ mode=\d+ unlock=(\d+) uptime_s=', info)
+        if m:
+            if m.group(1) == b'1':
+                raise ValueError('disarmed status unavailable')
+            disarmed_ok = True
+            break
+        _drain_quiet(port, 0.05, 0.3)
+    if not disarmed_ok:
         raise ValueError('disarmed status unavailable')
-    state = request(port, 'flash stat', b'busy=NO')
-    if b'navPrint=1' in state:
-        raise ValueError('请先关闭 USB 导航周期打印（prof nav off）')
-    if b'ready=1' not in state:
+    ready_ok = False
+    for _ in range(4):
+        try:
+            state = request(port, 'flash stat', b'busy=NO') + _drain_quiet(port, 0.05, 0.4)
+        except (ValueError, RuntimeError, TimeoutError):
+            _drain_quiet(port, 0.05, 0.3)
+            continue
+        if b'navPrint=1' in state:
+            raise ValueError('请先关闭 USB 导航周期打印（prof nav off）')
+        mr, mb = re.search(rb'ready=(\d+)', state), re.search(rb'busy=(\w+)', state)
+        if mr and mb:
+            if mr.group(1) != b'1':
+                raise ValueError('UGL3 recorder unavailable')
+            ready_ok = True
+            break
+        _drain_quiet(port, 0.05, 0.3)
+    if not ready_ok:
         raise ValueError('UGL3 recorder unavailable')
     blocks = []
     for start in range(0, 1024, 32):
-        reply = request(port, f'flash index {start}', b'[DBG] index end')
-        for m in INDEX.finditer(reply):
+        text = None
+        for _ in range(4):
+            try:
+                # index end 是本条应答最后一行，含行尾一次收全，不再额外排空等待。
+                text = request(port, f'flash index {start}', b'[DBG] index end\r\n')
+            except (ValueError, RuntimeError, TimeoutError):
+                _drain_quiet(port, 0.05, 0.3)
+                continue
+            bad_line = any(b'block=' in ln and not INDEX.search(ln) for ln in text.splitlines())
+            if b'[DBG] index end' in text and not bad_line:
+                break
+            text = None
+            _drain_quiet(port, 0.05, 0.3)
+        if text is None:
+            raise ValueError(f'flash index {start} failed')
+        for m in INDEX.finditer(text):
             block, gen, flight, stamp = map(int, m.groups())
             blocks.append((flight, gen, block, stamp))
     return sorted(blocks)
 
 
-def download(port, blocks, raw: Path, progress=None):
-    """小批导出，只保存索引指定的页，断电留下的未收尾架次保留可读前缀。"""
+def _drain_quiet(port, quiet_s=0.06, max_s=0.5, keep=False) -> bytes:
+    """读到连续安静窗口为止，排空在途尾字节；兼容 pyserial 与 LinkHub 队列端口。
+
+    keep=True 时返回收集到的尾部字节（用于核对固件 export end 尾标），缓冲上限 4096 B。
+    """
+    out = bytearray()
+    deadline = time.monotonic() + max_s
+    last_rx = None
+    chunks = getattr(port, 'chunks', None)
+    if chunks is not None:
+        buf = getattr(port, 'buf', None)
+        if buf is not None and len(buf):
+            # _Port.read 切剩的字节比队列里未取的更早到达，先拼回保持时序
+            out.extend(buf)
+            buf.clear()
+        while time.monotonic() < deadline:
+            try:
+                data = chunks.get(timeout=quiet_s)
+            except queue.Empty:
+                if last_rx is None or time.monotonic() - last_rx >= quiet_s:
+                    break
+                continue
+            if data:
+                last_rx = time.monotonic()
+                if keep and len(out) < 4096:
+                    out.extend(data[:4096 - len(out)])
+        return bytes(out)
+    while time.monotonic() < deadline:
+        waiting = getattr(port, 'in_waiting', 0)
+        if waiting:
+            data = port.read(min(waiting, 4096))
+            if data:
+                last_rx = time.monotonic()
+                if keep and len(out) < 4096:
+                    out.extend(data[:4096 - len(out)])
+                continue
+        if last_rx is None or time.monotonic() - last_rx >= quiet_s:
+            break
+        time.sleep(0.005)
+    return bytes(out)
+
+
+def _read_exact(port, size: int, timeout_s: float) -> bytes:
+    out = bytearray()
+    deadline = time.monotonic() + timeout_s
+    old_timeout = getattr(port, 'timeout', None)
+    try:
+        while len(out) < size:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if old_timeout is not None:
+                port.timeout = min(float(old_timeout), remaining) if float(old_timeout) > 0 else remaining
+            try:
+                part = port.read(min(size - len(out), 65536))
+            except (RuntimeError, TimeoutError) as exc:
+                raise TimeoutError(f'read timeout at {len(out)}/{size}') from exc
+            if part:
+                out.extend(part)
+    finally:
+        if old_timeout is not None:
+            try:
+                port.timeout = old_timeout
+            except Exception:
+                pass
+    if len(out) != size:
+        raise TimeoutError(f'short read {len(out)}/{size}')
+    return bytes(out)
+
+
+def _recover_dbg(port) -> None:
+    """取消可能仍在发送的导出并重新确认进入 DBG。"""
+    try:
+        port.write(b'exit\n')
+    except Exception:
+        pass
+    _drain_quiet(port, quiet_s=0.08, max_s=0.5)
+    port.reset_input_buffer()
+    try:
+        enter_dbg(port)
+    except (RuntimeError, TimeoutError):
+        time.sleep(0.15)
+        port.reset_input_buffer()
+        enter_dbg(port)
+
+
+def _export_chunk(port, start: int, count: int, gen: int, flight: int,
+                  stamp: int, offset: int, retries: int):
+    """导出 start 起 count 页并整批验收；失败自动重进 DBG 重试。
+
+    返回 (有效页列表, 是否遇块内空页提前收尾, 是否遇架次结束帧 E)。
+    固件新版尾部若带 export end crc32=...，必须匹配 zlib.crc32（老固件仅有换行则按页/帧 CRC 验收）。
+    """
+    marker = f'export start={start} count={count}\r\n'.encode()
+    timeout_s = max(2.0, 4.0 * count * PAGE / 400000.0)
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            port.reset_input_buffer()
+            request(port, f'flash export {start} {count}', marker)
+            body = _read_exact(port, count * PAGE, timeout_s)
+            tail = _drain_quiet(port, quiet_s=0.05, max_s=0.35, keep=True)
+            m = re.search(rb'export end count=(\d+) crc32=([0-9A-Fa-f]+)', tail)
+            if m:
+                if int(m.group(1)) != count:
+                    raise ValueError(f'export end count mismatch at {start}')
+                if int(m.group(2), 16) != zlib.crc32(body):
+                    raise ValueError(f'export CRC32 mismatch at {start}')
+            valid_pages = []
+            stop_block = False
+            end_flight = False
+            for i in range(count):
+                pg = body[i * PAGE:(i + 1) * PAGE]
+                if pg == b'\xff' * PAGE:
+                    if i == 0 and offset == 0:
+                        raise ValueError(f'missing block header at {start}')
+                    stop_block = True
+                    break
+                fields = header(pg)
+                if fields[:4] != (gen, flight, stamp, start + i):
+                    raise ValueError(f'wrong page identity at {start + i}')
+                if not page_frames_ok(pg):
+                    raise ValueError(f'frame CRC/size error at page {start + i}')
+                valid_pages.append(pg)
+                if fields[5]:
+                    end_flight = True
+                    break
+            return valid_pages, stop_block, end_flight
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            last_err = exc
+            if attempt < retries:
+                _recover_dbg(port)
+    raise ValueError(f'flash export failed after {retries} attempts at page {start}: {last_err}')
+
+
+def download(port, blocks, raw: Path, progress=None, retries: int = 5):
+    """按 8 页小批下载，逐批做页+帧 CRC（及 CRC32 尾标）校验并重试；未收尾架次保留可读前缀。"""
     pages = 0
     with _staged(raw) as dest:
         for flight, gen, block, stamp in blocks:
             for offset in range(0, BLOCK, 8):
                 start = block * BLOCK + offset
-                request(port, f'flash export {start} 8', f'export start={start} count=8\r\n'.encode())
-                chunk = port.read(8 * PAGE)
-                if len(chunk) != 8 * PAGE:
-                    raise ValueError(f'short read at {start}')
-                for i in range(8):
-                    page = chunk[i*PAGE:(i+1)*PAGE]
-                    if page == b'\xff' * PAGE:
-                        if offset + i == 0:
-                            raise ValueError('missing block header')
-                        break
-                    fields = header(page)
-                    if fields[:4] != (gen, flight, stamp, start+i):
-                        raise ValueError(f'wrong page identity at {start+i}')
-                    dest.write(page)
+                valid_pages, stop_block, end_flight = _export_chunk(
+                    port, start, 8, gen, flight, stamp, offset, retries)
+                for pg in valid_pages:
+                    dest.write(pg)
                     pages += 1
                     if progress:
                         progress(pages, len(blocks) * BLOCK)
-                    if fields[5]:
-                        return
-                else:
-                    continue
-                break
+                if end_flight:
+                    return
+                if stop_block:
+                    break
 
 
 def main():

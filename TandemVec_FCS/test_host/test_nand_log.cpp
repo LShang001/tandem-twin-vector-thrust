@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <string>
 #include <vector>
 #include "W25N01GV_log.h"
 #include "W25N01GV_export.h"
@@ -41,6 +42,14 @@ struct TestPort {
   }
   void println() { bytes.push_back(13); bytes.push_back(10); }
 };
+static uint32_t refCrc32(const uint8_t *data, size_t n) {
+  uint32_t crc = 0xffffffffU;
+  for (size_t i = 0; i < n; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+  }
+  return crc ^ 0xffffffffU;
+}
 static void checkExport(W25N01GV &chip) {
   W25N01GVExport job;
   TestPort port;
@@ -52,8 +61,15 @@ static void checkExport(W25N01GV &chip) {
   assert(job.pending() && port.bytes.empty());
   port.freeBytes = 64;
   for (int i=0; job.pending() && i<150; ++i) tick();
-  assert(!job.pending() && port.bytes.size() == 4098);
+  assert(!job.pending() && port.bytes.size() > 4098);
   for (int i=0; i<2; ++i) assert(!memcmp(port.bytes.data() + i*2048, nand.at(128+i).data(), 2048));
+  {
+    char expected[80];
+    snprintf(expected, sizeof(expected), "\r\n[DBG] export end count=2 crc32=%08lX\r\n",
+             static_cast<unsigned long>(refCrc32(port.bytes.data(), 4096)));
+    const std::string tail(port.bytes.begin() + 4096, port.bytes.end());
+    assert(tail == expected);
+  }
   port.bytes.clear();
   assert(job.begin(128, 1)); tick(); tick(); readState = 0x20; tick();
   assert(!job.pending() && port.bytes.empty()); // ECC 不可纠正
