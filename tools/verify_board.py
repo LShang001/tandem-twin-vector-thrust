@@ -3,7 +3,7 @@
 """
 @file    verify_board.py
 @module  工具/实机烧录后自检（一键）
-@brief   对已连接的飞控板跑一组只读检查，按判据给出 PASS/FAIL
+@brief   对已上锁的飞控板核验机型、采样与实测 CPU 占空，按判据给出 PASS/FAIL
 @details 输入：串口名（如 COM6）、可选期望机型、--baud 串口波特率；
          处理：调用 GCS CLI 依次读 device / health / imu_rate / magcal，解析关键字段；
          输出：逐项 PASS/FAIL + 汇总退出码（0 全过，1 有失败）。
@@ -11,7 +11,7 @@
 @ref     docs/07-验证与确认/VER-010-实机烧录验证记录-2026-11-07.md
 @frame   N/A
 @units   见各项判据注释
-@note    ★ 仅在断动力的锁定台架使用。不写控制参数，vars watch 会改动 RAM 遥测订阅。
+@note    ★ 仅在断动力的锁定台架使用。不写控制参数。若任务统计关闭，短期开启并在 finally 恢复。vars watch 会改动 RAM 遥测订阅。
          ★ 从脚本位置定位 GCS 与固件头文件，需 pyserial 及 GCS 运行依赖。
          ★ IMU 速率用 `vars watch imu_rate`（非 DBG 路径）——用 tasks/health
            的数字会因 DBG 打印本身加剧丢拍而失真（AGENTS.md §调度统计口径）。
@@ -82,6 +82,35 @@ def cli(port: str, *args: str, timeout: int = 60, retries: int = 2) -> str:
 def check(name: str, ok: bool, detail: str, results: list) -> None:
     results.append((name, ok, detail))
     print(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+
+
+def board_cpu(port: str, health: str) -> tuple[float | None, str]:
+    """已有统计直接使用。仅在确认已上锁、健康快照明确标注关闭时采集短窗口。"""
+    match = re.search(r'\bcpu_permille=(\d+)\b', health)
+    if match:
+        return int(match[1]) / 10, '原有统计'
+    if ('loop 统计关闭' not in health or not re.search(r'\bunlock=0\b', health)
+            or 'stream=1' in health or 'failsafe=1' in health):
+        return None, '未确认上锁、统计状态或 CPU 读数'
+    # 查询和改变状态分开，避免覆盖其他操作者已有的分析窗口。
+    if not re.search(r'\bprof task=off\b', cli(port, 'dbg', 'prof')):
+        return None, '无法确认原始统计开关'
+    measured = None
+    detail = '未得到有效的统计窗口'
+    try:
+        enabled = cli(port, 'dbg', 'prof on', retries=0)
+        if '任务统计已开启' in enabled:
+            time.sleep(2.1)
+            fresh = cli(port, 'dbg', 'health')
+            result = re.search(r'\bcpu_permille=(\d+)\b[^\r\n]*\bwin_s=(\d+)\b', fresh)
+            if result and int(result[2]) >= 2 and re.search(r'\bunlock=0\b', fresh):
+                measured = int(result[1]) / 10
+                detail = f'临时采集 {result[2]} s'
+    finally:
+        cli(port, 'dbg', 'prof off')
+        if not re.search(r'\bprof task=off\b', cli(port, 'dbg', 'prof')):
+            measured, detail = None, '未确认恢复 prof off，请检查飞控'
+    return measured, detail
 
 
 def main() -> int:
@@ -206,9 +235,9 @@ def main() -> int:
     else:
         print(f"       [信息] SPSC ring：ring_drop={ring}（DBG 期间阻塞调度器导致，非飞行态问题）")
 
-    cpu_m = re.search(r"cpu_permille=(\d+)", out)
-    cpu = int(cpu_m.group(1)) / 10.0 if cpu_m else -1.0
-    check("CPU 占空", 0 <= cpu <= CPU_MAX_PCT, f"{cpu:.1f}%", results)
+    cpu, cpu_source = board_cpu(port, out)
+    check("CPU 占空", cpu is not None and 0 <= cpu <= CPU_MAX_PCT,
+          cpu_source if cpu is None else f"{cpu:.1f}%（{cpu_source}）", results)
 
     ekf_m = re.search(r"fake_origin=(\d+)", out)
     fake = ekf_m.group(1) if ekf_m else "?"

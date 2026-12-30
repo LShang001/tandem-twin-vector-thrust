@@ -31,3 +31,25 @@ def test_board_count_checked_independently_of_reply(tmp_path, monkeypatch, actua
 
     monkeypatch.setattr(subprocess, 'run', respond)
     assert main() == expected
+
+
+@pytest.mark.parametrize('window,restore,expected', [(4, True, 25.6),(0, True, None),(4, False, None)])
+def test_profiler_is_restored_after_temporary_measurement(monkeypatch, window, restore, expected):
+    cpu = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'verify_board.py'))['board_cpu']
+    calls = []
+    def command(port, kind, text, **kwargs):
+        calls.append(text)
+        if text == 'prof':
+            return '[DBG] prof task=off nav=off' if restore or len(calls)==1 else 'prof task=on'
+        if text == 'prof on':
+            return '[DBG] 任务统计已开启'
+        return f'[DBG] unlock=0 cpu_permille=256 max_pass_us=1750 win_s={window}'
+    monkeypatch.setitem(cpu.__globals__, 'cli', command)
+    monkeypatch.setattr(cpu.__globals__['time'], 'sleep', lambda seconds: None)
+    assert cpu('COM3', 'unlock=0 loop 统计关闭')[0] == expected
+    assert calls == ['prof', 'prof on', 'health', 'prof off', 'prof']
+    calls.clear()
+    assert cpu('COM3', 'unlock=1 loop 统计关闭')[0] is None
+    assert cpu('COM3', 'unlock=0 stream=1 loop 统计关闭')[0] is None
+    assert cpu('COM3', 'unlock=0 cpu_permille=300')[0] == 30
+    assert not calls
