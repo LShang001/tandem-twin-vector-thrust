@@ -142,7 +142,18 @@ def mission_constant(pattern: str) -> int:
     return int(match.group(1))
 
 
+def hil_monitor_bytes() -> int:
+    """0x86 是独立 USB 协议，不能以 AnoCom 解码器数量代替长度检查。"""
+    header = ROOT / 'TandemVec_FCS' / 'src' / 'hil_link.h'
+    match = re.search(r'kMonitorLength\s*=\s*(\d+)', header.read_text(encoding='utf-8'))
+    if not match:
+        raise ValueError('未找到 HIL 监控载荷长度')
+    return int(match.group(1))
+
+
 FACTS = [
+    {'name': 'HIL 监控载荷字节数', 'actual': hil_monitor_bytes,
+     'patterns': [r'HIL 监控帧载荷为 (\d+) 字节']},
     {
         'name': '局部返航段数上限',
         'actual': lambda: mission_constant(r'uint8_t via\[(\d+)\]'),
@@ -313,6 +324,8 @@ EXEMPT_DOC_PREFIXES = (
 # 已被实现或废弃的说法：出现在当前文档即报错。
 # 每条给「触发正则 + 原因 + 改法」。加新规则直接往列表里追加。
 RETIRED = [
+    (r"-DBFS_(?:MISSION|PILOT)_HIL_ONLY", "专用台架编译宏已退役",
+     "使用 CoaxialVTVL_ICM45686_Unified，在 LinkHub 选择台架启动模式"),
     (r"参数不持久化",
      "参数持久化 2026-12-05 已实现（param save/load/erase）",
      "改为「param save 写 Flash、上电自动加载」"),

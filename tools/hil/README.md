@@ -2,6 +2,50 @@
 
 在真实飞控板上跑真实固件，传感器数据由电脑模拟注入，执行器输出回读电脑形成闭环。
 
+## 共轴单镜像与 LinkHub 监控
+
+当前目标为 STM32H743、ICM-45686 共轴机。用 `pio run -e CoaxialVTVL_ICM45686_Unified` 编译。普通 `CoaxialVTVL_ICM45686` 保留为纯飞行回归构型。专用的旧 HIL 编译宏已退役。其他机型不能从运行中的飞行模式接收 HIL 注入。
+
+| 启动模式 | 惯导、磁、气压、GNSS | 遥控来源 | 物理 PWM 与点火 |
+|---|---|---|---|
+| 正常飞行 | 机载 | Serial1 | 受原有联锁控制 |
+| 自动 HIL | Serial8 | Serial8 脚本 | 软件禁用 |
+| 真遥控 HIL | Serial8 | Serial1 实际接收机 | 软件禁用 |
+
+**先拆除动力并断开舵机、点火负载。** 这是同一镜像中的软件隔离，外部失控、复位或程序错误仍有风险。断开负载后再执行下列步骤。
+
+1. 在连接 USB 的电脑运行 LinkHub。源码环境先执行 `py -3.12 TandemVec_FCS/GCS/linkhub/build_pilot_plant.py`。进入「飞行数字孪生 → HIL 台架」，选择 CH343 和设备序列号，读取当前模式。可选的远端训练机在启动服务前用 `LINKHUB_PILOT_SSH` 指定已登记的 SSH 别名、`LINKHUB_PILOT_DIR` 指定英文绝对目录。远端需 Python 3.13、pyserial、同版 `pilot_bench.py`、`mission_bench.py` 和 `coaxial_plant.dll`。以本机为默认，闭环始终运行在 USB 所在电脑。
+2. 飞控上锁、无失控保护、无录制和日志传输，真实接收机持续发来低油门和低档 CH5/6/8，保持至少 300 ms。失联保护填出的低值不作确认。选择下一次启动模式并由本机操作者确认复位。启动请求只用于一次受控软件复位，写入 RTC BKP8/9，启动立即清除并验回。BKP10 单独记录退出台架后需要真实低档确认。不要用一般 DBG、助手或另一条链路代替切换流程。
+3. 新启动身份回读通过后再开始仿真。自动模式默认静置，可选择起飞悬停降落或侧移。真遥控模式先等待导航收敛、低档就绪，CH5 才可虚拟解锁。两种模式都保留真实板端电压电流。自动 HIL 拒用实体接收机控制，真遥控 HIL 拒收电脑给出的通道和 CRSF 透传。
+4. 保持台架页打开，使用「遥测监控」「波形」「记录」打开同一服务的主工作台。姿态与位置取自飞控，`hil_truth_*` 取自六自由度模型，`hil_out1_pct` 至 `hil_out4_pct` 是虚拟输出，不能当作实测脉宽。`hil_rotor*` 和 `hil_roll_deg`、`hil_pitch_deg` 为模型实际响应。接收机无数据时不保持旧通道。原频 CSV 自动保存，手动 ULog 按飞控拍逐条存，手动 CSV 最快 50 Hz。监控中不占第二个串口，不向真实 UDP 设备发仿真数据。
+5. 「结束并上锁」停止注入，复核模式、物理输出调用计数和上锁状态。停止后仍是台架模式，可重新注入。结束没有确认时保持物理隔离。回到正常飞行需重新选模式并复位，意外重启同样默认正常飞行。检查真实传感器、真实 RC 和输出联锁后再按飞行前流程操作。
+
+### 监控协议
+
+Serial8 的 `AA 55 86` 使用小端载荷，末尾 CRC16 覆盖类型、长度和载荷，按高字节在前发送。HIL 监控帧载荷为 248 字节，含帧头和 CRC 共 254 字节。200 Hz 时下行约 50.8 kB/s，占 4 Mbaud 8N1 单向容量约 12.7%。发送端先查剩余空间，不轮询等串口。该频率是控制拍的板端快照频率，不能据此推断每个传感器都在 200 Hz 采样。
+
+| 载荷字节偏移 | 类型 | 内容 |
+|---|---|---|
+| 0–63 | `<II13fI` | 与 0x84 相同的板时、状态位、四通道输出、融合位置与姿态、GNSS 年龄、IMU 频率与缺样、上行丢弃 |
+| 64–103 | `<16HBBHI` | 16 路原始通道、就绪门、协议与保护位、帧龄、帧计数。帧龄 65535 为未知 |
+| 104–203 | `<25f` | 三轴比力、角速度 rad/s、磁场、气压高度、融合北东上速度、姿态与速度目标、三轴角加速度指令、油门百分比、实板电压电流 |
+| 204–207 | `<f` | 整数有效位，位 0 至 5 分别代表实板电源、导航初始化、注入磁场、气压、自动遥控、IMU |
+| 208–231 | `<6f` | 注入 GNSS 北东地速度、高度、定位类型、卫星数 |
+| 232–247 | `<2d` | 纬度、经度，单位度 |
+
+LinkHub 使用 `hil auto monitor` 或 `hil pilot monitor` 请求 0x86。协议兼容入口 `hil on` 仅用于自动台架旧 0x84 脚本，`hil pilot` 仅用于真遥控旧 0x85 脚本。两者都受已锁存的启动模式约束。下面的 0x81 链路说明和脚本用于历史记录与离线协议测试，不能用来切换当前真板模式。
+
+### 可重复的离线验收
+
+用 Git Bash 自仓库根构建真实双串口宿主程序。以下例子在 Windows 的新输出目录执行，测试不打开任何物理串口。浏览器测试依赖 Playwright 和本机 Edge。
+
+```bash
+BIN_DIR=../tmp/hil-check bash TandemVec_FCS/test_host/fw_sil/fullstack/build_and_run_main.sh --pilot-hil
+py -3.12 TandemVec_FCS/GCS/linkhub/build_pilot_plant.py
+py -3.12 tools/hil/check_unified_monitor.py tmp/hil-check/fs_pilot.exe tmp/linkhub-sil/coaxial_plant.dll --out tmp/hil-check/frames
+py -3.12 TandemVec_FCS/GCS/linkhub/tests/check_hil_monitor.py tmp/hil-check/frames
+```
+
 ## 与 SIL 的区别
 
 | | SIL（已有） | HIL（本台架） |
@@ -138,9 +182,9 @@ py -3.12 tools/hil/check_proto_parity.py
 
 固件侧：`TandemVec_FCS/src/hil_link.h`（协议与状态机）、`sensor_imu.cpp`（注入）、`communication.cpp`（下行帧 + `hil` 命令）、`state_data.h/cpp`（`g_hil_mode`）。
 
-## 用法
+## 旧版 0x81 工具用法
 
-**前提**：板子上电，USB Type-C 接到电脑（Serial8），飞控已烧录带 HIL 的固件。
+仅用于兼容旧格式的历史台架。当前版本从本文开头的 LinkHub 台架页操作。
 
 ```powershell
 # 1. 查串口
@@ -181,14 +225,14 @@ hil off     # 回 DBG 文本控制台
 
 - **导航 GNSS 来源**：内置 GNSS 模式下，HIL 只向导航交付 Serial8 注入的历元。UART4 继续解析以保留接收诊断，期间不向导航队列入队。每帧注入仅供导航消费一次，超过 500 ms 无新帧按 GNSS 失联处理；退出后等真实接收机的新历元恢复。DETA100 直出路径仍按上电选择工作。
 - **plant 默认用 fw_sil 同款**：`plant_dll.cpp` 直接编译固件的 `SilBody6Dof` 与 `computeWrench`，与 SIL 逐位同源；`--plant simple` 才用内置简化模型。5° 开环摆角在 1 秒内会把 0.7 kg / Ix=0.0021 的机体滚到 150° 以上，属真实物理响应，不是 plant 发散。
-- **台架覆盖**：共轴 STM32H743 已在锁定状态下验证 Serial8 注入、真实 CRSF 解析、停发断链、复链和退出再进入。共轴六自由度硬件闭环已单独验证返航。ELRS 空口与 Serial1 实接收、飞行验证仍待完成。见 [VER-014 台架记录](../../docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md)。
+- **台架覆盖**：共轴 STM32H743 已在锁定状态下验证 Serial8 注入、真实 CRSF 解析、停发断链、复链和退出再进入。共轴六自由度硬件闭环已单独验证返航。早期专用台架已记录真实 Serial1 输入。统一镜像的台架复位、发射机显示及实飞仍待验证。见 [VER-014 台架记录](../../docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md)。
 
-## 共轴任务 HIL（无输出专用镜像）
+## 共轴任务 HIL 的独立 UART6 脚本
 
-该构建仅用于拆除动力、断开电机与舵机的台架。开发机选择 `CoaxialVTVL_ICM45686` 并附加 `-DBFS_LINKHUB_MISSION -DBFS_MISSION_HIL_ONLY -DBFS_HEADING_AID_MODE=0`。不得用于飞行。编译后核对机型、镜像散列和 `health` 的 `PWM_DISABLED IGNITION_LOW` 标识。该镜像从上电开始屏蔽 PWM 与点火输出，不自动记录到 NAND，不走 Serial5 制导。常规任务镜像必须去掉台架宏，进入 HIL 时拒绝任务控制。
+选择统一镜像的自动 HIL 并确认输出禁用。以下为独立脚本，不能与 LinkHub 自带的训练进程同时占用同一个 USB。任务试验只在隔离台架进行，实验结束后复核启动模式和上锁状态。
 
 - 在仓库根用 `g++ -std=c++17 -O2 -static -shared -I TandemVec_FCS/include -I TandemVec_FCS/test_host/fw_sil tools/hil/coaxial_plant.cpp -o tmp/coaxial_plant.dll` 构建 Windows 动力学库。主机端需 Python 3.12 或更高和 pyserial。`py -3.12 -m unittest tools.tests.test_mission_bench` 检查模型、分片和结果判据。
-- `tools/hil/mission_bench.py` 必须显式传入 `--plant`、`--port`、`--serial` 与新的 `--output` 文件，先静止注入。只有已确认物理隔离的专用板才运行 `--closed`。调试口 Serial8 上行 IMU 1600 Hz（每批 2 帧）、GNSS 20 Hz、气压和遥控 50 Hz、磁场 100 Hz。新增 0x06 为机体 FRD 三轴磁场 3×f32 µT。0x84 下行 200 Hz，64 B 小端 `<II13fI` 依次为板时 µs、标志、限幅后虚拟 1–4 通道百分比、北东上位置、姿态、GNSS 年龄、IMU 频率与缺样时间、累计上行丢弃。按 [任务协议](../../TandemVec_FCS/docs/PROTOCOL-001-AnoCom官方通信协议.md) 从独立 UART6 端发航线，Serial8 不发飞行任务。
+- `tools/hil/mission_bench.py` 必须显式传入 `--plant`、`--port`、`--serial` 与新的 `--output` 文件，先静止注入。只有确认物理隔离且自动 HIL 已锁存才运行 `--closed`。调试口 Serial8 上行 IMU 1600 Hz（每批 2 帧）、GNSS 20 Hz、气压和遥控 50 Hz、磁场 100 Hz。新增 0x06 为机体 FRD 三轴磁场 3×f32 µT。0x84 下行 200 Hz，64 B 小端 `<II13fI` 依次为板时 µs、标志、限幅后虚拟 1–4 通道百分比、北东上位置、姿态、GNSS 年龄、IMU 频率与缺样时间、累计上行丢弃。按 [任务协议](../../TandemVec_FCS/docs/PROTOCOL-001-AnoCom官方通信协议.md) 从独立 UART6 端发航线，Serial8 不发飞行任务。
 - 可用 `--yaw-deg 90` 令虚拟机头朝东，机体姿态仅经传感器体现。从零速起始，按实板反馈推算旋翼和舵机动态、六自由度和传感器。脚本打印 `READY_FOR_UART6` 后 16 s 内从 LinkHub 任务页进入并发送带结束返航的实验航线。`--noisy` 加入可复现的假设噪声、偏置和振动。`--fault` 与 `--fault-at` 以本次任务实际启动为基准，故障要在已进入返程后出现，心跳断流需由 UART6 端主动停止。`--seconds` 是整个试验时限。台架入口非飞行操作授权，不允许加载未知来源的 DLL。
 - 用 `phase`、`rtl`、`reason` 和 `true_n_m/true_e_m` 核实返程与终态。末端真实位置误差按地面真值检查，不能用授权点代替。故障早于返程、无真实执行段、连续丢帧、注入丢弃或末态不符均保留记录并报错。退出必须确认重新锁定、HIL OFF、无注入卫星残留和物理传感器恢复。试验结束后恢复正常任务镜像并核对两个 Flash 分区。任何单项通过均不表示适航。
 
