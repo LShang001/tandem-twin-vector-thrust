@@ -4,7 +4,8 @@
 import {$,state,onTick,linkHealth,funcAge,setText,toast,requestResize} from './core.js';
 
 const metrics={
-  // 主高度：融合高度有真实原点时优先展示 alt_fu_m；无 GNSS 未锚定但气压有效时改展示气压高度并改标题；
+  // 主高度：融合相对高度有效（alt_sta bit1，真实原点或假原点气压相对融合就绪）时展示 alt_fu_m；
+  // 融合相对高度未就绪但气压新鲜有效时改展示气压高度并改标题；
   // 两者均无效（如气压计离线）返回 null 显示“—/缺测”，不把 0.0 当正常高度。旧数据无 alt_sta 时保持原行为。
   height:['融合高度','m',5,h=>{
     const s=h.alt_sta;
