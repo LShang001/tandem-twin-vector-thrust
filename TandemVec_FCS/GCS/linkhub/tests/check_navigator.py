@@ -51,7 +51,7 @@ def measure(page, touch, offline):
     }''')
     assert not result['outside'] and result['overflow'] <= 1 and not result['covered'], result
     assert not result['overlap'] and max(result['tiles']) <= 1, result
-    assert result['count'] == (5 if touch else 0), result
+    assert result['count'] == (6 if touch else 0), result
     if touch:
         assert min(result['size'] + result['controls']) >= 39.5, result
     if offline:

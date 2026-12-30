@@ -673,6 +673,8 @@ export async function renderWorkbench(container, page, opts = {}) {
     });
   };
   active.set(container, cleanup);
+  // 首个异步面板加载期间就可能切页。提前交给路由清理，防止旧卡片追加到新页面。
+  if (container === document.getElementById('content') && state.view === page) state.viewCleanup = cleanup;
   applyGrid();
   for (const it of items) {
     if (done) break;

@@ -360,6 +360,35 @@ def api_telemetry():
             'ages': active.ages(stamp) if active else {}}
 
 
+@app.get('/api/packets')
+def api_packets(watch: str = '[]'):
+    link = _display()
+    if not link or 'monitor' not in link.modules:
+        return _err('监控模块未启用', 409)
+    selected = {}
+    try:
+        if len(watch) > 4096:
+            raise ValueError
+        pairs = json.loads(watch)
+        if not isinstance(pairs, list) or len(pairs) > 8:
+            raise ValueError
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(x, str) for x in pair):
+                raise ValueError
+            selected.setdefault(pair[0], set()).add(pair[1])
+    except (ValueError, RecursionError):
+        return _err('波形选择无效，一次最多查看 8 个字段')
+    return JSONResponse({'ok': True, **link.packet_snapshot(selected)}, headers={'Cache-Control':'no-store'})
+
+
+@app.post('/api/packets/clear')
+def api_clear_packets(body: dict):
+    link = _display()
+    if not link or not link.clear_packets(body.get('generation')):
+        return _err('接收来源已切换，请刷新后重试', 409)
+    return {'ok': True}
+
+
 @app.get('/api/functions')
 def api_functions():
     return {'ok': True, 'functions': _display().functions() if core else {}}

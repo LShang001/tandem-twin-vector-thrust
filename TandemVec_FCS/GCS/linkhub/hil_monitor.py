@@ -98,6 +98,7 @@ class HilMonitor(LinkCore):
             with self._lock:
                 self._arrival = time.monotonic()
                 self._last_stamp = row[0]
+                self._packets.put('HIL:86', self._arrival, {k:v for part in groups.values() for k,v in part.items()}, '台架监控 · 0x86')
                 self._latest = groups
                 self._func_rx = {code: stamp for code in groups}
                 self._last_rx_ms = stamp * 1000

@@ -35,6 +35,7 @@ import anocom  # noqa: E402
 
 from .mavlink_input import AnoTelemetry, MavlinkStream, PROTOCOLS
 from .recording import Recording
+from .packets import PacketCache, expand
 from .replay import Timeline, check_speed
 
 try:
@@ -132,6 +133,7 @@ class LinkCore:
         self.board_progress = {'phase': 'idle'}
 
         # 统计
+        self._packets = PacketCache()
         self._bytes_total = 0
         self._uplink_blocked = 0
         self._frames_total = 0
@@ -229,6 +231,7 @@ class LinkCore:
         self._tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._tx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 
+        self._packets = PacketCache()
         self._stop.clear()
         self._started_at = time.time()
         self._threads = [
@@ -300,6 +303,8 @@ class LinkCore:
                     self._mav_convert = AnoTelemetry()
                 with self._lock:
                     self._mav_pending.clear()
+                    if self._replay is None:
+                        self._packets = PacketCache()
                     self._latest.clear()
                     self._func_rx.clear()
                 pending.clear()
@@ -364,6 +369,11 @@ class LinkCore:
             now_s = time.time()
             with self._lock:
                 self._bad_total += bad
+                if 'monitor' in self.modules and self._replay is None:
+                    self._packets.bad += bad
+                    received = time.monotonic()
+                    for raw in frames:
+                        self._packets.ano(raw, received)
                 self._bytes_total += len(chunk)
                 self._frames_total += len(frames)
                 if frames:
@@ -620,6 +630,11 @@ class LinkCore:
         with self._lock:
             self._bytes_total += len(chunk)
             self._bad_total += self._mav_input.bad - invalid
+            if 'monitor' in self.modules and self._replay is None:
+                self._packets.bad += self._mav_input.bad - invalid
+                received = time.monotonic()
+                for msg in messages:
+                    self._packets.mav(msg, received)
             self._frames_total += len(messages)
             if messages:
                 self._last_rx_ms = stamp * 1000
@@ -707,6 +722,25 @@ class LinkCore:
                     rec.submit(f.func, f.payload if f.func == anocom.FUNC_ACTUATOR_OUT else dec)
                 elif rec.format == 'csv':
                     self._write_record(now)
+
+    def packet_snapshot(self, watch):
+        with self._lock:
+            replay = self._replay is not None
+            hil = self.protocol.startswith('hil-') and not replay
+            snapshot = self._packets.capture(watch, 350 if hil else 2000)
+            snapshot.update(source='replay' if replay else self.protocol, port='' if replay else self.port,
+                            mode=self._mode, running=self.running or replay,
+                            paused=bool(replay and (self._replay.paused or self._replay.exited)))
+        return expand(snapshot, watch)
+
+    def clear_packets(self, generation):
+        # 只重置本页的接收统计与原帧。换源后到达的旧请求不得清空新链路。
+        with self._lock:
+            if generation != self._packets.generation:
+                return False
+            previous, self._packets = self._packets, PacketCache()
+        del previous
+        return True
 
     # ---------- 时序缓冲 ----------
     def _record_hist(self, dec: dict, ts: float | None = None, func: int = 0,
@@ -957,6 +991,8 @@ class LinkCore:
             self._history.clear()
             self._reset_wave_locked()
             self._replay = timeline
+            self._packets = PacketCache()
+            self._packets.put(f'LOG:{timeline.layout_index[index]}', time.monotonic(), timeline.row(index), '回放记录')
             self._replay_snap = snapshot
             timeline.index = index
         timeline.reanchor()
@@ -1002,6 +1038,7 @@ class LinkCore:
                     raise RuntimeError('回放已切换，请刷新后重试')
                 with self._lock:
                     if self._replay is not None:
+                        self._packets = PacketCache()
                         self._hist.clear()
                         self._history.clear()
                         self._reset_wave_locked()
@@ -1043,6 +1080,7 @@ class LinkCore:
                     row = timeline.row(index)
                     self._record_hist(row, ts=row['t_ms'] / 1000, func=-1, replay_source=timeline)
                     with self._lock:
+                        self._packets.put(f'LOG:{timeline.layout_index[index]}', time.monotonic(), row, '回放记录')
                         if timeline.multi:
                             self._replay_snap.update(row)
                         else:
@@ -1067,6 +1105,7 @@ class LinkCore:
         # 关闭 monitor 时清空解码态，避免界面显示冻结的旧数据
         if 'monitor' not in self.modules:
             with self._lock:
+                self._packets = PacketCache()
                 self._latest.clear()
                 self._func_rx.clear()
                 self._hist.clear()

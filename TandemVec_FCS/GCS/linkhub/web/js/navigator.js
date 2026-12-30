@@ -8,6 +8,8 @@ const shortcuts = [
     'M3 4h7v9H3zM14 4h7v5h-7zM3 17h7v3H3zM14 13h7v7h-7z'],
   ['telemetry', '波形', '遥测波形', '#nav [data-id="telemetry"]',
     'M2 12h5l3-9 4 18 3-9h5'],
+  ['packets', '数据包', '原始数据包', '#nav [data-id="packets"]',
+    'M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1m4-10h5m-5 10h5'],
   ['arrange', '布局', '自动布局', '#workbenchTools [data-act="arrange"]',
     'M4 4h6v6H4zM4 14h6v6H4zM14 14h6v6h-6zM17 3v8m-4-4h8'],
   ['compare', '对照', '专注对照', '#compareOpen',

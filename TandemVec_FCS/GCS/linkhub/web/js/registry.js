@@ -23,6 +23,8 @@ const defs = [
   { id: 'oxygen', name: '氧压 · 液体火箭', group: '液体火箭', need: 'monitor', w: 4, h: 1.4, mod: './widgets/oxygen.js' },
   { id: 'trend', name: '飞行趋势', group: '监控', need: 'monitor', w: 5, h: 3, mod: './widgets/trend.js' },
   { id: 'link', name: '链路状态', group: '监控', need: null, w: 3, h: 2, mod: './widgets/link.js' },
+  { id: 'packet-values', name: '数据包数值', group: '监控', need: 'monitor', w: 5, h: 2, mod: './widgets/packet-values.js' },
+  { id: 'packet-waves', name: '数据包波形', group: '监控', need: 'monitor', w: 6, h: 3, mod: './widgets/packet-waves.js' },
   { id: 'funcs', name: '帧类型分布', group: '监控', need: 'monitor', w: 3, h: 2, mod: './widgets/funcs.js' },
   { id: 'alarm', name: '报警', group: '监控', need: 'alarm', w: 3, h: 2, mod: './widgets/alarm.js' },
   { id: 'params', name: '参数读写', group: '配置', need: 'params', w: 12, h: 4, mod: './widgets/params.js' },

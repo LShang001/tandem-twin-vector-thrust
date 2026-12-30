@@ -573,6 +573,7 @@ export function currentTheme() {
 export const VIEWS = [
   { id: 'overview', name: '总览', group: '监控', need: 'monitor', icon: 'M3 12l9-9 9 9M5 10v10h14V10' },
   { id: 'telemetry', name: '遥测波形', group: '监控', need: 'monitor', icon: 'M3 12h4l3-8 4 16 3-8h4' },
+  { id: 'packets', name: '原始数据包', group: '监控', need: 'monitor', icon: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1m4-10h5m-5 10h5' },
   { id: 'mission', name: '任务飞行', group: '监控', need: 'monitor', icon: 'M4 20l4-14 12 6-16 8M8 6a2 2 0 1 0 0-4 2 2 0 1 0 0 4M20 12v-6l-4 1' },
   { id: 'params', name: '参数', group: '配置', need: 'params', icon: 'M12 8a4 4 0 100 8 4 4 0 000-8zM4 12h2m12 0h2M12 4v2m0 12v2' },
   { id: 'calib', name: '传感器校准', group: '配置', need: 'calib', icon: 'M12 3v18M3 12h18M6 6l12 12M18 6L6 18' },
@@ -607,6 +608,7 @@ export async function showView(id) {
   }
   state.view = id;
   content.className = 'content';
+  content.setAttribute('aria-label', def.name);
   // 清掉上一页工作台写入的细网格列宽，加载提示和报错按单列铺满
   content.style.removeProperty('grid-template-columns');
   content.style.removeProperty('grid-auto-rows');

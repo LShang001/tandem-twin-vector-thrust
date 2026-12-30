@@ -37,6 +37,8 @@ HTTP_POLICY = {
     '/api/mavlink/restart': ('pi_confirmed', 'restart_mavlink'),
     '/api/status': ('pi_readonly', 'link_status'),
     '/api/telemetry': ('pi_readonly', 'telemetry'),
+    '/api/packets': ('panel_action', '原始数据包按来源显示，仅供人工查看'),
+    '/api/packets/clear': ('panel_action', '清空数据包接收缓存'),
     '/api/functions': ('pi_readonly', 'frame_status'),
     '/api/history': ('pi_readonly', 'channel_stats(source=current) / channels'),
     '/api/discover': ('pi_readonly', 'serial_candidates（仅枚举候选，不主动写帧探测）'),
@@ -189,7 +191,8 @@ DBG_POLICY = {
 
 VIEW_WIDGETS = {
     'overview': ('monitor', ['pfd', 'attitude', 'flightstate', 'position', 'gnss', 'power', 'oxygen', 'map', 'trail3d', 'trend']),
-    'telemetry': ('monitor', ['trend', 'imu', 'actuator', 'rc', 'target', 'velvec', 'link', 'funcs']),
+    'packets': ('monitor', []),
+    'telemetry': ('monitor', ['packet-values', 'packet-waves', 'trend', 'imu', 'actuator', 'rc', 'target', 'velvec', 'link', 'funcs']),
     'analysis': ('analysis', ['spectrum', 'stats', 'step']),
     'params': ('params', ['params']),
     'calib': ('calib', ['calib']),
