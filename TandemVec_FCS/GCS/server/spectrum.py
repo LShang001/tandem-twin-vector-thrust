@@ -42,8 +42,14 @@ def estimate_fs(series: Series) -> float | None:
     """
     if len(series) < 3:
         return None
-    diffs = [series[i][0] - series[i - 1][0] for i in range(1, len(series))]
-    diffs = [d for d in diffs if d > 0]
+    diffs = []
+    previous = series[0][0]
+    for i in range(1, len(series)):
+        timestamp = series[i][0]
+        delta = timestamp - previous
+        if delta > 0:
+            diffs.append(delta)
+        previous = timestamp
     if not diffs:
         return None
     diffs.sort()

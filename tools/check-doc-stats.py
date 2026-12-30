@@ -438,33 +438,28 @@ def check_retired() -> list[str]:
     return problems
 
 
-def main() -> int:
-    print("=" * 72)
-    print("文档统计数字一致性（单一事实源守卫）")
-    print("=" * 72)
-
-    problems: list[str] = []
-    for fact in FACTS:
-        actual = fact["actual"]()
-        if actual < 0:
-            print(f"[SKIP] {fact['name']}：无法实测（工具缺失或文件不存在）")
+def _scan_facts(problems: list[str]) -> None:
+    """一次遍历文档，按规则收集错误，再按原先顺序输出。"""
+    actuals = [fact["actual"]() for fact in FACTS]
+    hits = [0] * len(FACTS)
+    issues: list[list[str]] = [[] for _ in FACTS]
+    active = [(i, f, a) for i, (f, a) in enumerate(zip(FACTS, actuals)) if a >= 0]
+    for md in iter_markdown():
+        try:
+            text = md.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             continue
-        hits = 0
-        for md in iter_markdown():
-            try:
-                text = md.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+        # ★ 2026-11-10：按行扫而不是全文扫，并跳过「历史跑批表」的行。
+        #   那些行记的是**当时**的实测数字（如「2026-11-08 九跑 22/22」），
+        #   守卫项数后来变了，但历史记录本身是事实，不该被改成今天的值。
+        #   之前全文扫导致历史表一直误报，逼着人去改历史记录——那是错的。
+        for line in text.splitlines():
+            if _is_history_line(line):
                 continue
-            # ★ 2026-11-10：按行扫而不是全文扫，并跳过「历史跑批表」的行。
-            #   那些行记的是**当时**的实测数字（如「2026-11-08 九跑 22/22」），
-            #   守卫项数后来变了，但历史记录本身是事实，不该被改成今天的值。
-            #   之前全文扫导致历史表一直误报，逼着人去改历史记录——那是错的。
-            for line in text.splitlines():
-                if _is_history_line(line):
-                    continue
+            for index, fact, actual in active:
                 for pat in fact["patterns"]:
                     for m in re.finditer(pat, line):
-                        hits += 1
+                        hits[index] += 1
                         # ★ 2026-11-08：支持 group 参数（N/M 这类只想核对分母的写法）
                         try:
                             got = int(m.group(fact.get("group", 1)))
@@ -472,11 +467,24 @@ def main() -> int:
                             continue
                         if got != actual:
                             rel = md.relative_to(ROOT)
-                            problems.append(
+                            issues[index].append(
                                 f"{fact['name']}：{rel} 写 {got}，实测 {actual}"
                             )
-        print(f"[实测] {fact['name']} = {actual}（文档命中 {hits} 处）")
+    for index, (fact, actual) in enumerate(zip(FACTS, actuals)):
+        if actual < 0:
+            print(f"[SKIP] {fact['name']}：无法实测（工具缺失或文件不存在）")
+            continue
+        problems.extend(issues[index])
+        print(f"[实测] {fact['name']} = {actual}（文档命中 {hits[index]} 处）")
 
+
+def main() -> int:
+    print("=" * 72)
+    print("文档统计数字一致性（单一事实源守卫）")
+    print("=" * 72)
+
+    problems: list[str] = []
+    _scan_facts(problems)
     problems.extend(check_env_refs())
     problems.extend(check_retired())
 
