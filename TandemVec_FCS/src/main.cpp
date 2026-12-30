@@ -469,6 +469,10 @@ void setup()
     uint16_t savedCount = 0;
     if (paramstore::storeLoad(savedParams, &savedCount) && savedCount == anoParamCount())
     {
+#ifdef BFS_COAXIAL_VTVL
+      if (anoMigrateCoaxEscRange(savedParams, savedCount))
+        Serial.println(F("[PARAM] coax ESC 800-2200 us (RAM only)"));
+#endif
       for (uint16_t i = 0; i < savedCount; ++i)
       {
         (void)anoParamWriteFloat(i, savedParams[i]);

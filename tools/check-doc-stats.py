@@ -160,7 +160,20 @@ def s05_bytes(key: str) -> int:
     return int(match.group(1))
 
 
+def coax_esc_us(endpoint: str) -> int:
+    """按共轴电调标定端点检查文档，避免把通用舵机量程套用到电机。"""
+    header = ROOT / 'TandemVec_FCS' / 'include' / 'FlightCtrlParams.h'
+    match = re.search(rf'float motor_{endpoint}_us\s*=\s*(\d+)\.0f;', header.read_text(encoding='utf-8'))
+    if not match:
+        raise ValueError(f'未找到共轴电调行程 {endpoint}')
+    return int(match.group(1))
+
+
 FACTS = [
+    {'name': '共轴电调最小脉宽', 'actual': lambda: coax_esc_us('min'),
+     'patterns': [r'默认电调行程 \*\*(\d+)–\d+ µs\*\*']},
+    {'name': '共轴电调最大脉宽', 'actual': lambda: coax_esc_us('max'),
+     'patterns': [r'默认电调行程 \*\*\d+–(\d+) µs\*\*']},
     {'name': 'S05 状态帧长度', 'actual': lambda: s05_bytes('kStateBytes'),
      'patterns': [r'S05 状态帧长度为 (\d+) 字节']},
     {'name': 'S05 扩展帧长度', 'actual': lambda: s05_bytes('kNavBytes'),

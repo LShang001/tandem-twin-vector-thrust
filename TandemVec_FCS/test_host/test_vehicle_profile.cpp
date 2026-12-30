@@ -193,7 +193,22 @@ int main()
               std::fabs(out.commands[3].value - 50.0f) < 1e-2f,
           "P6 零差速双电机 50%");
 
+    CHECK(cal.motor_min_us == 800.f && cal.motor_max_us == 2200.f, "共轴标定端点");
+    for (int i=0;i<=100;++i) {
+        CHECK(std::fabs(bfs::coaxMotorPulseUs(float(i),cal)-(800.f + 14.f*i)) < .001f,
+              "共轴电机脉宽每 1% 递增 14 µs");
+    }
+    CHECK(bfs::coaxMotorPulseUs(-1.f,cal)==800.f && bfs::coaxMotorPulseUs(101.f,cal)==2200.f &&
+          bfs::coaxMotorPulseUs(NAN,cal)==800.f, "越界和非数保护");
+    auto invalid=cal;
+    invalid.motor_min_us=2200.f;
+    CHECK(bfs::coaxMotorPulseUs(50.f,invalid)==800.f,"反向行程停机");
     in.yaw_diff_us = 600.0f;
+    const auto middle=bfs::mapCoaxialVtvOutputs(in,cal);
+    CHECK(std::fabs(bfs::coaxMotorPulseUs(middle.commands[2].value,cal)-900.f)<.001f &&
+          std::fabs(bfs::coaxMotorPulseUs(middle.commands[3].value,cal)-2100.f)<.001f,
+          "原饱和工况在 1400 µs 行程内保留真实差速");
+    in.yaw_diff_us = 900.0f;
     const bfs::OutputCommandSet yaw_out = bfs::mapCoaxialVtvOutputs(in, cal);
     CHECK(std::fabs(yaw_out.commands[2].value - 0.0f) < 1e-2f &&
               std::fabs(yaw_out.commands[3].value - 100.0f) < 1e-2f,

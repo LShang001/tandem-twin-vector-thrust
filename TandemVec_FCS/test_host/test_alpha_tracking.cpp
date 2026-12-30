@@ -88,8 +88,9 @@ void plantBodyMoment(const CoaxialAllocatorParams &p,
     const float m1_pct = (out.motor1_us - p.motor_min_us) / span * 100.0f;
     const float m2_pct = (out.motor2_us - p.motor_min_us) / span * 100.0f;
     const float thrust = 0.5f * (m1_pct + m2_pct) * 0.01f * p.max_total_thrust_n;
-    const float diff = (m1_pct - m2_pct) * 0.01f;
-    const float w_mx = p.yaw_moment_nm_per_us * 500.0f * diff;
+    // yaw 力矩按实际 µs 差计算：k_yaw 定义为 N·m/µs，与 PWM 量程无关；
+    // 旧写法 500·(m1_pct−m2_pct)·0.01 只在 span=1000µs 时数值巧合成立。
+    const float w_mx = p.yaw_moment_nm_per_us * 0.5f * (out.motor1_us - out.motor2_us);
     const float w_my = p.lever_m * thrust * std::sin(out.servo_pitch_deg * kDeg2Rad);
     const float w_mz = -p.lever_m * thrust * std::sin(out.servo_roll_deg * kDeg2Rad);
     m_body[0] = -w_mz;

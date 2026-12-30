@@ -59,6 +59,28 @@ int main()
 
   g_is_unlocked = false;
   failsafe_in_flight = false;
+  const int16_t lo = anoParamIdByName("coax.motor_min_us");
+  const int16_t hi = anoParamIdByName("coax.motor_max_us");
+  if (lo<0 || hi<0) return 2;
+  float saved[ANO_PARAMS_COUNT]{};
+  saved[lo]=1000.f; saved[hi]=2000.f; saved[id]=3.25f;
+  check(!anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT-1), "条数不匹配不迁移");
+  check(anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT) && saved[lo]==800.f &&
+        saved[hi]==2200.f && saved[id]==3.25f, "只迁移旧 1000/2000 端点");
+  check(!anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT), "重复加载新端点不变");
+  saved[lo]=850.f; saved[hi]=2150.f;
+  check(!anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT) && saved[lo]==850.f &&
+        saved[hi]==2150.f, "非默认合法标定保留");
+  saved[hi]=NAN;
+  check(anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT) && saved[lo]==800.f &&
+        saved[hi]==2200.f, "损坏端点成对回退");
+  check(!anoParamWriteFloat(lo,799.f) && !anoParamWriteFloat(hi,2201.f) &&
+        !anoParamWriteFloat(lo,2200.f), "拒绝超出标定范围或反向端点");
+  uint8_t invalid[6]; float high=2300.f;
+  std::memcpy(invalid,&hi,2); std::memcpy(invalid+2,&high,4);
+  anoParamsHandleRx(ano, ANO_FUNC_PARAM_WRITE_READ, invalid, sizeof(invalid));
+  check(kFlightCtrlParams.coax.motor_max_us==2200.f && kFlightCtrlParams.coax.motor_min_us==800.f,
+        "0xE1 不允许越过电调量程");
   uint8_t w1[6];
   std::memcpy(w1, &id, 2);
   const float target = 3.75f;

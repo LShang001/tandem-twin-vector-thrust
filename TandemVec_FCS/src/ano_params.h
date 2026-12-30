@@ -72,6 +72,9 @@ bool anoParamReadFloat(uint16_t id, float *out);
 // 写参数值（统一 float；写后 applyFlightCtrlParams；无效 ID/类型不匹配返回 false）
 bool anoParamWriteFloat(uint16_t id, float value);
 
+/// 校验成功后、逐项应用前处理一整对共轴行程。只改加载副本，不擦写 Flash。
+bool anoMigrateCoaxEscRange(float *values, uint16_t count);
+
 /**
  * @brief 按线上名反查参数 ID（供 fw_algo 直调库与 MAVLink 桥按名寻址）
  * @param name 线上参数名（与注册表逐字一致，区分大小写）

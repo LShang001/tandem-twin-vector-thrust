@@ -68,8 +68,9 @@ struct PidTuneParams
  * @note  仅 BFS_COAXIAL_VTVL 编译分支消费，但结构体放本文件以复用同一参数事实源：
  *        `ctrl` = DirectTvcRate 控制律 18 项（字段/默认值见 CoaxialVtvControl.h），
  *        其余 = 原 flight_control.cpp 共轴分支内的物理/输出常量。
- *        ★ 默认值逐位不变：test_host/test_coax_params.cpp 逐字段比对旧常量位型；
- *        PWM 范围/舵机半行程/修正角限幅/增益默认值均属安全关键项，不得改值。
+ *        ★ 默认值由 static_assert 与 test_host/test_coax_params.cpp 锁定位型；
+ *        舵机半行程/修正角限幅/增益默认值属安全关键项，不得擅改。
+ *        2026-12-30 按电调行程校准把电机 PWM 默认量程改为 800–2200 µs（原 1000–2000）。
  */
 struct CoaxialCtrlParams
 {
@@ -77,8 +78,8 @@ struct CoaxialCtrlParams
     float mass_kg = 0.84f;           // 等效质量 [kg]（推力分配用，MODEL-DEFAULT 未标定）
     float max_total_thrust_n = 14.0f;// 最大总推力 [N]（推力分配用，MODEL-DEFAULT 未标定）
     float servo_half_angle_deg = 15.0f; // 舵机半行程角 [deg]（输出标定）
-    float motor_min_us = 1000.0f;    // 电机最小 PWM [µs]
-    float motor_max_us = 2000.0f;    // 电机最大 PWM [µs]
+    float motor_min_us = 800.0f;     // 电机最小 PWM [µs]（2026-12-30 电调行程校准 800–2200）
+    float motor_max_us = 2200.0f;    // 电机最大 PWM [µs]
     float attitude_limit_deg = 90.0f;// 姿态安全限幅 [deg]（仅非手动模式超限锁输出）
     float dt_s = 0.005f;             // 共轴控制周期 [s]（200Hz）
 
@@ -291,8 +292,8 @@ static_assert(kSingleEdf4VaneHwParamsDefaults.attitude_limit_deg == 120.0f,
 static_assert(CoaxialCtrlParams{}.mass_kg == 0.84f, "共轴质量默认值必须保持 0.84kg");
 static_assert(CoaxialCtrlParams{}.max_total_thrust_n == 14.0f, "共轴最大推力默认值必须保持 14N");
 static_assert(CoaxialCtrlParams{}.servo_half_angle_deg == 15.0f, "共轴舵机半行程默认值必须保持 15deg");
-static_assert(CoaxialCtrlParams{}.motor_min_us == 1000.0f, "共轴电机最小 PWM 默认值必须保持 1000us");
-static_assert(CoaxialCtrlParams{}.motor_max_us == 2000.0f, "共轴电机最大 PWM 默认值必须保持 2000us");
+static_assert(CoaxialCtrlParams{}.motor_min_us == 800.0f, "共轴电机最小 PWM 默认值必须保持 800us（电调行程 800–2200）");
+static_assert(CoaxialCtrlParams{}.motor_max_us == 2200.0f, "共轴电机最大 PWM 默认值必须保持 2200us（电调行程 800–2200）");
 static_assert(CoaxialCtrlParams{}.attitude_limit_deg == 90.0f, "共轴姿态安全限幅默认值必须保持 90deg（手动模式旁路）");
 static_assert(CoaxialCtrlParams{}.dt_s == 0.005f, "共轴控制周期默认值必须保持 5ms");
 static_assert(CoaxialCtrlParams{}.ctrl.max_correction_deg == 10.0f, "共轴修正角限幅默认值必须保持 10deg");

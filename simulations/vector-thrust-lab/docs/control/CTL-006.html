@@ -215,7 +215,7 @@ kp/ki/out_max/int_limit 四项，否则差速输出会成倍突变。</li>
 指令在可达包线内；</li>
 <li>出口层：最终下发前按执行机构量纲硬夹——舵机
 <code>±max_correction_deg</code>（10°）、 差速
-<code>±max_yaw_diff_us</code>（180 µs），电机 1000–2000 µs
+<code>±max_yaw_diff_us</code>（180 µs），电机默认 800–2200 µs
 由映射层钳位；</li>
 <li>越界写
 <code>coax_alloc_sat</code>（<code>kSatTvcRoll/Pitch/YawDiff/MotorClamp</code>），遥测
@@ -551,5 +551,5 @@ N·m/µs 系反推值，飞行前仍建议台架辨识惯量与推力并做系�
 <code>PowerAllocation.h</code>，并用网格证明与拆分前逐位一致；<code>GuidanceCommand/AttitudeSetpoint</code>
 结构体尚未替换现有函数签名，属于"函数已收口、类型未收口"的中间态。</li>
 </ul>
-<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-006-控制机型解耦契约与分配器.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-12 11:37</footer></article></body>
+<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-006-控制机型解耦契约与分配器.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 18:51</footer></article></body>
 </html>

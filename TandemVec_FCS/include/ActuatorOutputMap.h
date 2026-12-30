@@ -164,10 +164,24 @@ inline OutputCommandSet mapTandemVecOutputs(
 struct CoaxialVtvOutputCalibration
 {
     float servo_half_angle_deg = 15.0f;
-    float motor_min_us = 1000.0f;
-    float motor_max_us = 2000.0f;
+    float motor_min_us = 800.0f;
+    float motor_max_us = 2200.0f;
     float attitude_limit_deg = 45.0f;
 };
+
+/// 共轴电机专用转换。仅百分比用于遥测与仿真，物理写出和原始日志共用标定脉宽。
+/// @formula PWM = min + clamp(油门百分比,0,100) × (max−min) / 100
+/// @ref CTL-003 §2，单位 µs。无效输入必须回到停机端，不能送到通用舵机映射。
+inline float coaxMotorPulseUs(float pct, const CoaxialVtvOutputCalibration &cal)
+{
+    if (!std::isfinite(pct) || !std::isfinite(cal.motor_min_us) ||
+        !std::isfinite(cal.motor_max_us) || cal.motor_min_us < 800.f ||
+        cal.motor_min_us > 1100.f || cal.motor_max_us < 1900.f || cal.motor_max_us > 2200.f)
+        return 800.f;
+    if (pct <= 0.f) return cal.motor_min_us;
+    if (pct >= 100.f) return cal.motor_max_us;
+    return cal.motor_min_us + pct * 0.01f * (cal.motor_max_us - cal.motor_min_us);
+}
 
 struct CoaxialVtvOutputInput
 {
@@ -188,8 +202,8 @@ struct CoaxialVtvOutputInput
  * @details 外部工程 `VTVL_ElectricDualRotor_FCS` 的 mix：
  *          roll 舵机 = map(-roll,-15,15,66.67,33.33) ⇒ 50 + roll/15×16.67；
  *          pitch 舵机 = map(pitch,-15,15,66.67,33.33) ⇒ 50 − pitch/15×16.67；
- *          电机 = 1000–2000 µs 基准油门 ± yaw_diff，联合限幅；
- *          未解锁/大倾角保护时基准回 1000 µs。
+ *          电机 = motor_min_us–motor_max_us µs 基准油门 ± yaw_diff，联合限幅；
+ *          未解锁/姿态保护时回到标定下限，默认 800 µs。
  * @param[in] in 角度/油门/偏航差速/安全门控
  * @param[in] cal 舵机半行程、电机 PWM 量程、姿态保护角
  * @return 4 路输出命令（槽位 0/1 舵机，2/3 电调）

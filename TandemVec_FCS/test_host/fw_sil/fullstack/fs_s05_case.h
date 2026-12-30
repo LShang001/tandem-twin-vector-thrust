@@ -8,6 +8,7 @@
 #pragma once
 #include "communication.h"
 #include "flight_control.h"
+#include "math_utils.h"
 
 static int s05Host() {
 #ifdef _WIN32
@@ -40,6 +41,11 @@ static int s05Host() {
         pinIgnition,g_guidance_rx_frames,g_guidance_rx_bad,uint32_t(last_guidance_command_millis),
         uint32_t(nav_system_initialized),uint32_t(g_heading_hold_allowed),uint32_t(g_ekf_converged)};
     std::fwrite(result,1,sizeof(result),stdout);
+    // 宿主夹具专有旁路。核对引脚占空比、原始日志和百分比三个独立读点，不能更改 UART5 帧。
+    const auto &pwm=pwmLogOutputs();
+    const float motors[]={pwm.ch3,pwm.ch4,ch3_output,ch4_output};
+    std::fwrite(motorDuty,1,sizeof(motorDuty),stdout);
+    std::fwrite(motors,1,sizeof(motors),stdout);
     std::fwrite(Serial5.silTxBuf(),1,Serial5.silTxLen(),stdout);
     std::fwrite(Serial8.silTxBuf(),1,Serial8.silTxLen(),stdout);
     if (std::fflush(stdout)) return 4;

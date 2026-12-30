@@ -218,6 +218,31 @@ static uint16_t anoParamSerialize(uint16_t id, uint8_t *out, uint16_t maxLen)
     return 1;
 }
 
+// 电调行程是安全关键项。两个写入口都按同一组互不重叠的范围判断，避免单项写入反转量程。
+static bool validCoaxEndpoint(const float *field, float value)
+{
+    const auto &coax = kFlightCtrlParams.coax;
+    if (field == &coax.motor_min_us) return value >= 800.f && value <= 1100.f;
+    if (field == &coax.motor_max_us) return value >= 1900.f && value <= 2200.f;
+    return true;
+}
+
+bool anoMigrateCoaxEscRange(float *values, uint16_t count)
+{
+    if (!values || count != anoParamCount()) return false;
+    const int16_t lo = anoParamIdByName("coax.motor_min_us");
+    const int16_t hi = anoParamIdByName("coax.motor_max_us");
+    if (lo < 0 || hi < 0) return false;
+    // 旧版保存整张参数表，即使未调过行程，也会把旧端点覆盖回去。
+    // 只迁移旧默认组合和无效组合，保留其余合法标定及全部其他参数。
+    if (!(values[lo] == 1000.f && values[hi] == 2000.f) &&
+        validCoaxEndpoint(&kFlightCtrlParams.coax.motor_min_us, values[lo]) &&
+        validCoaxEndpoint(&kFlightCtrlParams.coax.motor_max_us, values[hi])) return false;
+    values[lo] = kFlightCtrlParamsDefaults.coax.motor_min_us;
+    values[hi] = kFlightCtrlParamsDefaults.coax.motor_max_us;
+    return true;
+}
+
 /**
  * @brief 反序列化 0xE1 的 PAR_VAL 并写入注册表（*不*负责 apply）
  * @param[in] id  参数 ID
@@ -237,11 +262,9 @@ static bool anoParamDeserialize(uint16_t id, const uint8_t *val, uint16_t len)
         if (len != 4)
             return false;
         float v;
-    memcpy(&v, val, 4);
-    // ★ 2026-09-01 修复：拒绝 NaN/Inf——异常增益经 applyFlightCtrlParams() 会传播进控制输出
-    if (!isfinite(v))
-        return false;
-    memcpy(e->fptr, val, 4);
+        memcpy(&v, val, 4);
+        if (!isfinite(v) || !validCoaxEndpoint(e->fptr, v)) return false;
+        *e->fptr = v;
         return true;
     }
     // ANO_UINT8：u8ptr（0-255 值，如 inertia_comp_mask）/ bptr（bool，enabled）
@@ -331,6 +354,7 @@ bool anoParamWriteFloat(uint16_t id, float value)
         return false;  // ★ 2026-09-01 修复：拒绝 NaN/Inf（MAVLink PARAM_SET 路径）
     if (e->type == ANO_FLOAT)
     {
+        if (!validCoaxEndpoint(e->fptr, value)) return false;
         *e->fptr = value;
     }
     else

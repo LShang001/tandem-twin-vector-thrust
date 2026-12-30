@@ -133,8 +133,14 @@ legacy）、<code>TandemVecAllocator.h</code>（纵列机型逆解）、<code>Ge
 <li><code>include/ActuatorOutputMap.h</code>：归一化指令 →
 输出命令表；<code>mapTandemVecOutputs()</code> 与
 <code>mapCoaxialVtvOutputs()</code> 分别是两套旧 mix
-公式的等价适配器（共轴适配器含 1000–2000 µs 差速与 45°
-锁电机保护）。</li>
+公式的等价适配器（共轴适配器含 motor_min_us–motor_max_us
+差速与可配置的姿态保护；默认 800–2200 µs）。</li>
+<li>共轴电机实际输出由 <code>coaxMotorPulseUs</code> 还原脉宽，OUT3/4
+共用标定，油门 0/25/50/75/100% 分别对应 800/1150/1500/1850/2200
+µs（无偏航差速）。偏航差速单位仍为
+µs，电调跨度改变后不重新缩放偏航增益。解锁门关闭时没有差速，输出标定下限。自动模式使用
+<code>coax.att_limit_deg</code>（默认
+90°），手动姿态模式沿用原安全逻辑。统一镜像台架模式禁止物理 PWM。</li>
 <li><code>include/TandemVecAllocator.h</code>：把 <strong>α_cmd + 油门 →
 惯量逆解/轴置换/BTRUE/差速/电机百分比</strong> 从
 <code>flight_control</code>
@@ -262,7 +268,7 @@ Arduino。自动分配路径走 <code>TandemVecAllocator</code>，manual/locked
 <tr>
 <td>偏航</td>
 <td>Δω → <code>w0√(1±Δω)</code>，BTRUE 力矩分配</td>
-<td>偏航速率 PID → 电机 PWM 微秒差（1000–2000 µs）</td>
+<td>偏航速率 PID → 电机 PWM 微秒差（按电机量程，默认 800–2200 µs）</td>
 </tr>
 <tr>
 <td>控制架构</td>
@@ -273,8 +279,8 @@ Arduino。自动分配路径走 <code>TandemVecAllocator</code>，manual/locked
 <tr>
 <td>主要限幅</td>
 <td>dMax 15°、dwMax 0.7、零油门 5% 归中</td>
-<td><code>MAX_CORRECTION=10°</code>、电机 1000–2000 µs、大倾角 45°
-锁电机</td>
+<td><code>MAX_CORRECTION=10°</code>、电机默认 800–2200
+µs、自动模式大倾角锁电机</td>
 </tr>
 <tr>
 <td>增益</td>
@@ -327,7 +333,8 @@ href="../verification/VER-004.html">VER-004</a>
 §10 修复，下一步处理断链策略/45° 门控等剩余差异，再做共轴台架/HIL
 标定惯量、力臂、差速力矩与 TVC 机械方向；</li>
 <li>输出层调用 <code>mapCoaxialVtvOutputs()</code>：复现
-±15°→33.33–66.67%、1000–2000 µs 联合限幅、未解锁/45° 大倾角锁电机；</li>
+±15°→33.33–66.67%、默认 800–2200 µs
+联合限幅、未解锁/自动模式姿态超限锁电机；</li>
 <li>复用现有模式/解锁/点火/燃料联锁、导航、传感器、日志和
 GCS；<strong>不要复用 TandemVec 的 BTRUE 差速开方路径</strong>；</li>
 <li>增加共轴 6DOF SIL/台架场景（推力同轴、反扭差速、TVC
@@ -432,5 +439,5 @@ href="../verification/VER-002.html">VER-002
 为唯一控制路径（<code>coax.alloc_mode</code> 已废弃、固件忽略）
 仍为默认，旧输出表与 legacy 路径保持不变。</p>
 </blockquote>
-<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-003-多机型与执行器抽象.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-12 11:37</footer></article></body>
+<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-003-多机型与执行器抽象.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 18:51</footer></article></body>
 </html>

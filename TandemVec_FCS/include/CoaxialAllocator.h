@@ -14,9 +14,8 @@
  * @units   α rad/s²，ω rad/s，τ N·m，T N，δ rad，diff µs，电机 µs
  * @theory  M = I·α + ω×(I·ω)；δ = asin(M/(l·T))；Mz = k_yaw·diff
  *          @ref CTL-003 §2；THY-003 §2（惯量逆解）；VER-004 §10（共轴模型）
- * @note    k_yaw 默认由 SIL 归一化模型换算：plant 的 yaw_nm_per_norm=0.0005
- *          N·m 每归一化转速差、满行程 500 µs ⇒ 1.0e-6 N·m/µs。该值是
- *          MODEL-DEFAULT，不是台架辨识值；改为实测值需重新跑 A/B 与验收。
+ * @note    k_yaw 按 N·m/µs 使用。百分比差转换成单侧微秒差须乘标定跨度的一半。
+ *          变更电调行程不等于已重新标定真实偏航力矩系数。
  *          低推力时 TVC 权限按 l·T 自然衰减；T 低于阈值时置 kSatLowThrust
  *          并把摆角归零（差速仍允许，偏航权限不依赖推力）。
  * @test    test_host/test_allocator_contracts.cpp（逆解/轴序/残差/边界）
@@ -42,8 +41,8 @@ struct CoaxialAllocatorParams
     float servo_half_angle_deg = 15.0f;    /**< 舵机机械半行程 */
     float max_correction_deg = 10.0f;      /**< 控制/安全允许的 TVC 上限 */
     float max_yaw_diff_us = 180.0f;        /**< 差速上限 */
-    float motor_min_us = 1000.0f;
-    float motor_max_us = 2000.0f;
+    float motor_min_us = 800.0f;
+    float motor_max_us = 2200.0f;
     float mass_kg = 0.84f;
     float max_total_thrust_n = 14.0f;
     float min_thrust_for_tvc_n = 0.35f;    /**< 低于此推力不给 TVC 权限 */
@@ -67,8 +66,8 @@ struct CoaxialAllocatorOutput
     float servo_roll_deg = 0.0f;  /**< 修正角（与旧控制器同口径） */
     float servo_pitch_deg = 0.0f; /**< 修正角（与旧控制器同口径） */
     float yaw_diff_us = 0.0f;
-    float motor1_us = 1000.0f;
-    float motor2_us = 1000.0f;
+    float motor1_us = 800.0f;
+    float motor2_us = 800.0f;
     float thrust_used_n = 0.0f;
     float alpha_applied[3] = {0.0f, 0.0f, 0.0f};
     float torque_requested_nm[3] = {0.0f, 0.0f, 0.0f};

@@ -231,9 +231,12 @@ void verifyGnssSourceSwitch()
 #ifdef BFS_UNIFIED_RUN_MODE
 // 在 Arduino 引脚边界审计所有真实写调用，独立于固件自报的门控和计数。
 static unsigned pinPwm=0, pinIgnition=0;
+static uint32_t motorDuty[2]{};
 void silPinWrite(uint8_t pin,int level,bool pwm) {
   if (pwm && (pin==SERVO1_PIN || pin==SERVO2_PIN || pin==SERVO3_PIN || pin==SERVO4_PIN || pin==SERVO7_PIN)) ++pinPwm;
   if (!pwm && pin==uint8_t(ignition) && level==HIGH) ++pinIgnition;
+  if (pwm && pin==MOTOR1_PIN) motorDuty[0]=uint32_t(level);
+  if (pwm && pin==MOTOR2_PIN) motorDuty[1]=uint32_t(level);
 }
 namespace run_mode {
 static RunMode requested=RunMode::Pilot;

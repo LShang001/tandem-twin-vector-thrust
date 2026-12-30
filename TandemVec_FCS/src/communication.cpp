@@ -3049,6 +3049,10 @@ static void debugParamCmd(Uart &serial, char *args)
       serial.println(F("，拒绝加载（参数表已变，值会错位）"));
       return;
     }
+#ifdef BFS_COAXIAL_VTVL
+    if (anoMigrateCoaxEscRange(values, n))
+      serial.println(F("[DBG] coax ESC 800-2200 us (RAM only)"));
+#endif
     uint16_t applied = 0;
     for (uint16_t i = 0; i < n; ++i)
     {

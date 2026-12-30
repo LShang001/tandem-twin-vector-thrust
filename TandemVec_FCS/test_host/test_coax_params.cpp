@@ -17,8 +17,8 @@
  *          m（力臂）、kg·m²（惯量）、N·m/µs（k_yaw）、s（dt=0.005）、%（油门）
  *
  * 验证目标（对应 task-6/task-10）：
- *  1) CoaxialCtrlParams 的 18 项控制律默认值 + 13 项物理/输出/分配器常量逐位等于原
- *     flight_control.cpp 共轴分支内的硬编码字面量/分配器默认（不是"约等于"）；
+ *  1) 共轴 18 项控制律保持原基线。13 项物理/输出/分配器常量按标定值逐位检查，
+ *     其中电调脉宽改为 800–2200 µs，舵机和控制增益不变。
  *  2) 参数注册表 coax.* 的 15 个硬件名称、顺序与 BFS_COAX_PARAM_LIST 完全一致，
  *     名称 ≤20B，按 MAVLink 规则截断 15B 后唯一（param_id 冲突会让 QGC 写错参数）；
  *  3) 用默认参数构造的控制器跑 10 拍基准序列，输出位型逐拍等于 2026-10-30
@@ -129,7 +129,7 @@ struct LegacyPhysical
 
 LegacyPhysical legacyPhysical()
 {
-    return LegacyPhysical{0.84f, 14.0f, 15.0f, 1000.0f, 2000.0f, 90.0f, 0.005f,
+    return LegacyPhysical{0.84f, 14.0f, 15.0f, 800.0f, 2200.0f, 90.0f, 0.005f,
                           0.0f, 0.21f, 2.0e-4f, 0.015f, 0.015f, 0.02f};
 }
 
@@ -336,7 +336,7 @@ int main(int argc, char **argv)
           "kFlightCtrlParamsDefaults.coax.ctrl 与旧硬编码逐位相等");
     std::printf("  [1] 控制律 18 项默认值逐位比对完成\n");
 
-    // ---- 2. 物理/输出常量逐位等于旧硬编码 ----
+    // ---- 2. 物理/输出常量逐位等于现行标定基准 ----
     const LegacyPhysical legacy_phys = legacyPhysical();
     check(samePhysical(def, legacy_phys), "CoaxialCtrlParams{} 物理/输出常量逐位相等");
     check(samePhysical(kFlightCtrlParamsDefaults.coax, legacy_phys),

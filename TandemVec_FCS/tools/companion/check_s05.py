@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 import itertools
 
-from tools.hil.hil_proto import build_up_crsf
+from tools.hil.hil_proto import build_up_crsf, crc8_dvb_s2
 
 
 def packet(mid, payload):
@@ -63,17 +63,26 @@ class Board:
         self.step = 0
         self.rc = [1500, 1500, 1000, 1500] + [1000] * 12
 
-    def tick(self, serial5=b"", dbg=b"", fixed=True, rc=True):
+    def tick(self, serial5=b"", dbg=b"", fixed=True, rc=True, throttle_code=None):
         p = self.p
         uart4 = (
             gnss(40000 + self.step * 10, fixed)
             if self.step % 10 == 0 and fixed is not None
             else b""
         )
-        parts = (build_up_crsf(self.rc)[4:-2] if rc else b"", uart4, serial5, dbg)
+        radio = build_up_crsf(self.rc)[4:-2] if rc else b""
+        if throttle_code is not None:
+            # 宿主端点夹具只替换 CH3 的 11 位原码并重算 CRC。生产接收机仍按完整 CRSF 串口帧解码。
+            assert rc and 0 <= throttle_code < 2048
+            bits = int.from_bytes(radio[3:-1], "little")
+            bits = (bits & ~(2047 << 22)) | (throttle_code << 22)
+            body = radio[:3] + bits.to_bytes(22, "little")
+            radio = body + bytes([crc8_dvb_s2(body[2:])])
+        parts = (radio, uart4, serial5, dbg)
         p.stdin.write(struct.pack("<4H", *map(len, parts)) + b"".join(parts))
         p.stdin.flush()
         n, m, *self.meta = struct.unpack("<12I", p.stdout.read(48))
+        self.motors = struct.unpack("<2I4f", p.stdout.read(24))
         assert n <= 8192 and m <= 8192
         raw = p.stdout.read(n)
         self.debug = p.stdout.read(m).decode("utf8", errors="ignore")
@@ -403,6 +412,73 @@ def peer_check(b, peer):
         )
 
 
+def esc_travel(b):
+    """只在宿主的虚拟引脚试验，独立反算两路实际占空比，验证 RC 和电调量程没有混用。"""
+
+    def sample(label, expected, armed, code=None):
+        for _ in range(25):
+            b.tick(throttle_code=code)
+        assert b.meta[2] == armed, (label, b.meta)
+        pulses = []
+        for motor in range(2):
+            duty, raw, pct = b.motors[motor::2]
+            # @formula 脉宽 = 占空计数 × 10⁶ / (333 × 65535)，允许不足一个计数的向下取整。
+            # @ref CTL-003 §2，端口 PA2/PA3 在主循环使用 333 Hz、16 位。
+            us = duty * 1e6 / (333 * 65535)
+            assert abs(us - raw) < 0.05 and abs(raw - (800 + 14 * pct)) < 0.002, (
+                label,
+                b.motors,
+            )
+            assert abs(raw - expected) < 0.003, (label, expected, b.motors)
+            pulses.append(round(raw, 2))
+        print("PASS ESC", label, "OUT3/4 us", pulses)
+
+    b.rc[2] = 988
+    sample("locked", 800, False)
+    b.rc[4] = 1900
+    # 切至手动 TVC，去掉姿态控制器对静止传感器噪声产生的真实微小差速。
+    b.rc[7] = 1900
+    sample("idle", 800, True)
+    # CRSF_to_US = floor(code × 5/8) + 880。保留真实整数取整，并覆盖低/高端外侧钳位。
+    for code, us in [
+        (172, 800),
+        (173, 800),
+        (583, 1150),
+        (992, 1500),
+        (1402, 1850),
+        (1811, 2198.6328125),
+        (1812, 2200),
+        (1900, 2200),
+    ]:
+        sample(f"CRSF={code}", us, True, code)
+    b.rc[2] = 2012
+    sample("normal encoder", 2198.6328125, True)
+    # 按生产解码器的整数映射穷举标准范围，并多取一个可到精确上限的码点。
+    worst = 0.0
+    seen = set()
+    for code in range(172, 1813):
+        for _ in range(2):
+            b.tick(throttle_code=code)
+        ch3 = max(988, min(2012, code * 5 // 8 + 880))
+        target = 800 + (ch3 - 988) * 1400 / 1024
+        seen.add(ch3)
+        assert b.meta[2] == 1
+        for motor in range(2):
+            duty, raw, pct = b.motors[motor::2]
+            assert abs(raw - target) < 0.002 and abs(raw - (800 + 14 * pct)) < 0.002, (
+                code,
+                b.motors,
+            )
+            worst = max(worst, abs(duty * 1e6 / (333 * 65535) - target))
+    assert worst < 0.05 and len(seen) == 1025, (worst, len(seen))
+    print(
+        "PASS 1641 CRSF codes, 1025 throttle values, peak PWM quantization error (us)",
+        worst,
+    )
+    b.rc[4] = 1000
+    sample("locked high stick", 800, False)
+
+
 def selection(b):
     """不经过模式选择也必须启动 S05。原命令不得静默切换或当作有效值。"""
     before = pump(b, 12)[-1][0][18:]
@@ -448,7 +524,9 @@ def main():
         "--peer", type=Path, help="已核对的机载 Python 工程副本，含匹配的策略文件"
     )
     args = cli.parse_args()
-    for test in [selection, assert_wire] + ([peer_check] if args.peer else []):
+    for test in [esc_travel, selection, assert_wire] + (
+        [peer_check] if args.peer else []
+    ):
         b = Board(args.binary)
         try:
             for _ in range(600):

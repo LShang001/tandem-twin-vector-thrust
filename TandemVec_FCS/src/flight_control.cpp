@@ -2943,14 +2943,14 @@ static void mix_and_output_liquid_rocket(const ControlInputs_t &inputs,
 // ── 共轴双桨 VTVL 机型后端（编译期选择）──────────────────────────────
 // 与 TandemVec 共用输入/模式/定高/目标姿态层，但从姿态误差开始走
 // DirectTvcRate：两轴修正角 + 偏航 PWM 差速，最终由 mapCoaxialVtvOutputs
-// 映射到 33.33–66.67% 舵机与 1000–2000 µs 电机。
+// 映射到 33.33–66.67% 舵机与 默认 800–2200 µs 电机。
 // ★ 质量/最大推力取外部 VTVL_ElectricDualRotor_FCS 的 0.84 kg / 14 N，
 //   是 MODEL-DEFAULT，未标定；不得把本分支输出当实机推力承诺。
 // ★ 2026-11-10：共轴控制链统一到 UniGNC 通用层（用户要求，与纵列/单涵道同构）。
 //   旧实现在本文件内维护独立 CoaxialVtvController（DirectTvcRate，输出修正角/差速），
 //   与 execute_attitude_controller + execute_yaw_controller 是两套实现。现在统一为：
 //     通用姿态外环 + 速率内环（输出 α[rad/s²]）→ allocateCoaxial（α→τ→摆角/差速）
-//     → mapCoaxialVtvOutputs（33.33–66.67% 舵机 + 1000–2000 µs 电机）。
+//     → mapCoaxialVtvOutputs（33.33–66.67% 舵机 + 默认 800–2200 µs 电机）。
 //   机型差异只剩分配层/输出层与参数表（FlightCtrlParams.h 的 BFS_COAXIAL_VTVL 分支）。
 //   CoaxialVtvController/CoaxialVtvParams 保留给宿主回归与历史对照，生产路径不再引用。
 static void run_coaxial_control(const ControlInputs_t &inputs,
@@ -3194,11 +3194,12 @@ static void run_coaxial_control(const ControlInputs_t &inputs,
       ch2_output = cmd.value;
       break;
     case 2: // motor 1
-      SetServoPos(cmd.value, MOTOR1_PIN);
+      // 舵机 0–100% 对应 1000–2000 µs，电调必须独立使用本机标定。
+      setPulseWidth(bfs::coaxMotorPulseUs(cmd.value, output_cal), MOTOR1_PIN);
       ch3_output = cmd.value;
       break;
     case 3: // motor 2
-      SetServoPos(cmd.value, MOTOR2_PIN);
+      setPulseWidth(bfs::coaxMotorPulseUs(cmd.value, output_cal), MOTOR2_PIN);
       ch4_output = cmd.value;
       break;
     default:

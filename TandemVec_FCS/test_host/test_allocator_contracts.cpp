@@ -120,11 +120,10 @@ void plantBodyMoment(const CoaxialAllocatorParams &p,
     const float m2_pct = (out.motor2_us - p.motor_min_us) / span * 100.0f;
     // plant: avg=0.5(wf+wt)/wMax → 推力；diff=(wf-wt)/wMax → 差速归一
     const float thrust = 0.5f * (m1_pct + m2_pct) * 0.01f * p.max_total_thrust_n;
-    const float diff = (m1_pct - m2_pct) * 0.01f;
     const float roll = out.servo_roll_deg * kDeg2Rad;
     const float pitch = out.servo_pitch_deg * kDeg2Rad;
-    // 与 fw_sil_env_main.cpp:362-364 一致；k_yaw_norm = k_yaw_per_us·500µs
-    const float w_mx = p.yaw_moment_nm_per_us * 500.0f * diff;
+    // 与微秒域偏航增益对拍，单侧差速是两路最终脉宽差的一半。
+    const float w_mx = p.yaw_moment_nm_per_us * 0.5f * (out.motor1_us - out.motor2_us);
     const float w_my = p.lever_m * thrust * std::sin(pitch);
     const float w_mz = -p.lever_m * thrust * std::sin(roll);
     // 与 fw_sil_env_main.cpp:278 一致：body M = {-w.Mz, w.My, -w.Mx}
@@ -529,8 +528,8 @@ void testResidual()
 {
     const CoaxialAllocatorParams p = defaultParams();
 
-    // 6a) 电机行程钳位：高油门 + 正差速 → motor2 撞 2000µs
-    //     请求 150µs（在 α 权限内，避免被 α 钳位遮蔽），base=2000 只能给到 75µs
+    // 6a) 电机行程钳位：高油门 + 正差速 → motor2 撞上限
+    //     请求 150µs（在 α 权限内，避免被 α 钳位遮蔽），基准在上限时正差速被夹为零
     {
         CoaxialAllocatorInput in;
         in.alpha_body_radps2[2] = p.yaw_moment_nm_per_us * 150.0f / p.inertia_kgm2[2];
@@ -550,7 +549,7 @@ void testResidual()
         expectf(std::fabs(out.torque_residual_nm - expected) < 0.05f * expected,
                 "残差: 差值 = k_yaw·Δyaw");
     }
-    // 6b) 低油门 + 负差速 → motor2 撞 1000µs
+    // 6b) 低油门 + 负差速 → motor2 撞下限
     {
         CoaxialAllocatorInput in;
         in.alpha_body_radps2[2] = -p.yaw_moment_nm_per_us * 60.0f / p.inertia_kgm2[2];
