@@ -22,14 +22,6 @@
 #pragma once
 #include "state_data.h"
 
-#ifndef BFS_FLYINGRC_INA226
-#if defined(ARDUINO_ARCH_STM32) && defined(BFS_COAXIAL_VTVL)
-#define BFS_FLYINGRC_INA226 1
-#else
-#define BFS_FLYINGRC_INA226 0
-#endif
-#endif
-
 /**
  * @brief 查询当前是否允许周期打印任务统计
  *

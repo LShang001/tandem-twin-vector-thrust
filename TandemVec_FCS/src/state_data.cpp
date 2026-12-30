@@ -61,8 +61,8 @@ const int LED_green = PE5;  // 绿色LED: 系统运行/任务心跳
 const int ignition = PE6;   // 点火控制: MOS管高电平触发
 
 // --- 2.5 总线引脚与对象 ---
-// 两条物理总线各一个实例。磁力计由 magnetometerWire() 按机型选择。
-TwoWire MagWire(PB7, PB6);  // I2C1，共轴专供 INA226
+// 两条物理总线各一个实例，磁力计和电流计按 SensorI2cRouting.h 选用。
+TwoWire MagWire(PB7, PB6);  // I2C1，默认磁力计
 TwoWire IIC2(BARO_SDA_PIN, BARO_SCL_PIN);  // 自定义 I2C 总线（气压计）
 
 // SPI引脚定义 (板载IMU)

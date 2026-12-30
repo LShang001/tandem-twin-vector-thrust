@@ -1,6 +1,6 @@
 # INA226 / FlyingRC I2C 外置电流计手册
 
-本目录保存项目在用电流计（共轴 I2C1 `PB7(SDA)/PB6(SCL)`，默认地址 `0x40`，分流电阻 300 µΩ）的官方与原厂资料，避免重复联网下载。
+本目录保存项目在用电流计（共轴 I2C2 `PB11(SDA)/PB10(SCL)`，默认地址 `0x40`，分流电阻 300 µΩ）的官方与原厂资料，避免重复联网下载。
 
 ## 文件与来源
 
@@ -22,5 +22,5 @@
 ## 工程实现与台架核对索引
 
 - 驱动与封装：[`TandemVec_FCS/include/FlyingRcIna226.h`](../../../include/FlyingRcIna226.h)（四档模式：Control / Fast / Smooth / Normal）、本库 [`UniINA226`](../../src/UniINA226.h)、任务与 0x0D/CRSF/MAVLink 遥测下发在 `TandemVec_FCS/src/main.cpp`、`communication.cpp`、`elrs_telemetry.cpp`、`rc_mav_telem.cpp`。
-- 总线分配（共轴）：INA226 独占 **IIC1（PB7/PB6，0x40）**；磁力计 IST8310（0x0E）改到 **IIC2（PB11/PB10）** 与 DPS310 气压计（0x77）共用 400 kHz。详见 [`TandemVec_FCS/docs/电路拓扑参考.md`](../../../docs/电路拓扑参考.md)。
+- 总线分配（共轴）：磁力计 IST8310（0x0E）接 **IIC1（PB7/PB6）**；INA226（0x40）接 **IIC2（PB11/PB10）** 与 DPS310 气压计（0x77）共用 400 kHz。详见 [`TandemVec_FCS/docs/电路拓扑参考.md`](../../../docs/电路拓扑参考.md)。
 - 2026-12-29 断动力上锁台架实测：IIC1 扫描到 `0x40`，`mfg=0x5449`、`die=0x2260`、`cfg=0x42DF`、`errors=0`，供电电池母线电压 `12.354 V`（无负载时电流 `0.000 A` 属正常），UART6 AnoCom `0x0D` 帧下发 `bat_voltage_v=12.35`。验收细节见 `docs/memory/2026-12-29-天枢智能助手与参数链路真板验收.md` 与 `TandemVec_FCS/docs/电路拓扑参考.md`。

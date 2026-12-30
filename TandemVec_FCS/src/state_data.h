@@ -311,21 +311,16 @@ extern const int LED_green;  // 绿色LED: 系统运行/任务心跳
 extern const int ignition;   // 点火控制: MOS管高电平触发
 
 // --- 2.5 总线引脚与对象 (I2C/SPI) ---
-// MagWire 是历史对象名，始终指向物理 I2C1。共轴磁力计使用 IIC2，勿再开第三个对象。
+// MagWire 是历史对象名，始终指向物理 I2C1。磁力计默认走 I2C1；勿再开第三个对象。
 extern TwoWire MagWire;
 
 #define BARO_SDA_PIN PB11
 #define BARO_SCL_PIN PB10
 #define DPS310_ADDR_SEL PE15
 extern TwoWire IIC2; // 自定义 I2C 总线（气压计 DPS310）
-#ifndef BFS_MAG_ON_IIC2
-#if defined(BFS_COAXIAL_VTVL)
-#define BFS_MAG_ON_IIC2 1
-#else
-#define BFS_MAG_ON_IIC2 0
-#endif
-#endif
-inline TwoWire &magnetometerWire() { return BFS_MAG_ON_IIC2 ? IIC2 : MagWire; }
+#include "SensorI2cRouting.h"
+inline TwoWire &magnetometerWire() { return sensor_i2c::magnetometer(MagWire, IIC2); }
+inline TwoWire &currentMeterWire() { return sensor_i2c::currentMeter(MagWire, IIC2); }
 #if defined(ARDUINO_ARCH_STM32)
 // STM32duino 在主机事务 NACK 后可能重新打开从机监听。仅恢复本工程两个空闲主机。
 inline bool ensureI2cMaster(TwoWire &bus) {

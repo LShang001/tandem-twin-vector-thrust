@@ -23,7 +23,7 @@ namespace
 /**
  * @brief 初始化磁力计：按机型选总线、探测芯片、加载 Flash 标定、启动采样
  * @return true=找到并初始化成功；false=总线无应答或芯片未识别
- * @note ① IST8310 上限 400 kHz，共轴默认和气压计共享 IIC2。
+ * @note ① IST8310 上限 400 kHz，默认使用 I2C1。
  *       ② 探测顺序 IST8310@0x0E 优先，其次 QMC5883L@0x0D。
  *       ③ 标定数据从 Flash 保留区（0x081E0000）载入，烧录固件不会擦除它；
  *         但 magprobe 类命令会用 begin() 冲掉 RAM 副本，之后必须复位 MCU。
@@ -34,7 +34,7 @@ bool initMagnetometer()
   Serial8.println("[Init] Starting Magnetometer Setup...");
 
   // 1. 启动 I2C 总线硬件
-  //    I2C1 按原顺序启动。共轴的磁力计先于 DPS310 初始化，共用同一个 IIC2 对象。
+  //    I2C1 按原顺序启动。仅磁力计改接 I2C2 时提前初始化气压计总线。
   MagWire.begin();
   MagWire.setClock(400000); // 400kHz Fast Mode
   Serial8.println("[Init] I2C Bus (MagWire PB7/PB6) Started at 400kHz");
@@ -42,6 +42,8 @@ bool initMagnetometer()
   IIC2.begin();
   IIC2.setClock(400000);
   Serial8.println("[Init] Magnetometer + DPS310: I2C2 PB11/PB10 400kHz");
+#else
+  Serial8.println("[Init] Magnetometer: I2C1 PB7/PB6 400kHz");
 #endif
 
   // 2. 自动探测磁力计（IST8310@0x0E 优先，其次 QMC5883L@0x0D）

@@ -375,8 +375,8 @@ int initDPS310()
   // 初始化 DPS310
   Dps310Sensor.begin(IIC2, 0x77); // 设置 DPS310 I2C 地址
   //  注意: Dps310Sensor.begin() 是 void 函数，没有返回值
-  // 驱动 begin() 会重新 begin 总线。共享 IST8310 时始终使用 Fast Mode。
-#if BFS_MAG_ON_IIC2
+  // 驱动 begin() 会重新 begin 总线。与 INA226 或磁力计共享时保持 Fast Mode。
+#if BFS_IIC2_SHARED
   IIC2.setClock(400000);
 #else
   HAL_I2CEx_EnableFastModePlus(I2C_FASTMODEPLUS_I2C2);
@@ -649,8 +649,8 @@ void handleDPS310()
     dps310_read_success = true;
     return;
   }
-#if defined(ARDUINO_ARCH_STM32) && BFS_MAG_ON_IIC2
-  // 未装磁力计或探测 NACK 后，避免对 LISTEN 状态重复发起阻塞式传输。
+#if defined(ARDUINO_ARCH_STM32) && BFS_IIC2_SHARED
+  // 共享外设缺席或探测 NACK 后，避免对 LISTEN 状态重复发起阻塞式传输。
   if (!ensureI2cMaster(IIC2)) {
     dps310_read_success = false;
     dps310_last_read_status = DPS__FAIL_TOOBUSY;

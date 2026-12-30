@@ -1560,13 +1560,13 @@ flyingrc::Ina226 s_meter(flyingrc::Ina226::Profile::Control);
 
 #if BFS_FLYINGRC_INA226
 // STM32duino twi.c 的 HAL_I2C_ErrorCallback 在主机 NACK 后可能重新打开从机监听。
-// MagWire 只作为主机。只退出空闲的 LISTEN，不干预传输中、锁定或其他 I2C 外设。
+// 电流计所在总线只作为主机。只退出空闲的 LISTEN，不干预传输中、锁定或其他 I2C 外设。
 static uint32_t s_listen_recoveries = 0;
 static uint32_t s_meter_hal_error = 0;
 static bool meterMasterReady(I2C_HandleTypeDef *h) {
-  if (!h || h!=MagWire.getHandle()) return false;
+  if (!h || h!=currentMeterWire().getHandle()) return false;
   const bool listening=HAL_I2C_GetState(h)==HAL_I2C_STATE_LISTEN;
-  if (!ensureI2cMaster(MagWire)) return false;
+  if (!ensureI2cMaster(currentMeterWire())) return false;
   if (listening) ++s_listen_recoveries;
   return true;
 }
@@ -1603,7 +1603,7 @@ void debugBatteryMeter(Stream &serial) {
   const char *states[] = {"idle", "io_error", "wrong_id", "config_error", "converting",
                           "not_ready", "overflow", "range", "online", "no_vbus"};
   serial.print(F("[DBG] ina226 enabled=")); serial.print(BFS_FLYINGRC_INA226);
-  serial.print(F(" I2C1@0x40 profile=")); serial.print(meterProfileName(s_meter.profile()));
+  serial.print(BFS_INA226_ON_IIC2 ? F(" I2C2@0x40 profile=") : F(" I2C1@0x40 profile=")); serial.print(meterProfileName(s_meter.profile()));
   serial.print(F(" state=")); serial.print(states[static_cast<unsigned>(s_meter.state())]);
   serial.print(F(" valid=")); serial.print(s_meter.fresh(now) ? 1 : 0);
   serial.print(F(" mfg=0x")); serial.print(s_meter.manufacturer(), HEX);
@@ -1617,7 +1617,7 @@ void debugBatteryMeter(Stream &serial) {
   serial.print(F(" samples=")); serial.print(s_meter.samples());
   serial.print(F(" errors=")); serial.print(s_meter.errors());
 #if BFS_FLYINGRC_INA226
-  serial.print(F(" hal=0x")); serial.print(HAL_I2C_GetState(MagWire.getHandle()), HEX);
+  serial.print(F(" hal=0x")); serial.print(HAL_I2C_GetState(currentMeterWire().getHandle()), HEX);
   serial.print(F(" err=0x")); serial.print(s_meter_hal_error, HEX);
   serial.print(F(" listen_fix=")); serial.print(s_listen_recoveries);
 #endif
@@ -1700,7 +1700,7 @@ void updateBatteryMonitor()
 void updateCurrentMonitor()
 {
 #if BFS_FLYINGRC_INA226
-  BatteryBus bus{MagWire.getHandle()};
+  BatteryBus bus{currentMeterWire().getHandle()};
   s_meter.poll(bus, millis(), g_is_unlocked);
 #endif
 }
@@ -5733,8 +5733,8 @@ static void magCalPrintStats(Uart &serial, const magcal::MagCalStats &st)
  * @brief I2C 总线在线诊断（DBG `i2cscan`）
  * @details 两条总线分别探测 0x08..0x77 的应答，并直接读 GPIOB->IDR 报告空闲电平
  *          （不改引脚模式，避免打断已初始化的 I2C 外设）：
- *            - I2C1（SDA=PB7 / SCL=PB6，共轴电流计）
- *            - 气压计总线 IIC2（SDA=PB11 / SCL=PB10，I2C2）
+ *            - I2C1（SDA=PB7 / SCL=PB6，默认磁力计）
+ *            - I2C2（SDA=PB11 / SCL=PB10，气压计与共轴电流计）
  *          并对磁力计总线上的 0x0E 读 WHO_AM_I(0x00) 确认芯片身份。
  * @note 磁力计总线由 magnetometerWire() 选择，IST8310 应有 0x0E 且 WHO_AM_I=0x10。
  *          SDA/SCL 空闲恒低说明总线被拉住（供电缺失/线序错/器件损坏）。
@@ -5756,7 +5756,7 @@ static void debugI2cScan(Uart &serial)
         {"I2C2 (SDA=PB11 SCL=PB10)", &IIC2, 11, 10},
     };
 
-    bool ist_present=false;
+    bool ist_present[2]={false,false};
     for (const BusProbe &b : buses)
     {
 #if defined(ARDUINO_ARCH_STM32)
@@ -5784,7 +5784,7 @@ static void debugI2cScan(Uart &serial)
             b.bus->beginTransmission(addr);
             if (b.bus->endTransmission() == 0U)
             {
-                if (addr==0x0e && b.bus==&magnetometerWire()) ist_present=true;
+                if (addr==0x0e) ist_present[b.bus==&IIC2]=true;
                 serial.print(F(" 0x"));
                 if (addr < 0x10U)
                 {
@@ -5802,7 +5802,7 @@ static void debugI2cScan(Uart &serial)
 #endif
     }
 
-    // 只在当前机型选定的磁总线上读 WHO_AM_I(0x00)。
+    // 仅在实际应答的总线上读 WHO_AM_I，避免接线与配置相反时漏报。
     // 负值表示 I2C 事务失败（-1 写地址 NAK / -2 读长度不符）。
     auto read_reg = [](TwoWire &bus, uint8_t addr, uint8_t reg) -> int
     {
@@ -5819,21 +5819,20 @@ static void debugI2cScan(Uart &serial)
         return (int)bus.read();
     };
     // 无应答时不再向缺席器件发送寄存器指针，以免错误回调影响下一次气压采集。
-    const int ist_id = ist_present ? read_reg(magnetometerWire(), 0x0E, 0x00) : -1;
+    for (unsigned index=0; index<2; ++index)
+    {
+        auto &bus=*buses[index].bus;
+        const bool selected=&bus==&magnetometerWire();
+        if (!selected && !ist_present[index]) continue;
+        const int ist_id=ist_present[index] ? read_reg(bus, 0x0E, 0x00) : -1;
 #if defined(ARDUINO_ARCH_STM32)
-    ensureI2cMaster(magnetometerWire());
+        ensureI2cMaster(bus);
 #endif
-    serial.print(BFS_MAG_ON_IIC2 ? F("[DBG] whoami IST8310[I2C2 0x0E:0x00]=") : F("[DBG] whoami IST8310[I2C1 0x0E:0x00]="));
-    if (ist_id < 0)
-    {
-        serial.print(ist_id);
+        serial.print(index ? F("[DBG] whoami IST8310[I2C2 0x0E:0x00]=") : F("[DBG] whoami IST8310[I2C1 0x0E:0x00]="));
+        if (ist_id < 0) serial.print(ist_id);
+        else { serial.print(F("0x")); serial.print((uint8_t)ist_id, HEX); }
+        serial.println(selected ? F(" (expect 0x10) selected") : F(" (expect 0x10) check routing"));
     }
-    else
-    {
-        serial.print(F("0x"));
-        serial.print((uint8_t)ist_id, HEX);
-    }
-    serial.println(F(" (expect 0x10)"));
     serial.println(F("[DBG] i2cscan done. 0x0E=IST8310 0x0D=QMC5883L 0x77=DPS310 0x40=INA226? (DBG ina226)"));
 }
 
