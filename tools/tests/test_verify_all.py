@@ -44,6 +44,32 @@ def test_empty_node_suite_cannot_fall_back_to_auto_discovery(tmp_path):
     assert result['status'] == 'error' and result['returncode'] is None
 
 
+@pytest.mark.parametrize('fails', [False, True])
+def test_pytest_keeps_reports_and_only_failed_scratch(tmp_path, monkeypatch, fails):
+    """用真实 pytest 子进程生成临时遥测，验证成功清理、失败留证和报告可读。"""
+    sample = tmp_path / 'test_scratch.py'
+    sample.write_text('def test_log(tmp_path):\n'
+                      '    (tmp_path / "sample.ulg").write_bytes(b"fixture")\n'
+                      f'    assert {not fails}\n', encoding='utf-8')
+    monkeypatch.setitem(verify['MIN_PASS'], str(sample), 1)
+    monkeypatch.setitem(verify['RUN_ENV'], 'PYTEST_DISABLE_PLUGIN_AUTOLOAD', '1')
+    other = tmp_path / 'pytest-2'
+    other.mkdir()
+    (other / 'untouched').write_bytes(b'other')
+    cmd = [sys.executable, '-m', 'pytest', str(sample), '-q']
+    result = verify['run_check'](tmp_path, 1, 'sample', cmd, ROOT, 30)
+    assert result['status'] == ('fail' if fails else 'pass')
+    assert result['tests']['tests'] == 1
+    assert all((tmp_path / result[key]).is_file() for key in ('junit', 'stdout', 'stderr'))
+    assert verify['run_check'](tmp_path, 2, 'existing', cmd, ROOT, 30)['status'] == 'error'
+    assert (other / 'untouched').read_bytes() == b'other'
+    scratch = tmp_path / 'pytest-1'
+    if fails:
+        assert next(scratch.rglob('sample.ulg')).read_bytes() == b'fixture'
+    else:
+        assert not scratch.exists()
+
+
 def test_skips_are_not_passes(tmp_path):
     """报告中测试总数充足，但真实通过数少一项。"""
     limit = verify['MIN_PASS']['tests/']

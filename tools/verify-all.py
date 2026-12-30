@@ -226,6 +226,7 @@ def count_tests(result: dict, folder: Path, suite: str) -> None:
 def run_check(folder: Path, index: int, name: str, cmd: list[str], cwd: Path, timeout: int) -> dict:
     """隔离测试报告和临时目录；拒绝空列表触发 Node 全仓自动发现。"""
     suite = None
+    scratch = None
     xml = folder / f'{index:02d}.xml'
     if cmd[:2] == ['node', '--test']:
         suite = 'node'
@@ -234,14 +235,25 @@ def run_check(folder: Path, index: int, name: str, cmd: list[str], cwd: Path, ti
                     'error': '没有找到 *.test.mjs，未启动 Node', 'seconds': 0}
     if cmd[1:3] == ['-m', 'pytest']:
         suite = cmd[3]
+        scratch = folder / f'pytest-{index}'
+        # pytest 会先清空既有 basetemp。拒绝复用任何旧路径，避免覆盖前次失败现场。
+        if os.path.lexists(scratch):
+            return {'name': name, 'command': cmd, 'status': 'error', 'returncode': None,
+                    'error': f'测试临时目录已存在：{scratch}', 'seconds': 0}
         cmd = [*cmd, '-p', 'no:cacheprovider', '-rs', f'--junitxml={xml}',
-               f'--basetemp={folder / f"pytest-{index}"}']
-    env = dict(RUN_ENV, PYTHONUTF8='1', NO_COLOR='1')
+               f'--basetemp={scratch}', '-o', 'tmp_path_retention_policy=failed']
+    env = dict(RUN_ENV, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1', NO_COLOR='1')
     result = evidence.execute(folder, index, name, cmd, cwd, timeout, env)
     if xml.exists():
         result['junit'] = xml.name
     if suite:
         count_tests(result, folder, suite)
+    if scratch is not None and result['status'] == 'pass' and scratch.is_dir():
+        # 明确指定 basetemp 时，pytest 只回收成功用例的 tmp_path。这里只移除空壳。
+        try:
+            scratch.rmdir()
+        except OSError:
+            result['retained_scratch'] = scratch.name
     return result
 
 
