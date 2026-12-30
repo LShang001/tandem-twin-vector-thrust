@@ -93,6 +93,76 @@ static bool baroFusionObservationFresh()
   return true;
 #endif
 }
+
+// 室内（假原点）气压相对高度状态：相对高度以参考 EKF 高度为零点，
+// 由气压+IMU 融合结果驱动，供室内定高控制环与 0x05 ALT_FU 遥测共同使用。
+static double s_indoor_baro_ref_ekf_alt_m = 0.0;
+static bool s_indoor_baro_ref_ready = false;
+static float s_indoor_baro_conv_s = 0.0f;
+static bool s_indoor_baro_conv_ok = false;
+
+/**
+ * @brief 推进室内气压相对高度的地面解锁收敛保持计时（每导航拍调用一次）
+ * @param dt_s 本次导航周期步长 [s]
+ * @note 非假原点或使用 DETA100 直出导航时清零，保证该判据只在假原点内置 EKF 模式成立。
+ */
+static void stepIndoorBaroConvergence(const float dt_s, const bool deta100_output_active)
+{
+  if (!nav_initialized_with_fake_origin || deta100_output_active)
+  {
+    s_indoor_baro_conv_s = 0.0f;
+    s_indoor_baro_conv_ok = false;
+    return;
+  }
+  float v_diag[3] = {0.0f, 0.0f, 0.0f};
+  for (int i = 0; i < 3; ++i)
+  {
+    v_diag[i] = std::sqrt(std::fmax(nav_ekf.covariance_diag(3 + i), 0.0f));
+  }
+  const float vel_sigma = std::fmax(v_diag[0], std::fmax(v_diag[1], v_diag[2]));
+  const float vel_pos_sigma =
+      std::sqrt(std::fmax(nav_ekf.covariance_diag(2), 0.0f));
+  const InsIndoorArmConvInput in{
+      nav_system_initialized,
+      nav_ekf.covariance_is_healthy(),
+      baroFusionObservationFresh() && s_indoor_baro_ref_ready,
+      vel_pos_sigma,
+      vel_sigma,
+      nav_ekf.tilt_sigma_rad() * 57.29578f,
+      nav_ekf.body_xy_sigma_rad() * 57.29578f,
+      nav_ekf.ned_vel_mps().norm()};
+  if (InsIndoorBaroConvOk(in) && dt_s > 0.0f)
+  {
+    s_indoor_baro_conv_s += dt_s;
+  }
+  else
+  {
+    s_indoor_baro_conv_s = 0.0f;
+  }
+  s_indoor_baro_conv_ok = (s_indoor_baro_conv_s >= kInsIndoorArmHoldS);
+}
+
+void resetIndoorBaroRelativeHeightOrigin()
+{
+  s_indoor_baro_ref_ready = false;
+  s_indoor_baro_conv_s = 0.0f;
+  s_indoor_baro_conv_ok = false;
+  if (baroFusionObservationFresh() && std::isfinite(nav_ekf.alt_m()))
+  {
+    s_indoor_baro_ref_ekf_alt_m = nav_ekf.alt_m();
+    s_indoor_baro_ref_ready = true;
+  }
+}
+
+bool indoorBaroRelativeHeightValid()
+{
+  return s_indoor_baro_ref_ready && baroFusionObservationFresh();
+}
+
+bool indoorBaroRelativeArmReady()
+{
+  return s_indoor_baro_conv_ok && indoorBaroRelativeHeightValid();
+}
 #ifdef BFS_PRELAUNCH_ALIGN_STABILITY_GATE
 #include "ins_prelaunch_align.h"
 #endif
@@ -1271,6 +1341,9 @@ void resetMissionBenchNavigation()
   g_gnss_outage_age_s=1.0e5f;s_gnss_last_epoch_us=0u;
   relative_north=relative_east=relative_down=0.f;
   estimated_height=estimated_velocity=0.f;
+  s_indoor_baro_ref_ready = false;
+  s_indoor_baro_conv_s = 0.0f;
+  s_indoor_baro_conv_ok = false;
   INS_GNSS_Packet.velocity_north=INS_GNSS_Packet.velocity_east=INS_GNSS_Packet.velocity_down=0.f;
   for (unsigned i=0;i<16;++i) raw_rc_values[i]=0;
   g_imu_static_calibrated=false;g_static_calib_s=0;
@@ -4335,16 +4408,39 @@ void handleNavigationSystem()
       Geodetic_Pos_Packet.height = nav_ekf.alt_m();
 
       // --- 3. 注入融合相对位置 (每4帧计算一次, 桌面静止时位置几乎不变)
+      stepIndoorBaroConvergence(nav_update_dt_s, use_deta100_output);
       if (is_origin_lla_set && nav_initialized_with_fake_origin)
       {
-        // 假原点下 EKF 的 LLA 还在假原点附近，直接算 lla2ned 会得到几 km 偏移；
-        // 在首次高质量 GNSS 重锚前，相对位置保持 0（局部递推起点）。
+        // 假原点水平位置无可靠参考系（直接 lla2ned 可能有几 km 偏移），水平相对位置仍保持 0；
+        // 垂直方向按用户要求用气压参与 EKF 融合后的相对高度：气压新鲜时输出相对参考基准的
+        // 融合高度（基准在首次就绪或解锁沿对齐归零）；气压从未就绪保持 0，不用纯惯导漂高；
+        // 曾就绪后短暂断流则冻结最后有效值并由 alt_sta bit1=0 如实上报失效。
         relative_north = 0.0f;
         relative_east = 0.0f;
-        relative_down = 0.0f;
+        if (baroFusionObservationFresh())
+        {
+          if (!s_indoor_baro_ref_ready && std::isfinite(nav_ekf.alt_m()))
+          {
+            s_indoor_baro_ref_ekf_alt_m = nav_ekf.alt_m();
+            s_indoor_baro_ref_ready = true;
+          }
+          float indoor_rd_m = 0.0f;
+          if (s_indoor_baro_ref_ready &&
+              InsComputeBaroRelativeDown(s_indoor_baro_ref_ekf_alt_m,
+                                         static_cast<float>(nav_ekf.alt_m()),
+                                         &indoor_rd_m))
+          {
+            relative_down = indoor_rd_m;
+          }
+        }
+        else if (!s_indoor_baro_ref_ready)
+        {
+          relative_down = 0.0f;
+        }
       }
       else if (is_origin_lla_set)
       {
+        s_indoor_baro_ref_ready = false;
         // 垂直控制需要 200Hz 更新；局部飞行范围内高度差与 NED Down 严格反号。
         relative_down = static_cast<float>(origin_alt_m - nav_ekf.alt_m());
         static uint32_t lla2ned_skip = 0;

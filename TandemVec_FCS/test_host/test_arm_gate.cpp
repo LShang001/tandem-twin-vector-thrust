@@ -102,6 +102,17 @@ int main()
   check(arming::isAirborneAtArmRequest(10.0f, 10.0f),
         "T5 大量（10/10）判空中");
 
+  // ---- T6 地面解锁导航就绪合成：通用收敛与室内气压相对收敛二选一，且必须已初始化 ----
+  std::printf("T6 地面解锁导航就绪合成\n");
+  check(arming::navReadyForGroundArm(true, false, true),
+        "T6 通用 g_ekf_converged=true 放行（原 GNSS/真原点路径不变）");
+  check(arming::navReadyForGroundArm(false, true, true),
+        "T6 假原点水平 σ 不可观但室内气压相对收敛就绪：放行");
+  check(!arming::navReadyForGroundArm(false, false, true),
+        "T6 两条收敛判据都不满足：拒绝地面解锁");
+  check(!arming::navReadyForGroundArm(true, true, false),
+        "T6 导航未初始化即使两个收敛标志异常为 true 也拒绝");
+
   std::printf("\n解锁门回归：%s（%d 项检查，失败 %d 项）\n",
               g_fail == 0 ? "全部通过" : "存在失败", g_checks, g_fail);
   return g_fail == 0 ? 0 : 1;

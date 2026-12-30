@@ -472,27 +472,29 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
 {
   ano_rx_total++;
 #ifdef BFS_LINKHUB_MISSION
+  // UART8 在台架与注入期间只属于 HIL。自动台架仍允许原 UART6 宿主测试链路。
+  if (s_ano_port!=&AnoCom && (run_mode::bench() || g_hil_mode)) return;
   // 手册 §6 的 GPS 航点库只存 RAM，不经任何自动激活路径。
   const uint8_t dst=s_ano_port->rxSource()==0xFE ? 0xFE : ANO_GND_STATION_ADDR;
   if (funcCode==0x60 || funcCode==0x61) {
-    if (s_ano_port!=&AnoCom || Serial6.availableForWrite()<32) return;
+    if (anoReplyTxFree()<32) return;
     auto &db=mission::archive();
     if (funcCode==0x60 && len==1) {
-      if (data[0]==0xff) AnoCom.sendData(dst,0x60,&db.count,1);
+      if (data[0]==0xff) s_ano_port->sendData(dst,0x60,&db.count,1);
       else if (data[0]<db.count) {
-        uint8_t row[22]; db.points[data[0]].pack(row,data[0]);AnoCom.sendData(dst,0x61,row,22);
+        uint8_t row[22]; db.points[data[0]].pack(row,data[0]);s_ano_port->sendData(dst,0x61,row,22);
       }
     } else if (funcCode==0x61 && len==22 && !g_is_unlocked && !failsafe_in_flight && !g_hil_mode && db.write(data)) {
-      uint8_t ack[3]={0x61,rxSumCheck,rxAddCheck};AnoCom.sendData(dst,0,ack,3);
+      uint8_t ack[3]={0x61,rxSumCheck,rxAddCheck};s_ano_port->sendData(dst,0,ack,3);
     }
     return;
   }
-  // 仅 UART6。无周期下行，板端不等待串口；收不到回执时地面端必须停止续租。
+  // 飞行时按请求来源回到 UART6 或 UART8。无周期下行，板端不等待串口；收不到回执时地面端必须停止续租。
   if (funcCode==mission::kRequest) {
     uint8_t reply[mission::kReplyBytes];
-    if (s_ano_port==&AnoCom && Serial6.availableForWrite()>=mission::kReplyBytes+8) {
+    if (anoReplyTxFree()>=mission::kReplyBytes+8) {
       const uint8_t bytes=mission::exchange(mission::controller(),millis(),data,len,reply);
-      if (bytes) AnoCom.sendData(dst,mission::kResponse,reply,bytes);
+      if (bytes) s_ano_port->sendData(dst,mission::kResponse,reply,bytes);
     }
     return;
   }
@@ -742,34 +744,46 @@ void handleAnoCom()
    // ★ 2026-11-05：USB 调试口（Serial8）DBG 入口——没有数传接线时也能进控制台。
    // 非 0xAB 帧头字节才可消费作 DBG 文本；遇 0xAB 留给 AnoComUsb.receiveData() 解析。
    // 进入后 s_dbg_port 指向 Serial8 并暂停 USB 遥测，命令回显与打印都走 USB。
-  if (!s_dbg_mode && !g_hil_mode) {
+  // 两口独立保留文本行。USB 跨拍载荷不能被 DBG 扫描吃掉或被另一口拼成命令。
+  static char usbLine[64];
+  static uint8_t usbLen=0;
+  bool usbScan=true;
+#ifdef BFS_ANOCOM_ON_USB
+  static uint32_t usbSince=0;
+  const auto usbPlan=bfs::comm::arbitrateAnoRxStall(s_dbg_mode || g_hil_mode, false,
+      !run_mode::bench() && !s_mav_active && AnoComUsb.rxStalled(), millis(), usbSince);
+  if (usbPlan.reset_rx) AnoComUsb.rxReset();
+  usbSince=usbPlan.next_stall_since_ms;
+  usbScan=usbPlan.run_dbg_scan;
+#endif
+  if (usbScan && !s_dbg_mode && !g_hil_mode) {
     while (Serial8.available() && !s_dbg_mode) {
       const int c = Serial8.peek();
       // AnoCom 帧头：停止消费，整帧留给 AnoComUsb.receiveData() 解析
       // （BFS_ANOCOM_ON_USB 时该口同时承载参数链路，不能用 DBG 扫描器吞字节）
-      if (c == ANO_FRAME_HEAD && !run_mode::bench()) {
-        dbg_line_len = 0;
+      if (c == ANO_FRAME_HEAD && !run_mode::bench() && !s_mav_active) {
+        usbLen = 0;
         break;
       }
       Serial8.read();
       if (c == '\n') {
-        if (dbg_line_len == 3 && dbg_line[0] == 'D' && dbg_line[1] == 'B' && dbg_line[2] == 'G') {
+        if (usbLen == 3 && usbLine[0] == 'D' && usbLine[1] == 'B' && usbLine[2] == 'G') {
           // 2026-12-05：解锁状态下拒绝进入 DBG（同 Serial6 口径）。
           if (g_is_unlocked) {
-            dbg_line_len = 0;
+            usbLen = 0;
             Serial8.println(F("[DBG] 已解锁，拒绝进入调试模式（保持遥测与时序）"));
             break;
           }
           s_dbg_mode = true;
           s_dbg_port = &Serial8;
           s_dbg_last_activity_ms = 0;
-          dbg_line_len = 0;
+          usbLen = 0;
           Serial8.println(F("[DBG] Debug mode ON (USB Serial8). Type 'help' / 'exit'."));
           return;
         }
-        dbg_line_len = 0;
-      } else if (dbg_line_len < (int)(sizeof(dbg_line) - 1)) {
-        dbg_line[dbg_line_len++] = (char)c;
+        usbLen = 0;
+      } else if (usbLen < (int)(sizeof(usbLine) - 1)) {
+        usbLine[usbLen++] = (char)c;
       }
     }
   }
@@ -1284,7 +1298,7 @@ void handleAnoCom()
                                INS_GNSS_Packet.velocity_east * 100,
                                -INS_GNSS_Packet.velocity_down * 100);
         // 高度：气压 / 2状态垂直KF / EKF融合（与 EKF 对比用，激光通道空闲）
-        // ALT_STA 位图（@ref PROTOCOL-001 §5 工程定义）：bit0 气压新鲜有效、bit1 融合高度有真实原点、bit2 气压健康疑似。
+        // ALT_STA 位图（@ref PROTOCOL-001 §5 工程定义）：bit0 气压新鲜有效、bit1 融合相对高度有效、bit2 气压健康疑似。
         bool baro_sta_fresh = true;
 #ifdef ARDUINO_ARCH_STM32
         const bfs::BaroSampleStatus baro_sta_bs = baroSampleStatus();
@@ -1293,7 +1307,8 @@ void handleAnoCom()
             baroMeasurementReady(), kInsBaroMaxFusionAgeMs);
 #endif
         const bool fus_sta_valid =
-            (nav_system_initialized && is_origin_lla_set && !nav_initialized_with_fake_origin);
+            (nav_system_initialized && is_origin_lla_set) &&
+            (!nav_initialized_with_fake_origin || indoorBaroRelativeHeightValid());
         const uint8_t alt_sta_byte =
             InsAltitudeStatusByte(baro_sta_fresh, fus_sta_valid, g_baro_health_suspect);
         ano.sendAltitudeData(baro_altitude, vfk_height, estimated_height, alt_sta_byte);

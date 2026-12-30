@@ -103,6 +103,69 @@ int main()
   require(InsAltitudeStatusByte(true, true, true) == 0x07U,
           "barometer suspect flag should set bit2 without clearing validity bits");
 
+  // T8：假原点室内气压相对高度换算——气压融合参与、相对高度以基准为零
+  float rel_down_m = 99.0f;
+  require(InsComputeBaroRelativeDown(50.0, 53.25f, &rel_down_m) &&
+              nearlyEqual(rel_down_m, -3.25) &&
+              nearlyEqual(InsRelativeHeightUpFromNedDown(rel_down_m), 3.25),
+          "3.25 m climb above EKF baro origin should map to relative_down=-3.25 (height up +3.25)");
+  require(InsComputeBaroRelativeDown(50.0, 48.5f, &rel_down_m) &&
+              nearlyEqual(rel_down_m, 1.5) &&
+              nearlyEqual(InsRelativeHeightUpFromNedDown(rel_down_m), -1.5),
+          "1.5 m descent below EKF baro origin should map to height up -1.5");
+  require(InsComputeBaroRelativeDown(50.0, 50.0f, &rel_down_m) && rel_down_m == 0.0f,
+          "current EKF altitude equal to reference should give exact zero relative height");
+  rel_down_m = 77.0f;
+  require(!InsComputeBaroRelativeDown(
+              std::numeric_limits<double>::quiet_NaN(), 50.0f, &rel_down_m) &&
+              rel_down_m == 77.0f,
+          "NaN reference altitude must be rejected without writing output");
+  require(!InsComputeBaroRelativeDown(
+              50.0, std::numeric_limits<float>::infinity(), &rel_down_m),
+          "Inf current altitude must be rejected");
+  require(!InsComputeBaroRelativeDown(50.0, 50.0f, nullptr),
+          "null output pointer for relative_down must be rejected");
+
+  // T9：室内假原点地面解锁收敛判据——豁免不可观水平 σ 但绝不放宽垂直/姿态/速度门
+  const InsIndoorArmConvInput ok_in{true, true, true, 1.8f, 0.2f, 0.6f, 0.7f, 0.05f};
+  require(InsIndoorBaroConvOk(ok_in),
+          "nominal indoor baro vertical and attitude convergence should pass");
+  require(InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 4.9f, 0.2f, 0.6f, 0.7f, 0.49f}),
+          "values strictly below all thresholds should pass");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, false, 1.8f, 0.2f, 0.6f, 0.7f, 0.05f}),
+          "stale or missing barometer must block indoor relative arm convergence");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{false, true, true, 1.8f, 0.2f, 0.6f, 0.7f, 0.05f}),
+          "uninitialized navigation must block indoor relative arm convergence");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, false, true, 1.8f, 0.2f, 0.6f, 0.7f, 0.05f}),
+          "unhealthy covariance must block indoor relative arm convergence");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 5.0f, 0.2f, 0.6f, 0.7f, 0.05f}),
+          "vertical position sigma exactly at 5 m must fail (strict <)");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 20.0f, 0.2f, 0.6f, 0.7f, 0.05f}),
+          "large vertical position sigma must fail (baro not constraining EKF height)");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 1.8f, 1.0f, 0.6f, 0.7f, 0.05f}),
+          "velocity sigma at 1 m/s boundary must fail (strict <)");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 1.8f, 0.2f, 3.0f, 0.7f, 0.05f}),
+          "tilt sigma at 3 deg boundary must fail (strict <)");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 1.8f, 0.2f, 0.6f, 3.1f, 0.05f}),
+          "body xy sigma above 3 deg must fail");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true, 1.8f, 0.2f, 0.6f, 0.7f, 0.5f}),
+          "ground speed at 0.5 m/s boundary must fail (strict <)");
+  require(!InsIndoorBaroConvOk(
+              InsIndoorArmConvInput{true, true, true,
+                                   std::numeric_limits<float>::quiet_NaN(),
+                                   0.2f, 0.6f, 0.7f, 0.05f}),
+          "NaN vertical position sigma must fail closed");
+
   std::puts("[PASS] altitude reference tests");
   return 0;
 }

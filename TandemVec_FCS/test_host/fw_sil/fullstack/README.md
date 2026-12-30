@@ -444,7 +444,7 @@ UB 污染。根因是 `ekf_15_state.h` 的 `phi_at_time` lambda 用 `const auto`
 |---|---|---|---|
 | 1 | 测试预设 `nav_system_initialized = true` | 初始化分支永不进入，四元数全零 → 判自由落体，`est_h` −50 → −708 m | 测试错 |
 | 2 | 漏 `#ifdef BFS_EKF_BARO_ALTITUDE_UPDATE` | 气压融合整段没编进去 | 构建错 |
-| 3 | 无 GNSS 时 `relative_down` 被置 0 | `estimated_height` 恒 0 | 安全设计 |
+| 3 | 无 GNSS 且气压未就绪/无有效样本时 `relative_down` 为 0（2026-12-30 晚前假原点下恒置 0） | `estimated_height` 恒 0 | 气压无源保护；气压新鲜时假原点已改用 EKF 气压融合相对高度（水平仍置 0） |
 | 4 | 只发 NAV-PVT、不发 NAV-EOE | `fix=3` 但 epoch 从不入队，`PopEpoch` 恒 false | 协议理解错 |
 | 5 | 先设目标高度、后切模式 | 首次进 AUTO_ALTITUDE 时 `target_altitude = 当前高度` 覆盖回 0 | 时序错 |
 

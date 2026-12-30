@@ -146,13 +146,11 @@ void delayHook(uint32_t us) { advanceQ4(static_cast<uint64_t>(us) * 4ULL); }
 // ------------------------------------------------------------
 // UBX NAV-PVT 帧构造（真机 GNSS 链路的真实输入格式）
 //
-// 为什么必须给 GNSS：`navigation_task.cpp` 里相对高度有这段分支——
-//    if (is_origin_lla_set && nav_initialized_with_fake_origin)
-//        relative_down = 0.0f;      // 假原点下不把相对位置交给控制环
-// 而 `nav_initialized_with_fake_origin` 只由 `gps_available` 决定（无 GNSS 即为 true）。
-// 也就是说：**没有 GNSS 时飞控设计上就不提供相对高度**，定高环拿到的 estimated_height
-// 恒为 0。这是安全设计（防假原点下的位置误差进控制），不是仿真缺陷。
-// 所以要让定高闭环成立，必须把 GNSS 观测也接进来。
+// 为什么本测试给 GNSS：本测试验证的是含水平位置环的完整闭环（pos-hold/position）。
+// 2026-12-30 晚起（用户明确要求），假原点下气压新鲜有效时垂直 relative_down 已改为
+// EKF 气压融合相对高度（参考基准在解锁沿归零），支持室内无 GNSS 纯气压定高；
+// 但水平 relative_north/east 在假原点下仍保持 0（不开无基准水平位置闭环），
+// 所以要让水平位置/定点闭环成立，仍必须把 GNSS 观测接进来。
 // ------------------------------------------------------------
 struct UbxNavPvt
 {

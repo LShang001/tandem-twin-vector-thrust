@@ -55,6 +55,14 @@ Vector3 current_omega_dps_body_filtered(0.0, 0.0, 0.0);
 #ifndef FW_SIL_REAL_NAV
 void setNavigationOriginFromLlaRad(double, double, double) {}
 #endif
+#ifndef FW_SIL_REAL_NAV
+// 室内气压相对高度/解锁收敛接口的桩（定义于真实 navigation_task.cpp）：
+// 不接导航任务的纯控制律 SIL 返回 false/空操作，使 navReadyForGroundArm 退化为
+// 原有通用 g_ekf_converged 判据，保持纯控制律测试与改前行为逐位一致。
+bool indoorBaroRelativeHeightValid() { return false; }
+bool indoorBaroRelativeArmReady() { return false; }
+void resetIndoorBaroRelativeHeightOrigin() {}
+#endif
 #endif
 // 全链路目标链接真实 src/sensor_baro.cpp；普通 SIL 从 plant 直接注入气压状态。
 #ifndef FW_SIL_REAL_IMU

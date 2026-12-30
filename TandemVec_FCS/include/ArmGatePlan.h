@@ -72,6 +72,27 @@ inline bool armGateRequiresNavReady(bool currently_unlocked,
     return !isAirborneAtArmRequest(height_up_m, vel_down_mps);
 }
 
+/**
+ * @brief 地面「锁定→解锁」被判定需要检查导航就绪后，计算本次是否放行
+ * @param[in] ekf_converged 通用 g_ekf_converged（含三维位置 σ<10 m 连续 3 s）
+ * @param[in] indoor_baro_arm_ready 假原点气压相对高度专用收敛（垂向/姿态/速度/3s 满足且气压新鲜）
+ * @param[in] nav_initialized 导航系统是否已初始化
+ * @return true = 导航就绪可放行；false = 拒绝地面解锁
+ * @note 两条就绪路径是「或」关系且都必须 nav_initialized=true：通用 GNSS/真原点路径零变化；
+ *       仅当室内假原点下水平位置 σ 不可观时，允许使用独立的垂向气压收敛判据作为替代。
+ * @test test_host/test_arm_gate.cpp
+ */
+inline bool navReadyForGroundArm(bool ekf_converged,
+                                 bool indoor_baro_arm_ready,
+                                 bool nav_initialized)
+{
+    if (!nav_initialized)
+    {
+        return false;
+    }
+    return ekf_converged || indoor_baro_arm_ready;
+}
+
 }  // namespace arming
 }  // namespace bfs
 

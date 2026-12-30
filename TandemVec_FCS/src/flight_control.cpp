@@ -257,12 +257,11 @@ void process_control_inputs(ControlInputs_t &inputs)
           g_is_unlocked, inputs.is_unlocked, estimated_height,
           static_cast<float>(INS_GNSS_Packet.velocity_down)))
   {
-    // ★ 2026-11-05 用户要求：**去掉加速度（静止速度）与倾角 σ 限制**。
-    //   原设计四项：EKF 收敛 / 系统初始化 / 静止速度 <1 m/s / 倾角 σ <5°。
-    //   地面调试阶段后两项会因手持/倾斜箭体持续不满足而拒绝解锁，现只保留
-    //   系统就绪两项（EKF 已收敛 + 导航系统已初始化）。
-    //   恢复方法：把 nav_ready 改回四项表达式（原式见 git 历史 4dadd75 之前）。
-    const bool nav_ready = g_ekf_converged && nav_system_initialized;
+    // 通用路径仍为 EKF 已收敛 + 导航系统已初始化；室内假原点下三维位置 σ 含不可观的
+    // 水平位置 σ，允许改用室内气压相对收敛判据（垂向 σ/速度 σ/倾角 σ/地面速度/3s 保持全保留，
+    // 且要求气压新鲜有效，纯函数 navReadyForGroundArm 在 ArmGatePlan.h，宿主单测覆盖）。
+    const bool nav_ready = bfs::arming::navReadyForGroundArm(
+        g_ekf_converged, indoorBaroRelativeArmReady(), nav_system_initialized);
     if (!nav_ready)
     {
       inputs.is_unlocked = false;
@@ -440,6 +439,8 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
     {
       Serial8.println("[Arm] Barometer reference reset skipped: invalid sample.");
     }
+    // 室内假原点相对高度基准同步对齐到解锁时刻的 EKF 高度（原点精确归零，无阶跃）
+    resetIndoorBaroRelativeHeightOrigin();
 
     // 起飞点是控制坐标原点，所有对外相对位置和高度立即清零。
     relative_north = 0.0f;

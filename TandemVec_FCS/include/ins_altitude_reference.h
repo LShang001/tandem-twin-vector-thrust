@@ -54,11 +54,12 @@ inline bool InsBaroObservationFresh(const uint32_t now_ms,
 /**
  * @brief 组装 AnoCom 0x05 高度帧 ALT_STA 字节（本工程位定义）
  * @param baro_fresh 气压高度有效（驱动正常且样本新鲜）
- * @param fus_height_valid 融合相对高度有效（有真实原点锚定、非假原点强制零输出）
+ * @param fus_height_valid 融合相对高度有效（真实 GNSS 原点锚定，或假原点下气压相对基准已建立且气压新鲜）
  * @param baro_suspect 气压健康监测判疑似漂移/卡死（BaroHealth Suspect）
- * @return 位图：bit0(0x01)=气压高度有效，bit1(0x02)=融合高度有效，bit2(0x04)=气压健康疑似
+ * @return 位图：bit0(0x01)=气压高度有效，bit1(0x02)=融合相对高度有效，bit2(0x04)=气压健康疑似
  * @note 旧固件恒发 1；本工程从 2026-12-30 起按位表达真实可用性，供地面站区分
- *       “气压计故障”（bit0=0）与“气压正常但室内无 GNSS 原点”（bit0=1, bit1=0）。
+ *       “气压计故障/断流”（bit0=0）与“气压正常但融合相对高度未就绪”（bit0=1, bit1=0）。
+ *       室内假原点气压相对高度融合就绪时 bit0=1 且 bit1=1（0x03）。
  *       帧格式与字节长度不变（@ref PROTOCOL-001 §5）。
  */
 inline uint8_t InsAltitudeStatusByte(const bool baro_fresh,
@@ -100,6 +101,90 @@ inline bool InsComputeAbsoluteBaroAltitude(
 inline float InsRelativeHeightUpFromNedDown(const float relative_down_m)
 {
   return -relative_down_m;
+}
+
+/**
+ * @brief 由 EKF 参考基准高度与当前融合高度计算相对 NED 向下高度
+ * @param[in] reference_ekf_alt_m 参考基准时刻的 EKF 绝对高度 [m]
+ * @param[in] current_ekf_alt_m 当前 EKF 融合绝对高度 [m]
+ * @param[out] relative_down_m 相对 NED 向下高度（向下为正）[m]，失败时不写
+ * @return true 输入与结果均有限；false 空指针、NaN 或 Inf
+ * @formula relative_down = reference_ekf_alt_m − current_ekf_alt_m；
+ *          InsRelativeHeightUpFromNedDown(relative_down) = current_ekf_alt_m − reference_ekf_alt_m
+ * @ref MOD-002 §2（NED 下正、高度向上为正）与 INS 相对高度换算约定
+ * @units m
+ * @see test_host/test_altitude_reference.cpp
+ */
+inline bool InsComputeBaroRelativeDown(const double reference_ekf_alt_m,
+                                       const float current_ekf_alt_m,
+                                       float *relative_down_m)
+{
+  if (relative_down_m == nullptr || !std::isfinite(reference_ekf_alt_m) ||
+      !std::isfinite(current_ekf_alt_m))
+  {
+    return false;
+  }
+  const double rd = reference_ekf_alt_m - static_cast<double>(current_ekf_alt_m);
+  if (!std::isfinite(rd))
+  {
+    return false;
+  }
+  *relative_down_m = static_cast<float>(rd);
+  return std::isfinite(*relative_down_m);
+}
+
+/** 室内气压相对高度地面解锁收敛的最大垂向位置 σ [m]（水平 σ 在假原点下不可观，不入判据） */
+static constexpr float kInsIndoorArmMaxVelPosSigmaM = 5.0f;
+/** 室内气压相对高度地面解锁收敛的最大速度 σ [m/s]（与通用 EKF 收敛判据一致） */
+static constexpr float kInsIndoorArmMaxVelSigmaMps = 1.0f;
+/** 室内气压相对高度地面解锁收敛的最大倾角/机体 σ [deg]（与通用 EKF 收敛判据一致） */
+static constexpr float kInsIndoorArmMaxSigmaDeg = 3.0f;
+/** 室内气压相对高度地面解锁收敛的最大地面速度 [m/s]（与通用 EKF 收敛判据一致） */
+static constexpr float kInsIndoorArmMaxSpeedMps = 0.5f;
+/** 室内气压相对高度地面解锁连续满足时长要求 [s]（与通用 EKF 收敛判据一致） */
+static constexpr float kInsIndoorArmHoldS = 3.0f;
+
+/** @brief 室内气压相对高度地面解锁收敛判据输入（全部为显式标量，不读全局量） */
+struct InsIndoorArmConvInput
+{
+  bool nav_initialized;
+  bool cov_healthy;
+  bool baro_rel_fresh;
+  float vel_pos_sigma_m;
+  float vel_sigma_mps;
+  float tilt_sigma_deg;
+  float body_xy_sigma_deg;
+  float speed_mps;
+};
+
+/**
+ * @brief 判定室内假原点气压相对高度模式下当前帧是否满足地面解锁收敛条件（不含保持时长）
+ * @param[in] in 判据输入结构体
+ * @return true = 各项有界且有限；false = 任一超门限、非有限、气压未就绪或未初始化
+ * @details 仅豁免假原点下无水平观测源时物理上不可观的水平位置 σ；垂直位置 σ、速度 σ、
+ *          倾角 σ、机体 XY σ、地面速度、协方差健康与气压新鲜度门全部保留且与通用判据同严。
+ *          保持时长（≥ kInsIndoorArmHoldS）由调用方用 dt 累加判定。
+ * @ref MOD-002 §2 与 EKF 收敛判据（协方差对角索引 2 为垂直位置方差）
+ * @units m、m/s、deg
+ * @see test_host/test_altitude_reference.cpp
+ */
+inline bool InsIndoorBaroConvOk(const InsIndoorArmConvInput &in)
+{
+  if (!in.nav_initialized || !in.cov_healthy || !in.baro_rel_fresh)
+  {
+    return false;
+  }
+  if (!std::isfinite(in.vel_pos_sigma_m) || !std::isfinite(in.vel_sigma_mps) ||
+      !std::isfinite(in.tilt_sigma_deg) || !std::isfinite(in.body_xy_sigma_deg) ||
+      !std::isfinite(in.speed_mps))
+  {
+    return false;
+  }
+  return in.vel_pos_sigma_m < kInsIndoorArmMaxVelPosSigmaM &&
+         in.vel_sigma_mps < kInsIndoorArmMaxVelSigmaMps &&
+         in.tilt_sigma_deg < kInsIndoorArmMaxSigmaDeg &&
+         in.body_xy_sigma_deg < kInsIndoorArmMaxSigmaDeg &&
+         in.speed_mps < kInsIndoorArmMaxSpeedMps;
 }
 
 /** @brief NED 向下垂速 → 向上垂速（取负） */

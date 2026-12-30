@@ -102,6 +102,21 @@ GPSFixType mapUbxFixToDeta100FixType(bfs::Ubx::Fix ubx_fix);
 void setNavigationOriginFromLlaRad(const double lat_rad, const double lon_rad, const double alt_m);
 
 /**
+ * @brief 将室内（假原点）气压相对高度参考基准对齐到当前 EKF 高度（解锁沿调用，原点归零）
+ */
+void resetIndoorBaroRelativeHeightOrigin();
+
+/**
+ * @brief 室内假原点气压相对高度当前是否有效（参考已建立且气压观测新鲜）
+ */
+bool indoorBaroRelativeHeightValid();
+
+/**
+ * @brief 室内假原点气压相对高度模式下地面解锁收敛判据是否已连续满足门限时长
+ */
+bool indoorBaroRelativeArmReady();
+
+/**
  * @brief 双矢量航向融合算法
  *
  * 利用 GPS 地速矢量和光流机体速度矢量几何解算真实航向：
