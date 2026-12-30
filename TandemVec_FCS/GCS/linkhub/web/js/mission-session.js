@@ -4,10 +4,11 @@
  * @frame NED 的 D 反向，位置北东上
  * @units m、ms
  */
-import {api,askConfirm} from './core.js';
+import {api,askConfirm,state as linkState} from './core.js';
 import {controls} from './mission-stick.js';
 import {consume} from './mission-handoff.js';
 
+const wire=()=>linkState.status?.gateway?'UART8':'UART6';
 const phases=['未授权','就绪','执行中','驻留','已暂停','手动微调','已完成','已交还'];
 const reasons=['','飞手或推进条件不满足','飞手动杆','已离开定点角度模式','定位或航向不可用','超出局部范围',
   '等待 CH10 低位保持后切高','指令超时','跟踪偏差或速度超限','接近禁入区','主动退出','等待稳定悬停','授权或任务超时','控制周期异常','起飞点失效，已交还控制','返航路径复核失败，已交还控制'];
@@ -35,7 +36,7 @@ export function session(root,read,update,adopt){
   const status=text=>{$('message').textContent=text;};
   function paint(){
     const phase=state?.phase;
-    $('mode').textContent=state?.phase>=6?(sim?'仿真结束':'实机 · 已交还'):sid?(sim?'共轴 SIL · 仿真':'UART6 · 实机'):opening?'正在接入':'离线规划';
+    $('mode').textContent=state?.phase>=6?(sim?'仿真结束':'实机 · 已交还'):sid?(sim?'共轴 SIL · 仿真':wire()+' · 实机'):opening?'正在接入':'离线规划';
     $('mode').classList.toggle('real',!!sid&&!sim);
     $('source').textContent=state?(sim?'仿真':'实机')+' · '+phaseText(state):'';
     $('source').classList.toggle('real',!!state&&!sim);
@@ -99,9 +100,9 @@ export function session(root,read,update,adopt){
     if(action==='stick'&&(!vector||(!vector.some(Boolean)&&state?.phase!==5)))action='query';
     const generation=epoch;
     clearTimeout(timer);busy=true;
-    if(!sid){opening=true;paint();status(action==='simulate'?'正在运行共轴起飞与定点仿真…':'等待 UART6 飞控回执…');}
+    if(!sid){opening=true;paint();status(action==='simulate'?'正在运行共轴起飞与定点仿真…':'等待 '+wire()+' 飞控回执…');}
     try{
-      const payload=action==='simulate'?{yaw_deg:Number($('simYaw').value)}:action==='return'?pendingReturn:action==='stick'?vector:action==='connect'?{confirm:'UART6'}:action==='start'?read().spec:action==='jog'?dir:undefined;
+      const payload=action==='simulate'?{yaw_deg:Number($('simYaw').value)}:action==='return'?pendingReturn:action==='stick'?vector:action==='connect'?{confirm:wire()}:action==='start'?read().spec:action==='jog'?dir:undefined;
       if(action==='return')pendingReturn=null;
       if(action==='jog'&&!dir&&state?.phase!==5)return;
       if(action==='start'||(['jog','stick'].includes(action)&&state?.phase===1)){
@@ -149,7 +150,7 @@ export function session(root,read,update,adopt){
   }
   $('simulate').onclick=()=>run('simulate');
   $('connect').onclick=async()=>{
-    if(await askConfirm('仅限受控实验链路。需配套实验固件与飞手持续接管准备。当前操作将向 UART6 查询状态，不会解锁或起飞。',
+    if(await askConfirm('仅限受控实验链路。需统一固件与飞手持续接管准备。当前操作将向 '+wire()+' 查询状态，不会解锁或起飞。',
         {title:'确认接入实机',okText:'查询实机状态',danger:true}))void run('connect');
   };
   $('start').onclick=async()=>{

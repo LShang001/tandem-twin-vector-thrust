@@ -65,7 +65,7 @@ export function render(container){
        <div data-m="message" role="status">仿真在 10 m 定点悬停后交给你操作，不连接实机。</div>
        <details data-m="manual"><summary>虚拟摇杆 · 双指操控</summary><div data-m="sticks" class="ms-sticks"></div><div class="ms-pad">${jog(1,'前')}${jog(4,'左')}${jog(2,'后')}${jog(3,'右')}${jog(5,'上')}${jog(6,'下')}</div>
        <small data-m="bodyNote">右杆按机身方向平移，左杆升降。</small></details>
-       <details><summary>实机授权和接管条件</summary><small>需 UART6 AnoCom 或 MAVLink 2 实验固件。飞手已建立定点悬停，保持四杆居中、角度模式和有效定位。CH10 先低位至少 0.3 秒，再切至高位。动杆或撤销 CH10 可接管。退出任务后由原飞行模式继续控制，不会自动降落。仅限受控链路，尚未飞行验证。</small></details>
+       <details><summary>实机授权和接管条件</summary><small>机载网关用 UART8 AnoCom，地面站用 UART6 AnoCom 或 MAVLink 2。需统一固件。飞手已建立定点悬停，保持四杆居中、角度模式和有效定位。CH10 先低位至少 0.3 秒，再切至高位。动杆或撤销 CH10 可接管。退出任务后由原飞行模式继续控制，不会自动降落。仅限受控链路，尚未飞行验证。</small></details>
       </section>
       <section class="ms-editor"><div class="ms-bar"><b>航点编排</b><label><input type="checkbox" data-m="detour"> 自动绕行</label></div>
        <div class="ms-metrics" data-m="metrics"></div>
@@ -258,7 +258,7 @@ export function render(container){
     }
     return rows.join('\n');
   }
-  const trackName=()=>('LinkHub-'+(track[0]?.truth?'SIL':'UART6')+'-track-'+Date.now()+'.csv');
+  const trackName=()=>('LinkHub-'+(track[0]?.truth?'SIL':'FC')+'-track-'+Date.now()+'.csv');
   $('log').onclick=()=>download(trackName(),csv(),'text/csv');
   $('store').onclick=async()=>{
     if(!track.length||flight.active())return;

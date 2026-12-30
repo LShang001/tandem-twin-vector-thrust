@@ -20,9 +20,9 @@ body.shell .brand .btxt i{font:600 10px var(--mono);letter-spacing:.13em;color:v
 body.shell .nav-group{font-size:11px;padding-left:3px}
 body.shell .nav-item.on .ico{color:var(--cyan)}
 body.shell .side-workbench .side-tools{gap:5px}
-body.shell #workbenchTools :is(#liveAR,#compareOpen,#workspaceOpen){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:7px 10px;font-size:13px;text-align:left;border-color:transparent;background:transparent;color:var(--text)}
-body.shell #workbenchTools :is(#liveAR,#compareOpen,#workspaceOpen):hover{background:var(--metric);border-color:var(--line-2)}
-#workbenchTools :is(#liveAR,#workspaceOpen) span{color:var(--cyan);font-size:16px;line-height:1}
+body.shell #workbenchTools :is(#flightTwin,#liveAR,#compareOpen,#workspaceOpen){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:7px 10px;font-size:13px;text-align:left;border-color:transparent;background:transparent;color:var(--text)}
+body.shell #workbenchTools :is(#flightTwin,#liveAR,#compareOpen,#workspaceOpen):hover{background:var(--metric);border-color:var(--line-2)}
+#workbenchTools :is(#flightTwin,#liveAR,#workspaceOpen) span{color:var(--cyan);font-size:16px;line-height:1}
 .side-foot .side-tools button{color:var(--muted);border-color:transparent}
 body.shell .top{gap:8px;padding:9px 14px}
 .top #pLink{border-radius:8px;background:var(--card-2);padding-inline:13px}
@@ -91,3 +91,8 @@ body.shell .watch-tile:focus-visible{outline-offset:-3px}
 @media(max-height:540px) and (orientation:landscape){body.shell{--pin-h:39px}body.shell #watchStrip{margin:4px 8px 0}.watch-tile{display:flex;align-items:center;gap:5px;flex-basis:150px}.watch-tile svg,.watch-tile span:before{display:none}.watch-tile strong{font-size:16px}}
 @media(pointer:coarse){body.shell .top #pinSetup,.deck-dialog button{min-height:44px;min-width:44px}}
 @media(prefers-reduced-motion:reduce){body.shell :is(.nav-item,.side button,.top button){transition:none}}
+
+body.shell #workbenchTools :is(#pilotTraining,#strictHil){min-height:34px;padding:5px 3px;font-size:12px;white-space:nowrap;background:var(--card-2);color:var(--text)}
+body.shell #workbenchTools :is(#pilotTraining,#strictHil) span{display:none}
+body.shell #workbenchTools :is(#pilotTraining,#strictHil):hover{border-color:var(--cyan);color:var(--cyan)}
+@media(pointer:coarse){body.shell #workbenchTools :is(#pilotTraining,#strictHil){min-height:calc(42px / var(--ui-scale,1))}}

@@ -1,0 +1,11 @@
+fastapi>=0.110
+pydantic>=2.6,<3
+uvicorn>=0.27
+python-multipart>=0.0.9
+pyserial>=3.5
+websockets>=12
+numpy>=1.26
+scipy>=1.11
+pyulog>=1.4,<2
+pymavlink>=2.4.40
+clarabel>=0.9

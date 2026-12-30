@@ -38,10 +38,10 @@
   </form>
   <section id="pilotBar" hidden aria-label="硬件在环设置">
     <div class="bench-controls">
-      <label>训练机<select id="pilotSite"><option value="local">本机 USB</option><option value="remote" hidden>远端 USB</option></select></label>
+      <label>训练机<select id="pilotSite"><option value="local">服务主机 USB</option><option value="remote" hidden>远端 USB</option></select></label>
       <select id="pilotDevice" aria-label="飞控 USB 设备"></select><button id="pilotRefresh" title="重新扫描设备">刷新</button>
       <button id="pilotRead" disabled>读取模式</button><strong id="pilotBootState">未读取</strong>
-      <label>下次启动<select id="pilotModeSelect"><option value="pilot">真遥控 HIL</option><option value="auto">自动 HIL</option><option value="flight">正常飞行</option></select></label>
+      <label>下次启动<select id="pilotModeSelect"><option value="pilot">真遥控 HIL</option><option value="auto">严格 HIL · 自动</option><option value="flight">正常飞行</option></select></label>
       <button id="pilotSwitch" disabled>确认并复位…</button>
     </div>
     <div class="bench-controls">
@@ -56,6 +56,11 @@
       <span id="pilotMessage" role="status"></span>
     </div>
   </section>
+  <dialog id="twinPair"><form method="dialog">
+    <h2>配对 LinkHub</h2><p>请输入服务主机上的配对码。机载网关可用 linkhub-ctl pair 查看。</p>
+    <label>配对码 <input type="password" inputmode="numeric" autocomplete="off" required></label>
+    <button value="cancel" formnovalidate>取消</button> <button class="primary" value="ok">配对</button>
+  </form></dialog>
   <dialog id="pilotConfirm">
     <small>LINKHUB &nbsp; / &nbsp; HIL</small><h2 id="pilotConfirmTitle">确认台架操作</h2>
     <p id="pilotTarget"></p><p id="pilotWarning"></p>

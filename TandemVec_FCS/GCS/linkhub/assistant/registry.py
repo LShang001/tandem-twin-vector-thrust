@@ -97,6 +97,8 @@ class Registry:
         tool = self.tools.get(name)
         if not tool or tool not in self.enabled(ctx.groups, ctx.core.modules):
             raise ValueError('工具未授权或依赖模块已关闭')
+        if getattr(ctx.core, 'mirror', False) is True and tool.group in ('flight','device'):
+            raise ValueError('镜像模式禁止执行实机操作')
         if getattr(ctx.core, 'hil_mode', None) and tool.group in ('flight', 'device', 'actions', 'diagnostics'):
             raise ValueError('HIL 会话只允许查看和分析，不能操作飞控、回放或调试')
         schema = tool.schema

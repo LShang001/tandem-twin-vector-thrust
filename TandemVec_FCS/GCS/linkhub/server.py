@@ -72,7 +72,7 @@ def _app_data_dir() -> Path:
     return Path(base) / 'UniGNC' / 'linkhub'
 
 
-if getattr(sys, 'frozen', False):
+if getattr(sys, 'frozen', False) or os.getenv('LINKHUB_INSTALLED')=='1':
     OUTPUT_DIR = _app_data_dir() / 'output'
 else:
     OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
@@ -217,6 +217,8 @@ def _linked():
     """@brief 链路门禁"""
     if pilot.monitor or pilot.switching:
         return _err('HIL 监控期间禁止操作其他实机链路', 409)
+    if core and core.mirror:
+        return _err('当前使用同机只读镜像，实机操作请先完成串口交接',409)
     if core is None or not core.running:
         return _err('链路未连接（顶栏选串口后点连接）', 503)
     return None
@@ -344,6 +346,7 @@ def api_status():
     link = _display()
     st = link.status()
     st['version'] = APP_VERSION
+    st['gateway'] = runtime.get('gateway', False)
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
     st['record'] = link.record_state()
     st['replay'] = link.replay_state()
@@ -410,6 +413,10 @@ def api_discover(probe: bool = False, baud: int = 921600,
     if pilot_port := pilot.busy_port():
         busy.add(pilot_port)
     serials = discovery.list_serial_ports()
+    if runtime.get('gateway'):
+        ports = {d['port'] for d in pilot.devices('local')}
+        serials = [x for x in serials if x['device'] in ports]
+        probe = False  # 网关不主动探测或重开正在交接的串口
     if probe:
         for item in serials:
             if item['device'] in busy:
@@ -432,7 +439,11 @@ def api_discover(probe: bool = False, baud: int = 921600,
 
 @app.get('/api/ports')
 def api_ports():
-    return {'ok': True, 'ports': discovery.list_serial_ports()}
+    serials = discovery.list_serial_ports()
+    if runtime.get('gateway'):
+        ports = {d['port'] for d in pilot.devices('local')}
+        serials = [x for x in serials if x['device'] in ports]
+    return {'ok': True, 'ports': serials}
 
 
 # 只有本机可读写的配置键：配对码是局域网写权限本身，写保护开关决定要不要配对码
@@ -459,6 +470,8 @@ def api_config_get():
 async def api_config_set(cfg: dict, request: Request):
     if maps.CREDENTIAL_SECTION in cfg:
         return _err('请通过地图面板保存地图服务配置', 400)
+    if runtime.get('gateway') and cfg.get('write_protect') is False:
+        return _err('机载网关强制开启局域网写保护',403)
     if not _is_loopback(request) and any(k in cfg for k in _LOCAL_ONLY_KEYS):
         return _err('配对码与写保护开关只能在本机修改', 403)
     merged = update_config(cfg)
@@ -496,6 +509,22 @@ def _connect_link(req: ConnectReq):
             enable_broadcast=old.enable_broadcast if old else True,
             agg_ms=old.agg_ms if old else 10.0,
             poll_ms=old.poll_ms if old else 1.0, protocol=protocol)
+        new_core.gateway = runtime.get('gateway',False)
+        new_core.gateway_serial = runtime.get('gateway_serial')
+        if new_core.gateway:
+            if req.baud!=4000000 or protocol!='anocom' or not any(
+                    d['port']==req.port and d['serial']==new_core.gateway_serial for d in pilot.devices('local')):
+                return _err('机载网关仅允许已绑定的 UART8 · AnoCom · 4000000',409)
+        if old and old.mirror:
+            if old.record_state()['on'] or old.replay_state()['on'] or mission_station.sid:
+                return _err('请先结束录放与虚拟任务',409)
+            if old._latest.get(6,{}).get('unlocked'):
+                return _err('飞控报告已解锁，不能切换直连',409)
+            from .usb_guard import require_free
+            try:
+                require_free(req.port)
+            except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
+                return _err(f'原服务仍持有 UART8，继续保留只读镜像。{exc}',409)
         if old:
             mods = sorted(old.modules)
             old.stop()
@@ -878,7 +907,7 @@ def api_record_inspect(req: RecordReq):
 def api_record_start(req: RecordStartReq):
     with _link_lock:
         link = _display()
-        gate = _need('record') or (None if pilot.monitor and link.running else _linked())
+        gate = _need('record') or (None if (pilot.monitor or link.mirror) and link.running else _linked())
         if gate:
             return gate
         fn = req.file.strip() or time.strftime('rec_%Y%m%d_%H%M%S')
@@ -914,6 +943,8 @@ def api_record_replay(req: ReplayReq):
             return gate
         p = Path(req.file)
         path = p if p.is_absolute() else OUTPUT_DIR / p.name
+        if runtime.get('gateway') and path.resolve().parent != OUTPUT_DIR.resolve():
+            return _err('网关只回放已导入的记录',403)
         try:
             return {'ok': True, **core.replay_start(str(path), req.speed)}
         except RuntimeError as exc:
@@ -1258,14 +1289,14 @@ def _pairing_code() -> str | None:
 
 def _write_guard(request: Request):
     cfg = load_config()
-    if cfg.get('write_protect', True) is False:
+    if cfg.get('write_protect', True) is False and not runtime.get('gateway'):
         return None
     host = request.client.host if request.client else ''
     if host in LOOPBACK_HOSTS:
         return None
     code = cfg.get('pairing_code')
     given = request.headers.get('x-linkhub-code', '')
-    if code and given and secrets.compare_digest(str(given), str(code)):
+    if code and given and given.isascii() and secrets.compare_digest(str(given), str(code)):
         return None
     return JSONResponse({'ok': False, 'need_code': True,
                          'error': '局域网写操作需要配对码（在本机设置页查看）'},
@@ -1307,6 +1338,17 @@ def _host_allowed(host_header: str) -> bool:
     return host in _local_names()
 
 
+def _gateway_client(client):
+    if not client:
+        return False
+    try:
+        address = ipaddress.ip_address(client.host)
+        return address.is_loopback or any(address in ipaddress.ip_network(net) for net in
+            ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7','fe80::/10'))
+    except ValueError:
+        return False
+
+
 def _origin_allowed(request: Request) -> bool:
     """@brief 有 Origin 时检查同源，保留无 Origin 的本机 CLI 请求。"""
     if request.headers.get('sec-fetch-site') in ('cross-site', 'same-site'):
@@ -1316,7 +1358,7 @@ def _origin_allowed(request: Request) -> bool:
         return True
     try:
         parts = urlsplit(origin)
-        return (parts.scheme == request.url.scheme and not parts.path
+        return (parts.scheme == {'ws':'http','wss':'https'}.get(request.url.scheme, request.url.scheme) and not parts.path
                 and not parts.query and not parts.fragment
                 and parts.netloc.lower() == request.headers.get('host', '').lower())
     except ValueError:
@@ -1332,9 +1374,28 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 @app.middleware('http')
 async def _security(request: Request, call_next):
     """@brief Host 校验、写请求同源校验与配对码写保护；HTML 响应加 CSP"""
+    if runtime.get('gateway') and not _gateway_client(request.client):
+        return _err('机载服务仅面向本机和私有网络',403)
     if not _host_allowed(request.headers.get('host', '')):
         return JSONResponse({'ok': False, 'error': 'Host 不被允许'}, status_code=421)
     path = request.url.path
+    # 读接口也必须鉴权。网关显式开放同机台架，地面站的台架入口仍限回环。
+    if core and getattr(core,'mirror',False) and request.method=='POST':
+        if path != '/api/link/connect' and path.startswith(('/api/link/', '/api/pilot/', '/api/flash/', '/api/dbg/', '/api/params/',
+                            '/api/calib/', '/api/mission/archive', '/api/mission/dispatch', '/api/raw', '/api/send')):
+            return _err('仅镜像同机遥测，串口仍由原服务持有',409)
+    if runtime.get('gateway') and not _is_loopback(request) and path in ('/api/raw','/api/send'):
+        return _err('机载网关只允许使用结构化命令面板',403)
+    if not _is_loopback(request) and path.startswith(('/api/agent/', '/api/pilot/', '/api/twin/sil', '/api/twin/plan', '/api/mission/archive')):
+        if path.startswith('/api/pilot/') and not runtime.get('gateway'):
+            return _err('地面站的 HIL 入口只在本机开放',403)
+        if not _origin_allowed(request):
+            return _err('拒绝跨站设备请求',403)
+        code = load_config().get('pairing_code')
+        given = request.headers.get('x-linkhub-code','')
+        if not code or not given.isascii() or not secrets.compare_digest(str(code), given):
+            return JSONResponse({'ok':False,'need_code':True,'error':'请先输入 LinkHub 配对码'}, status_code=403)
+        request.state.paired = True
     if request.method in ('POST', 'PUT', 'DELETE', 'PATCH') and path.startswith('/api/'):
         if not _origin_allowed(request):
             return JSONResponse({'ok': False, 'error': '跨站写请求被拒绝'}, status_code=403)
@@ -1368,7 +1429,7 @@ def api_pairing(request: Request):
     if code is None:
         return _err('配对码保存失败', 500)
     return {'ok': True, 'code': code,
-            'enabled': load_config().get('write_protect', True)}
+            'enabled': runtime.get('gateway',False) or load_config().get('write_protect', True)}
 
 
 # ---------- 布局跨设备同步 ----------
@@ -1481,7 +1542,7 @@ def api_mission_dispatch(request: Request, body: dict):
         try:
             target,spec=flight_grants.take(body['grant'],sys.modules[__name__])
             result=station.request(core,'simulate' if target=='simulate' else 'connect',
-                                   data=None if target=='simulate' else {'confirm':'UART6'})
+                                   data=None if target=='simulate' else {'confirm':'UART8' if runtime.get('gateway') else 'UART6'})
             opened=True
             if result['state']['phase']!=1:
                 raise RuntimeError('飞手尚未在稳定悬停下授予控制权，本次授权已作废')
@@ -1497,8 +1558,8 @@ def api_mission_dispatch(request: Request, body: dict):
 
 @app.post('/api/mission/archive')
 def api_mission_archive(request: Request, body: dict):
-    if not _is_loopback(request):
-        return _err('实板航线库仅在本机开放',403)
+    if not _is_loopback(request) and not runtime.get('gateway'):
+        return _err('航线库需要本机或已配对的机载网关',403)
     with _link_lock:
         gate=_need('monitor') or _linked()
         if gate:return gate
@@ -1528,6 +1589,8 @@ def api_mission_control(request: Request, body: dict):
         return _err('任务请求格式错误')
     action = body['action']
     with _link_lock:
+        if action=='connect' and core and core.mirror:
+            return _err('镜像模式仅支持虚拟飞行',409)
         if action != 'close':
             if pilot.monitor or pilot.switching:
                 return _err('请先结束硬件在环仿真',409)
@@ -1711,6 +1774,7 @@ def _build_tick() -> dict:
     c = _display()
     st = c.status() if c else {'running': False}
     st['version'] = APP_VERSION
+    st['gateway'] = runtime.get('gateway', False)
     st['wave_gen'] = c.wave_cursor()[0] if c else None
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
     st['record'] = c.record_state() if c else {'on': False}
@@ -1858,7 +1922,7 @@ async def _ws_commands(client: _Client) -> None:
 
 @app.websocket('/ws')
 async def ws_endpoint(ws: WebSocket):
-    if not _host_allowed(ws.headers.get('host', '')):
+    if (runtime.get('gateway') and not _gateway_client(ws.client)) or not _host_allowed(ws.headers.get('host', '')) or not _origin_allowed(ws):
         await ws.close(code=1008)
         return
     await ws.accept()
@@ -2066,6 +2130,9 @@ def build_parser(description: str = 'UniGNC LinkHub（AnoCom / MAVLink 链路中
     ap.add_argument('--poll-ms', type=float, default=1.0)
     ap.add_argument('--open-browser', action='store_true',
                     help='服务就绪后用系统默认浏览器打开界面（浏览器版启动器用）')
+    ap.add_argument('--mirror-local',type=int,help='机载端仅接收同机 LinkHub 的 UDP 遥测，禁止实机控制')
+    ap.add_argument('--gateway-serial', help='机载 CH343 的 USB 序列号，防止重枚举后误接设备')
+    ap.add_argument('--gateway', action='store_true', help='机载网关，局域网写入强制配对，允许已配对操作者管理本机 USB 台架')
     ap.add_argument('--open-pilot', action='store_true', help='在系统浏览器打开真遥控训练页，保持待机')
     ap.add_argument('--open-twin', action='store_true', help='在系统浏览器打开飞行数字孪生工作台')
     return ap
@@ -2081,6 +2148,18 @@ def bootstrap(args, *, log=print) -> dict:
            （此前 app.py 不写 udp_last，重启后 UDP 端口块会换掉）。
     """
     global core
+    runtime['gateway'] = bool(getattr(args,'gateway',False))
+    mirror=getattr(args,'mirror_local',None)
+    if mirror is not None and (not runtime['gateway'] or args.port is not None or not 1024<=mirror<=65535):
+        raise RuntimeError('只读镜像需 --gateway --offline 和有效的本机 UDP 端口')
+    if runtime['gateway'] and not _pairing_code():
+        raise RuntimeError('无法初始化网关配对，请检查配置目录权限')
+    if runtime['gateway']:
+        if not args.gateway_serial or args.port=='auto':
+            raise RuntimeError('机载网关必须指定 --gateway-serial 及 --port 或 --offline')
+        runtime['gateway_serial']=args.gateway_serial
+        args.baud,args.protocol=4000000,'anocom'
+        args.no_broadcast=True
     cfg = load_config()
     if args.baud is None:
         args.baud = int(cfg.get('baud') or 921600)
@@ -2103,6 +2182,11 @@ def bootstrap(args, *, log=print) -> dict:
         enable_broadcast=not args.no_broadcast,
         agg_ms=args.agg_ms, poll_ms=args.poll_ms, protocol=protocol)
 
+    core.gateway = runtime['gateway']
+    if mirror:
+        core.mirror=mirror
+        core.port=f'UDP · {mirror}'
+    core.gateway_serial = runtime.get('gateway_serial')
     # 模块：命令行 > 配置 > 默认全功能
     if args.modules:
         wanted = [m.strip() for m in args.modules.split(',') if m.strip()]
@@ -2116,11 +2200,15 @@ def bootstrap(args, *, log=print) -> dict:
     if 'alarm' in core.modules:
         core.enable_alarms()
 
-    if port:
+    if port or mirror:
         try:
             core.start()
         except Exception as exc:
+            if core.gateway:
+                raise
             log(f'链路启动失败（界面仍可用，可稍后在网页里切换串口）: {exc}')
+    if mirror:
+        evidence={'reason':'同机 UDP 只读镜像，不打开飞控串口'}
     PL.HOST.sync_modules(set(core.modules))
     sync_mavlink()
 
@@ -2164,7 +2252,7 @@ def make_server(host: str, port: int):
     import uvicorn
     # timeout_graceful_shutdown：退出时最多等 2 s 未完成的连接（例如浏览器异常断开留下的
     # 半开连接、正在回源的瓦片请求），超时直接关闭，避免桌面壳 3 s 后强杀
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port,
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, proxy_headers=False,
                                            log_level='warning', log_config=None,
                                            timeout_graceful_shutdown=2))
     runtime['server'] = server

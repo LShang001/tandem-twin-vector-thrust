@@ -20,7 +20,7 @@ import sys
 import tempfile
 import threading
 
-_FROZEN = getattr(sys, 'frozen', False)
+_FROZEN = getattr(sys, 'frozen', False) or (Path(__file__).with_name('sil_bin') / 'arm64-release').is_file()
 _MODULE = Path(__file__).resolve().parent
 _BIN = _MODULE / 'sil_bin' if _FROZEN else _MODULE.parents[2] / 'tmp' / 'linkhub-sil'
 _PROGRAMS = {'tandem': 'fw_real', 'coaxial': 'fw_coax', 'edf': 'fw_sedf'}

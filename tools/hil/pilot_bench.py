@@ -229,6 +229,7 @@ def select_boot(device, serial, target, previous):
     if target not in ('read','flight','auto','pilot') or dict(port=device, serial=serial) not in usb_boards():
         raise RuntimeError('请选择本机直连飞控的 USB 口')
     port=Serial(port=None,baudrate=4000000,timeout=0,write_timeout=.15)
+    if sys.platform.startswith('linux'): port.exclusive=True
     port.port=device;port.dtr=port.rts=False;port.open()
     debug=False
     try:
@@ -289,6 +290,7 @@ def open_pilot(device, serial, *, mode='pilot', monitor=False):
     if dict(port=device, serial=serial) not in usb_boards():
         raise RuntimeError('USB 设备已变化，请重选直连飞控的 CH343')
     port = Serial(port=None, baudrate=4000000, timeout=0, write_timeout=.05)
+    if sys.platform.startswith('linux'): port.exclusive=True
     port.port = device
     port.dtr = port.rts = False
     port.open()

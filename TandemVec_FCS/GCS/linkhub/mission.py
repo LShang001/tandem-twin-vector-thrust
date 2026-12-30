@@ -102,14 +102,14 @@ def _exchange_once(link, port, payload, op, seq, timeout):
         if (port is None or link._ser is not port or not port.is_open or not link.running or
                 link.protocol not in ('anocom','mavlink') or link._mode != 'telemetry' or link._board_port or
                 link._replay is not None or 'monitor' not in link.modules):
-            raise RuntimeError('需要同一条已连接的 UART6 实时链路，退出回放、调试和板载读取后重试')
+            raise RuntimeError('需要同一条已连接的实时链路，退出回放、调试和板载读取后重试')
         if link.protocol=='mavlink':
             from .mission_transport import control
             return control(link,payload,matches,timeout)
         frame = link.request(anocom.encode_frame(anocom.FUNC_MISSION, payload),
                              anocom.FUNC_MISSION_STATUS, timeout=timeout, match=matches)
         if not frame:
-            raise ReplyTimeout('未收到 F7 确认，已停止续租。请核实 UART6、实验固件与飞手接管状态')
+            raise ReplyTimeout('未收到 F7 确认，已停止续租。请核实串口、统一固件与飞手接管状态')
         return anocom.mission_reply(frame.payload)
 
 
@@ -212,8 +212,8 @@ class Workstation:
                 if data is not None and (type(data) is not dict or set(data) != {'yaw_deg'}):
                     raise ValueError('只允许指定仿真初始航向')
                 self.console = Console(yaw_deg=(data or {}).get('yaw_deg',0))
-            elif not link or data != {'confirm': 'UART6'}:
-                raise ValueError('实机通道需在本机单独确认')
+            elif not link or data != {'confirm': 'UART8' if getattr(link,'gateway',False) is True else 'UART6'}:
+                raise ValueError('实机通道需按当前链路重新确认')
             else:
                 self.port = link._ser
             self.sid = secrets.token_hex(16)

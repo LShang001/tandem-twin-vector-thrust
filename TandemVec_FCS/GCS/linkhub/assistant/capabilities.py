@@ -106,11 +106,11 @@ HTTP_POLICY = {
     '/api/widgets': ('pi_readonly', 'workspace_inventory'),
     '/api/ext/{mid}/{sub:path}': ('panel_action', '插件自定义路由，由插件自身面板调用，不经模型'),
     '/ws': ('internal', 'WebSocket 遥测与界面增量推送通道'),
-    '/api/pilot/status': ('panel_action', '真遥控训练会话状态，仅限本机操作者'),
+    '/api/pilot/status': ('panel_action', '真遥控训练会话状态，本机或配对网关操作者'),
     '/api/pilot/devices': ('panel_action', '枚举直连或已配置训练机 USB'),
     '/api/pilot/stream': ('internal', '真遥控三维训练观测，独立于普通 HIL 上传接口'),
-    '/api/pilot/boot': ('blocked', '上锁低档后仅本机操作者可确认下一次启动模式'),
-    '/api/pilot/start': ('blocked', '训练仅可由本机操作者在确认物理隔离后发起'),
+    '/api/pilot/boot': ('blocked', '上锁低档后由本机或已配对网关操作者确认复位'),
+    '/api/pilot/start': ('blocked', '训练需操作者确认物理隔离，不开放给模型'),
     '/api/pilot/pulse': ('internal', '训练页面存活信号，不接收杆量或动作'),
     '/api/pilot/stop': ('panel_action', '训练结束和上锁回读由操作页面管理'),
     '/api/twin/status': ('pi_readonly', 'twin_status（孪生/外部仿真状态）'),
@@ -124,7 +124,7 @@ HTTP_POLICY = {
 
 HTTP_POLICY.setdefault('/plugins', ('panel_action', '动态插件挂载入口前缀，由插件各自面板调用，模型仅通过 workspace_inventory 查看已加载插件'))
 HTTP_POLICY.setdefault('/twin-assets', ('internal', '三维数字孪生静态资源目录，浏览器页面直接加载，不经模型'))
-HTTP_POLICY.setdefault('/api/agent', ('panel_action', '天枢自身会话/运行/供应商配置接口，仅限本机回环与同源请求，由天枢工作台或人工面板调用，确认令牌约束写操作'))
+HTTP_POLICY.setdefault('/api/agent', ('panel_action', '天枢自身会话/运行/供应商配置接口，本机或配对局域网会话，远端仅只读分析，确认令牌约束写操作'))
 
 DBG_POLICY = {
     'health': ('readonly', 'health', '整机健康汇总'),

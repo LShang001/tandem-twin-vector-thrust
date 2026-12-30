@@ -2,6 +2,7 @@
  * @brief 本地训练的生命周期、双杆只读显示、全频 CSV 转场景与屏幕插值。
  * @details 场景以 50 Hz 最新帧为锚。时标与原始样本不改写，训练页面不提供遥控指令。
  * @frame 存档系 FRD、导航 NED。@units s、ms、µs、m、deg、% @ref VER-014、MOD-002 `0 */
+import {gateFetch,headers,monitorStream} from './access.mjs';
 import {validateFrames} from './data.mjs';
 
 const $=id=>document.getElementById(id);
@@ -135,7 +136,7 @@ export function loadTraining(file,signal){
 }
 
 const api=async (op,data)=>{
-  const r=await fetch('/api/pilot/'+op,{cache:'no-store',signal:AbortSignal.timeout(op==='boot'?45000:14000),
+  const r=await gateFetch('/api/pilot/'+op,{cache:'no-store',signal:AbortSignal.timeout(op==='boot'?45000:14000),
     ...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});
   const v=await r.json();
   if(!r.ok) throw Object.assign(Error(v.detail||v.error||'训练服务不可用'),{status:r.status});
@@ -155,7 +156,7 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
     set('pilotBootState',!mode?'未读取':bootNames[mode]+' · '+(mode!=='flight'?'物理输出禁用':info.hold?'等待低档':'物理输出允许'));
     $('pilotBootState').dataset.flight=String(mode==='flight');
     $('scenarioWrap').hidden=mode!=='auto';
-    if(mode && mode!=='flight') $('pilotModeSelect').value=mode;
+    if(mode && mode!=='flight' && !new URLSearchParams(location.search).has('mode')) $('pilotModeSelect').value=mode;
   }
   const buttons=busy=>{
     busy=busy || starting;
@@ -163,7 +164,7 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
     const unavailable=busy || !$('pilotDevice').value || !device() || device().busy;
     $('pilotRead').disabled=unavailable;
     $('pilotSwitch').disabled=unavailable || !boot || !!boot.reason || boot.mode===$('pilotModeSelect').value;
-    $('pilotStart').disabled=unavailable || !boot || boot.mode==='flight' || boot.output || !boot.consumed || !boot.fifo ||
+    $('pilotStart').disabled=unavailable || !boot || boot.mode!==$('pilotModeSelect').value || boot.mode==='flight' || boot.output || !boot.consumed || !boot.fifo ||
       boot.armed || boot.failsafe || boot.stream || boot.busy || (boot.rc && !boot.low);
     $('pilotStart').textContent=boot?.mode==='auto'?'开始自动仿真':'开始仿真';
     $('pilotStop').disabled=!busy || !session;
@@ -172,10 +173,8 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
   };
   function readFrames(){
     stream?.close();
-    stream=new EventSource('/api/pilot/stream?session='+encodeURIComponent(session));
-    stream.onerror=()=>{if(alive && session)message('画面连接中断，正在重连…');};
     const attached=session;
-    stream.onmessage=e=>{
+    stream=monitorStream('/api/pilot/stream?session='+encodeURIComponent(session),e=>{
       if(attached!==session)return;
       if(!alive || !session) return;
       try {
@@ -183,7 +182,7 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
         if(!frames.length) return;
         last=frames.at(-1).t;receive(frames,session);
       } catch(err){message(err.message);}
-    };
+    },()=>{if(alive && session)message('画面连接中断，正在重连…');});
   }
   const list=async()=>{
     if(session || starting) return;
@@ -195,12 +194,12 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
       if(!alive || seq!==scan || session) return;
       devices=data.devices;
       const choices=devices.map((d,i)=>{
-        const opt=new Option(`${d.port} · ${d.serial.slice(-6)}${d.busy?' · 已占用':''}`,String(i));opt.disabled=d.busy;return opt;
+        const opt=new Option(`${d.port} · ${d.serial.slice(-6)}${d.busy?' · 已占用':d.handoff?' · 共享遥测口':''}`,String(i));opt.disabled=d.busy;return opt;
       });
       $('pilotDevice').replaceChildren(...(choices.length?choices:[new Option('未发现 CH343','')]));
       $('pilotDevice').selectedIndex=devices.findIndex(d=>!d.busy);
       if(!devices.length) $('pilotDevice').selectedIndex=0;
-      message(choices.length?'先读当前模式，选择下次启动模式并确认复位。':'请检查训练机 USB 或切换训练机');
+      message(choices.length?'读取时暂接管 USB，完成后恢复遥测。选定台架模式需确认并复位。':'请检查训练机 USB 或切换训练机');
     }catch(e){if(alive && seq===scan){message(e.message);$('pilotDevice').replaceChildren(new Option('连接失败',''));}}
     finally{if(alive && seq===scan) buttons(!!session);}
   };
@@ -211,9 +210,10 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
         session=s.session;last=-1;record='';$('pilotReplay').hidden=true;++scan;
         $('pilotSite').value=s.site;$('pilotDevice').replaceChildren(new Option(s.port,s.port));
         $('pilotScenario').value=s.scenario || 'idle';$('pilotYaw').value=s.yaw;$('pilotNoise').checked=s.noisy;
-        showBoot({mode:s.mode});reset(s.mode);buttons(true);readFrames();
+        showBoot(null);reset(s.mode);buttons(true);readFrames();
       }
       if(s.session!==session)return;
+      if(s.verified && !boot)showBoot({mode:s.mode});
       message(({starting:'核对训练固件与开关…',running:'原频记录中 · 已接通主监控，请保持本页打开',stopping:'等待飞控上锁…',saving:'已结束 · 校验原频记录…'})[s.state]||'');
       $('pilotStop').disabled=['stopping','saving'].includes(s.state);
     }else if(session){
@@ -246,9 +246,16 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
   };
   const init=async()=>{
     $('pilotStart').disabled=true;
+    const requested=new URLSearchParams(location.search).get('mode');
+    if(['auto','pilot'].includes(requested))$('pilotModeSelect').value=requested;
     notice('飞控硬件在环 · 连接 USB 后读取启动模式\n开始后可同时打开遥测监控、波形与记录');
     try{
       const s=await api('status');if(!alive)return;
+      if(s.mirror){
+        message('只读镜像 · 请先在主页面接入 UART8');
+        notice('当前由原服务持有串口，未禁用物理输出。请在地面上锁、断开负载并完成串口交接。');
+        buttons(true);for(const el of document.querySelectorAll('nav [data-source]'))el.disabled=false;return;
+      }
       $('pilotSite').querySelector('[value="remote"]').hidden=!s.remote;
       $('pilotSite').value=s.active?s.site:s.remote?'remote':'local';
       update(s);
@@ -318,6 +325,6 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
   init();
   return ()=>{
     alive=false;clearInterval(timer);stream?.close();buttons(false);$('pilotReplay').hidden=true;
-    if(session) navigator.sendBeacon('/api/pilot/stop',new Blob([JSON.stringify({session})],{type:'application/json'}));
+    if(session) fetch('/api/pilot/stop',{method:'POST',keepalive:true,headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify({session})}).catch(()=>{});
   };
 }

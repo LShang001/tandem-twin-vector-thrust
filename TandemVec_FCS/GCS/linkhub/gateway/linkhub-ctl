@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# LinkHub ARM64 用户服务。持久状态置于版本目录之外，不替换已有 LinkHub 包或系统 Python。
+set -euo pipefail
+umask 077
+base="$HOME/.local/share/linkhub-gateway"
+config="$HOME/.config/linkhub-gateway"
+service=linkhub-gateway.service
+self="$(readlink -f "$0")"
+bundle="$(dirname "$self")"
+mkdir -p "$base/releases" "$config"
+python="${LINKHUB_PYTHON:-$HOME/venvs/linkhub/bin/python}"
+if [[ -f $config/python ]]; then python=$(cat "$config/python"); fi
+port=8095
+if [[ -f $config/http ]]; then port=$(cat "$config/http"); fi
+resolve_usb() {
+  "$python" - "$@" <<'PY'
+import sys
+from serial.tools.list_ports import comports
+rows=[(p.device,p.serial_number) for p in comports() if (p.vid,p.pid)==(0x1a86,0x55d3) and p.serial_number]
+rows=[p for p in rows if len(sys.argv)<2 or p[1]==sys.argv[1]]
+if len(rows)!=1:sys.exit('未找到唯一匹配的 CH343，请检查 UART8 接线和 USB 序列号')
+print(*rows[0])
+PY
+}
+check_runtime() {
+  command -v fuser >/dev/null || { echo '请安装 psmisc 后再使用网关';return 1; }
+  [[ -x $python ]] || { echo '请先运行 bash linkhub-ctl setup-python，或设置 LINKHUB_PYTHON'; return 1; }
+  "$python" -c 'import sys,fastapi,pydantic,serial,uvicorn,websockets,pyulog,pymavlink,numpy,scipy,clarabel,multipart; assert sys.version_info>=(3,11) and pydantic.VERSION.startswith("2.")'
+  node -e 'if(parseInt(process.versions.node)<22)process.exit(1)'
+}
+case ${1:-help} in
+  setup-python)
+    [[ ! -e $base/venv ]] || { echo '独立环境已存在';exit 1; }
+    python3.12 -m venv "$base/venv"
+    "$base/venv/bin/python" -m pip install -r "$bundle/gateway-requirements.txt"
+    echo "$base/venv/bin/python" > "$config/python";;
+  install)
+    check_runtime
+    [[ $(uname -m) == aarch64 && -f $bundle/MANIFEST.sha256 ]]
+    (cd "$bundle"; sha256sum --quiet -c MANIFEST.sha256)
+    version=$(sha256sum "$bundle/MANIFEST.sha256" | cut -c1-16)
+    dest="$base/releases/$version"
+    if [[ ! -d $dest ]]; then
+      stage=$(mktemp -d "$base/releases/.stage.XXXXXX")
+      cp -a "$bundle/." "$stage/"
+      (cd "$stage";sha256sum --quiet -c MANIFEST.sha256)
+      mv -T "$stage" "$dest"
+    fi
+    (cd "$dest";sha256sum --quiet -c MANIFEST.sha256)
+    if [[ -f $config/serial && -z ${2:-} ]]; then usb=$(cat "$config/serial");else usb=${2:-};fi
+    if [[ -n $usb ]];then board=$(resolve_usb "$usb");else board=$(resolve_usb);fi
+    read -r dev sn <<< "$board"
+    [[ $sn =~ ^[a-zA-Z0-9_-]+$ ]]
+    # 切换版本前先验证服务入口及原生库，失败保留当前软链接。
+    (cd "$dest/TandemVec_FCS/GCS"; LINKHUB_INSTALLED=1 XDG_CONFIG_HOME="$config/state" "$python" -B - <<'PY'
+from linkhub import server, pilot, twin_sil
+from linkhub.assistant.runtime import command
+import ctypes
+assert len(twin_sil.sil_status()['vehicles'])==3 and pilot.WORKER.is_file()
+assert ctypes.CDLL(str(pilot.PLANT)).coax_step and command()
+PY
+    )
+    if [[ -e $base/current && $(readlink -f "$base/current") != "$dest" ]]; then
+      ln -sfn "$(readlink -f "$base/current")" "$base/previous"
+    fi
+    ln -sfn "$dest" "$base/next"; mv -Tf "$base/next" "$base/current"
+    mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
+    echo "$sn" > "$config/serial"; echo "$python" > "$config/python"
+    ln -sfn "$base/current/linkhub-ctl" "$HOME/.local/bin/linkhub-ctl"
+    cat > "$HOME/.config/systemd/user/$service" <<'UNIT'
+[Unit]
+Description=UniGNC LinkHub UART8 gateway
+After=network.target
+[Service]
+ExecStart=%h/.local/bin/linkhub-ctl serve
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=22
+UMask=0077
+NoNewPrivileges=true
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    echo "已安装 $version · $dev · $sn。启动请执行 ~/.local/bin/linkhub-ctl start";;
+  serve|offline|mirror)
+    check_runtime
+    export LINKHUB_INSTALLED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+    export XDG_CONFIG_HOME="$config/state"
+    unset APPDATA PYTHONPATH
+    cd "$bundle/TandemVec_FCS/GCS"
+    sn=$(cat "$config/serial")
+    if [[ -f $config/deepseek ]]; then export DEEPSEEK_API_KEY="$(cat "$config/deepseek")"; fi
+    args=(--offline)
+    if [[ $1 == mirror || ($1 == serve && -f $config/mirror) ]]; then
+      input=$(cat "$config/mirror")
+      args+=(--mirror-local "$input")
+    elif [[ $1 == serve ]]; then
+      board=$(resolve_usb "$sn");read -r dev actual <<< "$board"
+      if fuser "$dev" >/dev/null 2>&1;then echo "$dev 已占用，不抢占";exit 1;fi
+      args=(--port "$dev")
+    fi
+    exec "$python" -u -m linkhub.server --gateway --gateway-serial "$sn" "${args[@]}" --profile full --host 0.0.0.0 --http-port "$port" --no-broadcast;;
+  use-mirror)
+    [[ ${2:-} =~ ^[0-9]{4,5}$ && $2 -ge 1024 && $2 -le 65535 ]] || exit 2
+    echo "$2" > "$config/mirror";echo '下次启动仅接收本机 UDP 镜像';;
+  use-usb)
+    if [[ -f $config/mirror ]];then mv -f "$config/mirror" "$config/mirror.previous";fi
+    echo '下次启动直连已绑定的 UART8，请先结束原串口服务';;
+  start|stop|restart|enable|disable) systemctl --user "$1" "$service";;
+  status)
+    systemctl --user is-active "$service" || exit 1
+    "$python" - "$port" <<'PY'
+import json,sys,urllib.request
+with urllib.request.urlopen('http://127.0.0.1:'+sys.argv[1]+'/api/status',timeout=4) as r:d=json.load(r)
+if not d.get('gateway'):sys.exit('当前端口不是机载网关')
+print({k:d.get(k) for k in ('running','port','baud','protocol','frames_total','bad_total','fps','link_state','urls')})
+PY
+    ;;
+  pair)
+    "$python" - "$config/state/UniGNC/linkhub/config.json" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1]))['pairing_code'])
+PY
+    ;;
+  model-key)
+    read -r -s -p '输入机载 DeepSeek API Key（不回显） ' key;echo
+    [[ -n $key ]] || exit 1
+    printf '%s' "$key" > "$config/deepseek.new";mv -f "$config/deepseek.new" "$config/deepseek";unset key
+    echo '已保存到本账户私有文件，下次服务启动生效。请在地面上锁后重启。';;
+  logs) journalctl --user -u "$service" -n 60 --no-pager;;
+  rollback)
+    if systemctl --user is-active --quiet "$service";then echo '请先在地面上锁并停止网关';exit 1;fi
+    [[ -d $base/previous ]];(cd "$base/previous";sha256sum --quiet -c MANIFEST.sha256)
+    ln -sfn "$(readlink -f "$base/previous")" "$base/next";mv -Tf "$base/next" "$base/current";;
+  doctor)
+    export LINKHUB_INSTALLED=1 XDG_CONFIG_HOME="$config/state"
+    check_runtime;cd "$bundle";sha256sum --quiet -c MANIFEST.sha256
+    cd TandemVec_FCS/GCS
+    "$python" -B - <<'PY'
+from linkhub import twin_sil,twin_planner,pilot,server
+from linkhub.assistant.runtime import command
+import ctypes
+print('SIL',twin_sil.sil_status()); assert len(twin_sil.sil_status()['vehicles'])==3
+print('规划',twin_planner.plan_status());print('台架',pilot.WORKER.is_file(),ctypes.CDLL(str(pilot.PLANT)).coax_step is not None);print('天枢',bool(command()))
+PY
+    resolve_usb "$(cat "$config/serial")";;
+  *) echo 'linkhub-ctl install [USB序列号] | doctor | use-mirror 19003 | use-usb | start | status | pair | model-key | logs | stop | restart | enable | disable | rollback | offline | setup-python';;
+esac

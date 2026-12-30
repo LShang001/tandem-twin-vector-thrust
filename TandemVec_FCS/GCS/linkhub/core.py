@@ -127,6 +127,11 @@ class LinkCore:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._serial_write_lock = threading.RLock()
+        self.gateway = False
+        self.mirror = False
+        self.gateway_serial = None
+        self._park = threading.Event()
+        self._parked = threading.Event()
         self._bench_owner = None  # HIL 期间真实链路可被动接收，但不能向其透传或发调试命令。
         self._board_job = threading.Lock()
         self._board_port = None
@@ -209,6 +214,29 @@ class LinkCore:
         self._directed_ts = 0.0
 
     # ---------- 生命周期 ----------
+    def _open_port(self):
+        if not self.gateway:
+            port = serial.Serial(self.port, self.baud, timeout=.05)
+            try:
+                port.rts = port.dtr = True
+            except Exception:
+                pass
+            return port
+        # 机载网关固定使用设备身份，禁止自动重连到重枚举后的 DAP 或其它串口。
+        from serial.tools.list_ports import comports
+        target = next((p for p in comports() if p.device == self.port and
+                       (p.vid,p.pid)==(0x1a86,0x55d3) and p.serial_number),None)
+        if not target or target.serial_number != self.gateway_serial:
+            raise RuntimeError('网关 USB 身份已改变，请检查连接')
+        from .usb_guard import require_free
+        require_free(self.port)
+        opts = {'exclusive':True} if sys.platform.startswith('linux') else {}
+        port = serial.Serial(port=None, baudrate=self.baud, timeout=.05, write_timeout=.2, **opts)
+        port.port = self.port
+        port.dtr = port.rts = False
+        port.open()
+        return port
+
     def start(self) -> None:
         """@brief 打开串口与 UDP 端口，启动读线程与回程线程"""
         if serial is None:
@@ -216,16 +244,25 @@ class LinkCore:
         if self._ser and self._ser.is_open:
             return
 
-        self._ser = serial.Serial(self.port, self.baud, timeout=0.05)
-        try:
-            self._ser.rts = True
-            self._ser.dtr = True
-        except Exception:
-            pass
+        if self.mirror:
+            self._ser = socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+            try:
+                self._ser.bind(('127.0.0.1',self.mirror))
+                self._ser.settimeout(.15)
+            except BaseException:
+                self._ser.close()
+                self._ser=None
+                raise
+            self._stop.clear()
+            self._started_at=time.time()
+            self._threads=[threading.Thread(target=fn,daemon=True) for fn in (self._mirror_loop,self._hist_loop)]
+            for thread in self._threads: thread.start()
+            return
+        self._ser = self._open_port()
 
         self._rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._rx_sock.bind(('', self.udp_cmd))
+        self._rx_sock.bind(('127.0.0.1' if self.gateway else '', self.udp_cmd))
         self._rx_sock.settimeout(0.2)
 
         self._tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -272,7 +309,21 @@ class LinkCore:
 
     @property
     def running(self) -> bool:
-        return bool(self._ser and self._ser.is_open)
+        return bool(self._ser and (self._ser.fileno()>=0 if self.mirror else self._ser.is_open))
+
+    def _mirror_loop(self):
+        """同机已有 LinkHub 持有串口时仅收其 UDP 完整帧，不建立任何回程。"""
+        while not self._stop.is_set():
+            try:
+                block = self._ser.recv(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if 'monitor' in self.modules:
+                frames,bad,_ = split_frames(block)
+                self._accept_ano(block,frames,bad)
+
 
     # ---------- 读线程 ----------
     def _read_loop(self) -> None:
@@ -283,6 +334,15 @@ class LinkCore:
         agg = self.agg_ms / 1000.0
 
         while not self._stop.is_set():
+            if self._park.is_set():
+                # 旧半帧、队列及窗口都不能跨过 UART8 的所有权交接。
+                pending.clear()
+                pending_bytes, buf = 0, b''
+                self._parked.set()
+                while self._park.is_set() and not self._stop.wait(.005):
+                    pass
+                self._parked.clear()
+                continue
             try:
                 n = self._ser.in_waiting if self.poll_ms > 0 else 0
                 chunk = self._ser.read(n) if n else (b'' if self.poll_ms > 0 else self._ser.read(512))
@@ -366,24 +426,9 @@ class LinkCore:
             buf += chunk
             frames, bad, consumed = split_frames(buf)
             buf = buf[consumed:]
-            now_s = time.time()
-            with self._lock:
-                self._bad_total += bad
-                if 'monitor' in self.modules and self._replay is None:
-                    self._packets.bad += bad
-                    received = time.monotonic()
-                    for raw in frames:
-                        self._packets.ano(raw, received)
-                self._bytes_total += len(chunk)
-                self._frames_total += len(frames)
-                if frames:
-                    self._last_rx_ms = now_s * 1000.0
-                for _ in frames:
-                    self._fps_window.append(now_s)
-            for raw in frames:
-                pending.append(raw)
-                pending_bytes += len(raw)
-                self._ingest_frame(raw)
+            self._accept_ano(chunk,frames,bad)
+            pending.extend(frames)
+            pending_bytes += sum(map(len, frames))
 
             now = time.perf_counter()
             fire = bool(pending) and (
@@ -393,6 +438,24 @@ class LinkCore:
                 last_flush = self._flush(pending)
                 pending.clear()
                 pending_bytes = 0
+
+    def _accept_ano(self, chunk, frames, bad):
+        now_s = time.time()
+        with self._lock:
+            self._bad_total += bad
+            if 'monitor' in self.modules and self._replay is None:
+                self._packets.bad += bad
+                received = time.monotonic()
+                for raw in frames:
+                    self._packets.ano(raw, received)
+            self._bytes_total += len(chunk)
+            self._frames_total += len(frames)
+            if frames:
+                self._last_rx_ms = now_s * 1000.0
+            for _ in frames:
+                self._fps_window.append(now_s)
+        for raw in frames:
+            self._ingest_frame(raw)
 
     def _reconnect_serial(self) -> bool:
         """@brief 退避重开串口（0.5s 起翻倍封顶 8s），成功记次数与报警事件"""
@@ -405,12 +468,7 @@ class LinkCore:
         delay = 0.5
         while not self._stop.is_set():
             try:
-                ser = serial.Serial(self.port, self.baud, timeout=0.05)
-                try:
-                    ser.rts = True
-                    ser.dtr = True
-                except Exception:
-                    pass
+                ser = self._open_port()
                 self._ser = ser
                 with self._lock:
                     self._reconnects += 1
@@ -1310,6 +1368,7 @@ class LinkCore:
             frames = self._frames_total
             head = {
                 'running': self.running,
+                'mirror': bool(self.mirror),
                 'port': self.port,
                 'baud': self.baud,
                 'mode': self._mode,
@@ -1380,6 +1439,48 @@ class LinkCore:
             return out
 
     # ---------- 发送 ----------
+    def park_usb(self, owner):
+        """先让唯一读线程确认静默，再把串口交给独占子进程。"""
+        with self._serial_write_lock:
+            if (owner is None or self._bench_owner is not owner or self.protocol!='anocom' or self.baud!=4000000
+                    or not self.running or self._parked.is_set() or self._waiters):
+                raise RuntimeError('串口未空闲或不是 4M AnoCom USB 连接')
+            self._park.set()
+            if not self._parked.wait(.6):
+                self._park.clear()
+                raise RuntimeError('接收线程未确认暂停，不接管 USB')
+            try:
+                with self._lock:
+                    if self._latest.get(6,{}).get('unlocked') or self._waiters:
+                        raise RuntimeError('飞控曾报告解锁或仍有待处理请求')
+                    self._latest.clear()
+                    self._func_rx.clear()
+                    self._last_rx_ms=0
+                    self._packets=PacketCache()
+                    self._fps_window.clear()
+                    self._history.clear()
+                    self._hist.clear()
+                    self._reset_wave_locked()
+                    self._hex_buf.clear()
+                self._ser.close()
+                self._ser=None
+            except BaseException:
+                self._park.clear()
+                raise
+
+    def resume_usb(self, owner):
+        with self._serial_write_lock:
+            if owner is None or self._bench_owner is not owner or not self._park.is_set():
+                return
+            try:
+                if not self._stop.is_set():
+                    self._ser=self._open_port()
+            except Exception as exc:
+                # 原读线程会按原身份退避重连，不为恢复遥测发任何模式指令。
+                self._last_error=f'恢复 USB 监控失败：{exc}'
+            finally:
+                self._park.clear()
+
     def reserve_for_bench(self, owner):
         """与录放、板载下载、写串口共用互斥。保留原链路句柄及普通接收缓存。"""
         with self._media_lock, self._serial_write_lock:
@@ -1395,6 +1496,8 @@ class LinkCore:
 
     def send_raw(self, data: bytes) -> int:
         """@brief 原始字节写串口（调用方保证是完整帧）"""
+        if self.mirror:
+            raise RuntimeError('当前只读镜像不允许写串口')
         with self._serial_write_lock:
             if self._bench_owner is not None:
                 raise RuntimeError('HIL 监控期间真实串口为只读')

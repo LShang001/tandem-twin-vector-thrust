@@ -433,7 +433,7 @@ export function openPairDialog() {
   dialog.setAttribute('aria-labelledby', 'pairDialogTitle');
   dialog.innerHTML = `<form method="dialog" class="confirm-card">
     <h2 id="pairDialogTitle">填写配对码</h2>
-    <p>局域网设备修改参数、发帧、切模块和保存布局时需要配对码。在 LinkHub 所在电脑的「设置 → 功能模块 → 访问控制」查看。</p>
+    <p>局域网设备修改参数、发帧、切模块和保存布局时需要配对码。在服务主机的「设置 → 功能模块 → 访问控制」或机载终端 linkhub-ctl pair 查看。</p>
     <input type="text" name="code" autocomplete="off" inputmode="numeric" aria-label="配对码">
     <div class="confirm-actions">
       <button type="submit" class="primary" value="ok">保存</button>
@@ -515,6 +515,15 @@ export async function openWidget(viewId, widgetId) {
 // ---------- API ----------
 export async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: { ...authHeaders() }, signal: opts.signal };
+  if (path.startsWith('/api/agent/')) {
+    const idKey='linkhub.agent.workspace';
+    let id=localStorage.getItem(idKey);
+    if (!/^[a-f0-9]{32}$/.test(id||'')) {
+      id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+      localStorage.setItem(idKey,id);
+    }
+    init.headers['X-LinkHub-Workspace']=id;
+  }
   if (opts.keepalive) init.keepalive = true;
   if (opts.body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
@@ -811,6 +820,8 @@ export function linkHealth() {
       txt: valid ? (s.hil.mode==='auto'?'自动 HIL':'真遥控 HIL') : s.frames_total?'HIL 断流':'HIL 待帧',
       tip: '仿真机提供传感器，飞控计算导航与控制。板端电源为实测值，物理执行器禁用。' };
   }
+  if (s.mirror) return {cls:s.fps?'on':'warn',txt:s.fps?'只读镜像':'镜像停流',telemetry:!!s.fps,
+    tip:'原 LinkHub 占用串口。此窗口只接收同机遥测，可录放、离线规划和虚拟飞行。'};
   if (s.link_state === 'reconnecting') {
     return { cls: 'warn', txt: '重连中', tip: 'LinkHub 正在自动重开串口。' };
   }
@@ -960,7 +971,7 @@ function renderTop() {
   setText($('pFps'), decoding ? num(s.fps, 0) + ' fps' : '—');
   setText($('pAge'), live && s.running && s.last_rx_age_ms != null ? num(s.last_rx_age_ms, 0) + ' ms' : '—');
   setText($('pMode'), live && s.running && !decoding ? (s.mode === 'dbg' ? 'DBG' : '中转') : '');
-  setText($('ver'), 'v' + (s.version || '—'));
+  setText($('ver'), (s.gateway?'机载网关 · ':'') + 'v' + (s.version || '—'));
   const session = $('pSession');
   if (session) {
     session.toggleAttribute('data-recording', !!(live && s.record?.on));
@@ -1053,10 +1064,12 @@ function renderConnectBtn() {
   const busy = !!connectionAction || portScan;
   setText(btn, connectionAction || (running ? '断开' : '连接'));
   btn.className = running ? 'ghost' : 'primary';
+  if (state.status?.mirror) setText(btn,'接入 UART8');
   btn.disabled = !!state.status?.hil || !live || busy || (!running && (!sel.value || !!portsError));
   sel.disabled = running || busy;
-  baud.disabled = running || busy;
-  $('protocolSel').disabled = running || busy;
+  if (state.status?.gateway) {baud.value='4000000';$('protocolSel').value='anocom';}
+  baud.disabled = !!state.status?.gateway || running || busy;
+  $('protocolSel').disabled = !!state.status?.gateway || running || busy;
   probe.disabled = !live || running || busy;
   setText(probe, portScan ? '探测中…' : '探测');
   document.body.classList.toggle('link-off', !running);
@@ -1064,6 +1077,15 @@ function renderConnectBtn() {
 
 async function doConnect(reconnect = false) {
   if (!hasLiveStatus() || $('btnConnect').disabled) return;
+  if (state.status?.mirror) {
+    if (!await askConfirm('确认已在地面上锁、断开全部执行负载并退出原串口服务。接入将替换当前镜像，不会复位飞控或切换飞行模式。', {title:'接入已绑定的 UART8',okText:'确认直连'}))return;
+    try {
+      const ports=(await api('/api/ports')).ports;
+      if(ports.length!==1)throw Error('未找到已绑定的飞控 USB');
+      const updated=await api('/api/link/connect',{method:'POST',body:{port:ports[0].device,baud:4000000,protocol:'anocom'}});
+      state.status={...state.status,...updated};renderTop();toast('当前会话已直连 UART8');return;
+    } catch(e){toast(e.message,'err');return;}
+  }
   const disconnect = !reconnect && !!state.status?.running;
   const port = reconnect ? state.status?.port : $('portSel').value;
   const baud = reconnect ? state.status?.baud : Number($('baudSel').value);
@@ -1375,6 +1397,11 @@ async function boot() {
     closeDrawer();
     openExternal(new URL('/twin.html', location.href).href);
   });
+  for(const [id,mode] of [['pilotTraining','pilot'],['strictHil','auto']]) {
+    $(id)?.addEventListener('click',()=>{
+      closeDrawer();openExternal(new URL('/twin.html?source=pilot&mode='+mode,location.href).href);
+    });
+  }
   $('liveAR')?.addEventListener('click', () => {
     closeDrawer();
     openExternal(new URL('/ar.html', location.href).href);

@@ -41,6 +41,8 @@ def command():
     packaged=here/'node.exe'
     node=str(packaged) if packaged.is_file() else shutil.which('node')
     worker=here/'worker.mjs'
+    if node and (here/'bundle/worker.mjs').is_file():
+        return [node,str(here/'bundle/worker.mjs')]
     if not node or not worker.is_file() or (not getattr(sys,'frozen',False) and not (here/'node_modules/@earendil-works/pi-agent-core').is_dir()):
         raise ValueError('天枢运行环境未就绪。源码运行请安装 Node 22.19+ 并在 linkhub/pi 执行 npm ci')
     return [node,str(worker)]
@@ -373,15 +375,16 @@ class Run:
 
 
 class Hub:
-    def __init__(self,host):
+    def __init__(self,host,*,workspace=None):
         self.host=host
-        root=host._app_data_dir()/'assistant'
+        root=workspace or host._app_data_dir()/'assistant'
         self.sessions=Sessions(root)
         self.providers=Providers(root)
         self.registry=create_registry()
         self.lock=threading.RLock()
         self.active=None
         self.prefs_path = root / 'preferences.json'
+        self.peers = {}
 
     def enabled(self):
         return self.host.core is not None and 'agent' in self.host.core.modules
@@ -455,3 +458,6 @@ class Hub:
         with self.lock:
             if self.running():
                 self.active.cancel()
+            for peer in self.peers.values():
+                peer.close()
+            self.peers.clear()

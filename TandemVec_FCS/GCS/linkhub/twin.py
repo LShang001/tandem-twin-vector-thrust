@@ -135,7 +135,8 @@ class ObservationStream:
 
 
 async def _local_body(request: Request, schema: type[Contract], limit: int):
-    if not request.client or request.client.host not in ('127.0.0.1', '::1', 'localhost'):
+    if not request.client or (request.client.host not in ('127.0.0.1', '::1', 'localhost') and
+                              not getattr(request.state, 'paired', False)):
         raise HTTPException(403, '只能从 LinkHub 本机发起仿真和写入观测')
     data = bytearray()
     async for chunk in request.stream():
@@ -160,8 +161,8 @@ def install(app: FastAPI):
     def status(request: Request):
         from . import twin_planner
         local = bool(request.client and request.client.host in ('127.0.0.1', '::1', 'localhost'))
-        return {'local': local, 'sil': twin_sil.sil_status() if local else None,
-                'plan': twin_planner.plan_status() if local else None, 'busy': busy.locked()}
+        return {'local': local, 'sil': twin_sil.sil_status(),
+                'plan': twin_planner.plan_status(), 'busy': busy.locked()}
 
     @router.post('/sil')
     @router.post('/plan')

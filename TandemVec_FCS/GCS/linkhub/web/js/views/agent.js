@@ -71,7 +71,7 @@ export async function render(container){
   const note=s=>q('[data-progress]').textContent=s;
   const pin=()=>{scroll.scrollTop=scroll.scrollHeight;};
   const remember=()=>{try{sessionStorage.setItem(sidKey,session);}catch{}};
-  function idle(){phase(config?.runtimeError||(active()?.ready?'就绪 · '+active().model:'请配置供应商凭据'));updateMismatch();}
+  function idle(){phase(config?.runtimeError||(active()?.ready?'就绪 · '+active().model:config?.local===false?'模型未配置 · 请在服务主机设置密钥':'请配置供应商凭据'));updateMismatch();}
   function escProviderName(pid){return profiles?.profiles.find(p=>p.id===pid)?.name||pid;}
   function updateMismatch(){
     const sendBtn=q('[data-send]');
@@ -98,6 +98,7 @@ export async function render(container){
   }
   function renderTemplates(){
     const all=[...builtinTemplate.map((t,i)=>({name:t[0],prompt:t[1],groups:t[2],builtin:i})),...customTemplates.map((t,i)=>({...t,custom:i}))];
+    if(config?.local===false)for(let i=all.length-1;i>=0;i--)if(all[i].groups?.some(k=>!config.groups[k]))all.splice(i,1);
     q('[data-templates]').innerHTML=all.map((t,i)=>`<button data-tpl="${i}" title="${esc(t.prompt.slice(0,90))}">${esc(t.name)}<span>↗</span></button>`).join('');
     q('[data-templates]')._items=all;
   }
@@ -257,7 +258,7 @@ export async function render(container){
     pending=true;
     try {
       if(run){await call('run/'+run+'/'+kind,{text:text.value});text.value='';return;}
-      const r=await call('run',{text:text.value,session,profile:profiles.active,groups:[...groups],files:attached,view:draft?.view||'agent',parallelTools:q('[data-parallel]').checked});
+      const r=await call('run',{text:text.value,session,profile:profiles.active,groups:[...groups].filter(k=>config.groups[k]),files:attached,view:draft?.view||'agent',parallelTools:q('[data-parallel]').checked});
       if(!live)return;
       text.value='';run=r.run;busy(true);consume(r);poll();
     }catch(e){fail(e);}finally{pending=false;}
@@ -298,14 +299,22 @@ export async function render(container){
       refreshPermission();
     }
     if(t===q('[data-profile]')){
+      if(config.local===false){clear();choose({...profiles,active:t.value});return;}
       try {const p=await call('providers/select',{id:t.value});clear();choose(p);}
       catch(err){t.value=profiles.active;fail(err);}
     }
   };
   q('[data-search]').oninput=renderFiles;
   text.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!q('[data-send]').disabled)send();}};
+  const paired=()=>{if(live && !config)showView('agent');};
+  window.addEventListener('linkhub:code',paired);
   try {
     config=await call('status');if(!live)return;
+    if(config.local===false){
+      q('[data-settings]').hidden=true;
+      q('.pi-empty p').textContent='已配对 · 独立会话。使用网关已配置的模型，只读分析遥测与所选记录。';
+      for(const k of groups)if(!config.groups[k])groups.delete(k);
+    }
     prefs=await call('preferences').catch(()=>({instructions:'',templates:[],defaultParallel:false}));
     customTemplates=prefs.templates||[];q('[data-parallel]').checked=prefs.defaultParallel;renderTemplates();
     if(draft){attached=draft.files.slice(0,4);edit(draft.text);if(attached.length){groups.add('records');groups.add('analysis');}(draft.groups||[]).forEach(g=>groups.add(g));}
@@ -313,5 +322,5 @@ export async function render(container){
     if(config.active){run=config.active.run;cursor=-1;busy(true);poll();}
     else if(!draft){const previous=sessionStorage.getItem(sidKey);if(previous)await open(previous);}
   }catch(e){phase(e.message);if(!config)q('.pi-empty').innerHTML='<p>'+esc(e.message)+'</p>';}
-  return ()=>{live=false;clearTimeout(timer);dialog?.close();};
+  return ()=>{live=false;window.removeEventListener('linkhub:code',paired);clearTimeout(timer);dialog?.close();};
 }

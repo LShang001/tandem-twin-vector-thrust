@@ -110,6 +110,8 @@ class Pilot:
         self.switching = False
         self.monitor = None
         self._reserved = None
+        self.operator = ''
+        self.verified = False
         self.mode = 'pilot'
         self.scenario = 'idle'
         self.yaw = 0
@@ -123,7 +125,7 @@ class Pilot:
     def status(self):
         with self.lock:
             return dict(state=self.state, session=self.session, site=self.site, port=self.port,
-                        switching=self.switching, mode=self.mode, scenario=self.scenario,
+                        switching=self.switching, verified=self.verified, mode=self.mode, scenario=self.scenario,
                         yaw=self.yaw, noisy=self.noisy,
                         result=self.result, active=self.port is not None and not self.switching, remote=bool(self.remote),
                         local=PLANT.is_file() and (FROZEN or WORKER.is_file()), cursor=self.cursor,
@@ -148,9 +150,14 @@ class Pilot:
                 devices = json.loads(call([*self.command(site), '--devices']))['devices']
             core = self.server.core
             current = core.port if core and core.running else None
+            handoff = core and core.baud==4000000 and core.protocol=='anocom'
+            bound = getattr(core,'gateway_serial',None) if getattr(core,'gateway',False) else None
             return [dict(port=d['port'], serial=d['serial'],
-                         busy=(site == 'local' and d['port'] in (current, self.busy_port())))
-                    for d in devices if isinstance(d['port'], str) and isinstance(d['serial'], str)]
+                         handoff=bool(site=='local' and d['port']==current and handoff),
+                         busy=bool(site=='local' and (d['port']==self.busy_port() or
+                                    (d['port']==current and not handoff))))
+                    for d in devices if isinstance(d['port'],str) and isinstance(d['serial'],str)
+                    and (not bound or (site=='local' and d['serial']==bound))]
         except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as e:
             raise HTTPException(503, '无法枚举训练电脑的 USB 设备，请检查连接与训练程序') from e
 
@@ -163,20 +170,33 @@ class Pilot:
             raise HTTPException(409, '请先结束日志、回放、板载下载或诊断会话')
         if getattr(getattr(self.server, 'mission_station', None), 'sid', None):
             raise HTTPException(409, '请先结束任务飞行会话')
-        if config.site=='local' and core and core.running and core.port.casefold()==config.port.casefold():
-            raise HTTPException(409, '同一串口已被地面站占用，请先断开')
+        if core and core.mirror:
+            raise HTTPException(409, '镜像模式不能操作台架')
+        if core and core._threads and not core.running:
+            raise HTTPException(409, '原链路正在重连，请先等待设备恢复')
 
-    def _reserve(self):
+    def _reserve(self, config):
         core = self.server.core
         if core is not None:
             try:
                 core.reserve_for_bench(self)
-            except RuntimeError as exc:
+                if config.site=='local' and core.running and core.port.casefold()==config.port.casefold():
+                    core.park_usb(self)
+                if config.site=='local' and (sys.platform.startswith('linux') and config.port.startswith('/dev/')):
+                    from .usb_guard import require_free
+                    try:
+                        require_free(config.port)
+                    except BaseException:
+                        core.resume_usb(self)
+                        raise
+            except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
+                core.release_bench(self)
                 raise HTTPException(409, str(exc)) from exc
         self._reserved = core
 
     def _release(self):
         if self._reserved is not None:
+            self._reserved.resume_usb(self)
             self._reserved.release_bench(self)
             self._reserved = None
 
@@ -189,7 +209,8 @@ class Pilot:
             raise HTTPException(409, '目标 USB 已变更或被占用')
         with self.server._link_lock, self.lock:
             self._need_idle(config)
-            self._reserve()
+            self.verified=False
+            self._reserve(config)
             self.switching=True
             self.port,self.site=config.port,config.site
         try:
@@ -217,7 +238,7 @@ class Pilot:
                 self.port=None
                 self.switching=False
 
-    def start(self, config):
+    def start(self, config, operator=''):
         if config.mode=='pilot' and config.scenario!='idle':
             raise HTTPException(422, '真遥控训练不能指定自动杆量场景')
         if config.site == 'local' and not self.status()['local']:
@@ -244,7 +265,7 @@ class Pilot:
                     '--port', config.port, '--serial', config.serial, '--yaw-deg', str(config.yaw)]
             if config.noisy:
                 args.append('--noisy')
-            self._reserve()
+            self._reserve(config)
             try:
                 monitor = HilMonitor(config.mode, sid, config.port, core.modules if core else ['monitor','record','analysis'])
             except BaseException:
@@ -257,6 +278,7 @@ class Pilot:
                 monitor.finish()
                 self._release()
                 raise HTTPException(503, '无法启动训练进程') from e
+            self.operator=operator
             self.session, self.port, self.site = sid, config.port, config.site
             self.mode, self.scenario = config.mode, config.scenario
             self.noisy, self.yaw = config.noisy, config.yaw
@@ -264,6 +286,7 @@ class Pilot:
             self.last_record = {}
             self.stamp = self.cursor = 0
             self.buffer.clear()
+            self.verified=False
             self.state, self.result, self.process = 'starting', None, process
             self.problem = ''
             self.stop = threading.Event()
@@ -340,10 +363,14 @@ class Pilot:
                     result = event
                     break
                 if event.get('type')=='samples':
+                    if not self.verified:
+                        raise ValueError('未确认禁输出状态')
                     self.monitor.push(event['rows'])
                 elif event.get('type')!='start' or event.get('mode') != self.mode:
                     raise ValueError('训练组件不支持同拍监测')
                 with self.lock:
+                    if event.get('type')=='start':
+                        self.verified=True  # worker 已通过 runmode 和 HIL ON 双重回读
                     if not self.stop.is_set():
                         self.state = 'running'
                     if event['type']=='samples':
@@ -367,6 +394,7 @@ class Pilot:
                 monitor.finish()
                 self.last_record = monitor.record_state().get('last') or {}
                 self.monitor=None
+            self.verified=False
             self._release()
         if result.get('file'):
             with self.lock:
@@ -418,33 +446,56 @@ def install(server):
     app = server.app
 
     def local(request):
-        if not request.client or request.client.host not in server.LOOPBACK_HOSTS:
+        if not server._is_loopback(request) and not getattr(request.state,'paired',False):
             raise HTTPException(403, '请在 LinkHub 所在电脑操作真遥控训练')
+
+    def owner(request):
+        if server._is_loopback(request):
+            return ''
+        token=request.headers.get('x-linkhub-operator','')
+        if not re.fullmatch('[a-f0-9]{32}',token):
+            raise HTTPException(403,'请从台架页面重新接入')
+        return token
+
+    def check_site(request,args):
+        if not server._is_loopback(request) and args.site!='local':
+            raise HTTPException(403,'网关只管理本机绑定的飞控')
 
     @app.get('/api/pilot/status')
     def status(request: Request):
         local(request)
-        return pilot.status()
+        status=pilot.status()
+        status['mirror']=bool(getattr(server.core,'mirror',False))
+        if not server._is_loopback(request):
+            if status['active'] and pilot.operator!=owner(request):
+                raise HTTPException(409,'其他窗口正在管理训练，请从主页面查看遥测')
+            status['remote']=False
+        return status
 
     @app.post('/api/pilot/devices')
     async def devices(request: Request):
         args = await _local_body(request, Target, 256)
+        check_site(request,args)
         return {'devices': await run_in_threadpool(pilot.devices, args.site)}
 
     @app.post('/api/pilot/boot')
     async def boot(request: Request):
         args = await _local_body(request, SelectBoot, 512)
+        check_site(request,args)
         return await run_in_threadpool(pilot.select_boot, args)
 
     @app.post('/api/pilot/start')
     async def start(request: Request):
         args = await _local_body(request, Launch, 512)
-        return await run_in_threadpool(pilot.start, args)
+        check_site(request,args)
+        return await run_in_threadpool(pilot.start, args, owner(request))
 
     @app.post('/api/pilot/stop')
     @app.post('/api/pilot/pulse')
     async def signal(request: Request):
         args = await _local_body(request, Lease, 128)
+        if not server._is_loopback(request) and pilot.operator!=owner(request):
+            raise HTTPException(403,'训练只能由启动窗口续期或结束')
         return pilot.touch(args.session, request.url.path.endswith('/stop'))
 
     @app.get('/api/pilot/stream')

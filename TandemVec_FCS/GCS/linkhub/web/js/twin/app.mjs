@@ -3,6 +3,7 @@
  * @details 独立来源各有时钟，切换时释放连接和在途结果。暂停只影响观察端，不控制设备。
  * @frame NED 与存档系。@units s、m、m/s、deg @ref MOD-002 §0 */
 import {metrics, channels, vehicles, finite, telemetry, indexAt, guidanceCsv, validateFrames} from './data.mjs';
+import {gateFetch} from './access.mjs';
 import {pilotPanel, loadTraining, showPilot, visualFrame} from './pilot.mjs';
 import {instruments, makeChart} from './instruments.mjs';
 
@@ -207,7 +208,7 @@ function replay(rows, description, options) {
   $('save').disabled=false;
 }
 async function request(path,options={}) {
-  const response=await fetch(`/api/twin/${path}`,{cache:'no-store',signal:transport.signal,...options});
+  const response=await gateFetch(`/api/twin/${path}`,{cache:'no-store',signal:transport.signal,...options});
   const body=await response.json();
   if (!response.ok) throw Error(body.error || body.detail || `请求失败 ${response.status}`);
   return body;
@@ -247,7 +248,6 @@ function run() {
   request('status').then(info=>{
     if (current!==generation) return;
     const capability=info[source];
-    if (!info.local) throw Error('请在运行 LinkHub 的电脑上发起计算，其他设备可导入回放或查看观测流');
     if (!capability.available || (!plan && !capability.vehicles.includes(vehicle)) ||
         (plan && (!capability.planners.includes(options.planner) || !capability.trackers.includes(options.tracker))))
       throw Error(capability.detail || '未安装所选模型的运行环境');
