@@ -63,8 +63,18 @@ export default {
         : navInit === 0 ? (srcDeta ? 'DETA100 · 未初始化' : '未初始化')
         : (srcDeta || att.deta100_online ? 'DETA100' : '内置 EKF'),
         fs === undefined ? '' : navInit === 0 ? 'warn' : 'ok');
-      set(3, hil ? (Number.isFinite(alt.alt_fu_m)?'飞控融合':Number.isFinite(alt.alt_bar_m)?'模拟气压':'—') : alt.alt_sta === undefined ? '—' : `sta ${alt.alt_sta}`,
-        alt.alt_sta === undefined ? '' : 'ok');
+      // ALT_STA 位图（PROTOCOL-001 §5 工程定义）：bit0 气压新鲜有效、bit1 融合高度有真实原点、bit2 气压健康疑似。
+      if (hil) {
+        set(3, Number.isFinite(alt.alt_fu_m)?'飞控融合':Number.isFinite(alt.alt_bar_m)?'模拟气压':'—', 'ok');
+      } else if (alt.alt_sta === undefined) {
+        set(3, '—', '');
+      } else {
+        const as = alt.alt_sta;
+        const bOk = (as & 1) !== 0, fOk = (as & 2) !== 0, bSus = (as & 4) !== 0;
+        set(3, bSus ? (bOk ? '气压疑似漂移' : '气压异常')
+                    : bOk ? (fOk ? '气压+融合' : '气压·未锚定') : '气压无数据',
+          !bOk ? 'bad' : (bSus || !fOk ? 'warn' : 'ok'));
+      }
       set(4, hil ? (mag.mag_data_fresh?'模拟 · 新鲜':'—') : mag.mag_present === undefined ? '—'
         : (mag.mag_cal_valid ? (mag.mag_data_fresh ? '标定·新鲜' : '标定·陈旧') : '未标定'),
         mag.mag_present === undefined ? ''

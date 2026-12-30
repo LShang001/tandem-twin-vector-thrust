@@ -222,7 +222,11 @@ def decode_euler(p: bytes) -> dict:
 
 
 def decode_altitude(p: bytes) -> dict:
-    """0x05: 3×int32 (÷100 → m) alt_bar/alt_add/alt_fu, altSta u8"""
+    """0x05: 3×int32 (÷100 → m) alt_bar/alt_add/alt_fu, altSta u8。
+
+    alt_sta 自 2026-12-30 起为本工程位图（PROTOCOL-001 §5）：bit0 气压新鲜有效、
+    bit1 融合高度有真实原点、bit2 气压健康疑似；旧固件恒发 1。前端据位显示来源与告警。
+    """
     if len(p) < 13:
         return {}
     ab, aa, af = struct.unpack('<3i', p[0:12])

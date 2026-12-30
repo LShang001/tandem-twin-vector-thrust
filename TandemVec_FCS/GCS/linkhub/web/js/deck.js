@@ -4,7 +4,18 @@
 import {$,state,onTick,linkHealth,funcAge,setText,toast,requestResize} from './core.js';
 
 const metrics={
-  height:['融合高度','m',5,h=>h.alt_fu_m],
+  // 主高度：融合高度有真实原点时优先展示 alt_fu_m；无 GNSS 未锚定但气压有效时改展示气压高度并改标题；
+  // 两者均无效（如气压计离线）返回 null 显示“—/缺测”，不把 0.0 当正常高度。旧数据无 alt_sta 时保持原行为。
+  height:['融合高度','m',5,h=>{
+    const s=h.alt_sta;
+    if(!Number.isFinite(s))return h.alt_fu_m;
+    if((s&2)!==0)return h.alt_fu_m;
+    return (s&1)!==0?h.alt_bar_m:null;
+  },undefined,h=>{
+    const s=h.alt_sta;
+    if(!Number.isFinite(s)||(s&2)!==0)return '融合高度';
+    return (s&1)!==0?'高度（气压）':'高度（无源）';
+  }],
   speed:['地速','m/s',7,v=>[v.vel_n_ms,v.vel_e_ms].every(Number.isFinite)?Math.hypot(v.vel_n_ms,v.vel_e_ms):null],
   climb:['升降速度','m/s',7,v=>v.vel_up_ms],
   volts:['电池电压','V',13,p=>p.bat_voltage_v>=.5?p.bat_voltage_v:null],
@@ -64,7 +75,7 @@ function build(){
     b.className='watch-tile';b.dataset.key=k;b.title=`查看${name}与其他指标的同步快照`;
     b.innerHTML=`<span>${name}</span><strong>—</strong><small>${unit}</small><svg viewBox="0 0 108 32" aria-hidden="true" preserveAspectRatio="none"><path/></svg>`;
     b.onclick=()=>inspectHistory(k);strip.append(b);
-    return {k,b,value:b.querySelector('strong'),unit:b.querySelector('small'),path:b.querySelector('path')};
+    return {k,b,value:b.querySelector('strong'),unit:b.querySelector('small'),titleEl:b.querySelector('span'),path:b.querySelector('path')};
   });
   render();
 }
@@ -140,8 +151,10 @@ function render(){
     history.push(row);lastTick=ts;
     while(history.length>450||ts-history[0].t>30)history.shift();
   }
-  for(const {k,b,value,unit,path} of tiles){
+  for(const {k,b,value,unit,titleEl,path} of tiles){
     const item=active?reading(k):{label:'等待'};
+    const m=metrics[k],td=state.tele[m[2]];
+    if(m[5]&&td)setText(titleEl,m[5](td));
     setText(value,fmt(k,item.v));setText(unit,item.label||metrics[k][1]);
     b.classList.toggle('quiet',!!item.label);
     const d=item.label?'':trace(history.slice(-80),k,108,32);
