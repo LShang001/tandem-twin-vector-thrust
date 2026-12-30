@@ -80,8 +80,8 @@ CoaxialAllocatorParams defaultParams()
 
 float motorBaseUs(const CoaxialAllocatorParams &p, const float throttle_pct)
 {
-    const float span = p.motor_max_us - p.motor_min_us;
-    return p.motor_min_us + controlClamp(throttle_pct, 0.0f, 100.0f) * 0.01f * span;
+    const float span = p.motor_max_us - 900.f;
+    return 900.f + controlClamp(throttle_pct, 0.0f, 100.0f) * 0.01f * span;
 }
 
 /**
@@ -115,9 +115,9 @@ ForwardCase makeForward(const CoaxialAllocatorParams &p, const float thrust_n,
 void plantBodyMoment(const CoaxialAllocatorParams &p,
                      const CoaxialAllocatorOutput &out, float m_body[3])
 {
-    const float span = p.motor_max_us - p.motor_min_us;
-    const float m1_pct = (out.motor1_us - p.motor_min_us) / span * 100.0f;
-    const float m2_pct = (out.motor2_us - p.motor_min_us) / span * 100.0f;
+    const float span = p.motor_max_us - 900.f;
+    const float m1_pct = (out.motor1_us - 900.f) / span * 100.0f;
+    const float m2_pct = (out.motor2_us - 900.f) / span * 100.0f;
     // plant: avg=0.5(wf+wt)/wMax → 推力；diff=(wf-wt)/wMax → 差速归一
     const float thrust = 0.5f * (m1_pct + m2_pct) * 0.01f * p.max_total_thrust_n;
     const float roll = out.servo_roll_deg * kDeg2Rad;
@@ -182,20 +182,13 @@ void testRoundTrip()
                         continue;
                     }
 
-                    // 与旧 mix 同口径：先把差速夹到 [motor_min-base,
-                    // motor_max-base]，再逐台钳位；因此可能只有一台电机撞限。
-                    const float diff_lo2 = p.motor_min_us - base_us;
-                    const float diff_hi2 = p.motor_max_us - base_us;
-                    const float y_clamped =
-                        std::fmin(std::fmax(y, diff_lo2), diff_hi2);
-                    const bool yaw_limited = std::fabs(y_clamped - y) > 1.0e-3f;
-                    const float m1_raw = base_us - y_clamped;
-                    const float m2_raw = base_us + y_clamped;
-                    const bool motor_clamp =
-                        m1_raw < p.motor_min_us - 1.0e-4f ||
-                        m1_raw > p.motor_max_us + 1.0e-4f ||
-                        m2_raw < p.motor_min_us - 1.0e-4f ||
-                        m2_raw > p.motor_max_us + 1.0e-4f;
+                    // 按两侧剩余有效行程独立求共同差速上界，零推力和满推力时均为零。
+                    const float margin=std::fmin(base_us-900.f,p.motor_max_us-base_us);
+                    const bool yaw_limited=std::fabs(y)>margin+1.e-3f;
+                    const float expected=std::copysign(std::fmin(std::fabs(y),margin),y);
+                    expectf(std::fabs(out.motor1_us-(base_us-expected))<.01f &&
+                            std::fabs(out.motor2_us-(base_us+expected))<.01f,
+                            "往返: 两路按可用差速对称限幅",ctx);
                     const bool at_mech_limit =
                         std::fabs(dr) >= 9.999f || std::fabs(dp) >= 9.999f;
 
@@ -213,7 +206,7 @@ void testRoundTrip()
                                 "往返: 未饱和不误报轴位饱和", ctx);
                     }
 
-                    if (yaw_limited || motor_clamp)
+                    if (yaw_limited)
                     {
                         expectf((out.sat_mask & (kSatYawDiff | kSatMotorClamp)) != 0u,
                                 "往返: 差速限幅/电机钳位必须置位", ctx);
@@ -232,7 +225,7 @@ void testRoundTrip()
                     }
 
                     // 差速/电机都未限幅时 τ_cmd 必须可达（残差≈0）
-                    if (!yaw_limited && !motor_clamp)
+                    if (!yaw_limited)
                     {
                         expectf(out.torque_residual_nm < 1.0e-6f,
                                 "往返: 未饱和残差≈0", ctx);
@@ -377,20 +370,9 @@ void testLowThrust()
                 "低推力: α 被权限钳位并置位");
         expectf(out.servo_roll_deg == 0.0f && out.servo_pitch_deg == 0.0f,
                 "低推力: TVC 归零");
-        // 文档化行为：低推力只关 TVC、不关差速——与 legacy
-        // mapCoaxialVtvOutputs 一致（有意保留，风险见 VER-004/CTL-003）。
-        // 零油门下差速仍会抬起一只电机，行程钳位后回报减半。
-        expectf(out.motor1_us == p.motor_min_us, "低推力: motor1 撞下限并置位");
-        expectf((out.sat_mask & kSatMotorClamp) != 0u, "低推力: 电机钳位置位");
-        // ★ 2026-11-11 期望值更新：α_yaw=0.5 rad/s² 经 diff = I_yaw·α/k_yaw 换算，
-        //   新参数下 diff_req = 0.02×0.5/2e-4 = 50µs（旧参数是 40000µs 被钳到 180），
-        //   未触发 max_yaw_diff 钳位；但 motor1 单侧撞下限，实际可达差速减半 → 25µs，
-        //   motor2 相对 base 抬升 50µs。语义仍是"低推力只关 TVC、不关差速"。
-        expectf(std::fabs(out.yaw_diff_us - 25.0f) < 0.5f,
-                "低推力: 差速仍生效、单侧撞限后回报 25µs（文档化行为）");
-        expectf(std::fabs(out.motor2_us - p.motor_min_us - 50.0f) < 0.5f,
-                "低推力: motor2 相对 base 抬升 50µs（单侧起转）");
-        expectf(out.motor2_us <= p.motor_max_us, "低推力: motor2 不越上限");
+        expectf(out.motor1_us==900.f && out.motor2_us==900.f && out.yaw_diff_us==0.f,
+                "零推力正偏航不可抬高单侧电机");
+        expectf((out.sat_mask & kSatYawDiff) != 0u, "零推力差速限幅置位");
         // 残差口径 = 未钳位请求 − 实际可实现：TVC 不可达 ⇒ 残差 = |I·α_req|
         // （α_req 已被 α 权限钳位，但残差以未钳位的原始请求为基准）
         const float expected_res = p.inertia_kgm2[0] * 2.0f;
@@ -409,8 +391,8 @@ void testLowThrust()
         expectf((out.sat_mask & kSatLowThrust) != 0u, "零推力: 置 kSatLowThrust");
         expectf(std::isfinite(out.torque_residual_nm) && out.torque_residual_nm == 0.0f,
                 "零推力: 残差为 0");
-        expectf(out.motor1_us == p.motor_min_us && out.motor2_us == p.motor_min_us,
-                "零推力: 电机最小 µs");
+        expectf(out.motor1_us == 900.f && out.motor2_us == 900.f,
+                "零推力: 已使能端为 900 µs");
     }
     {
         // 低推力但 α 在权限内：不置 α 位，只置低推力；TVC 仍归零、残差=指令
@@ -557,7 +539,7 @@ void testResidual()
         in.thrust_estimate_n = 0.0f;
         const CoaxialAllocatorOutput out = allocateCoaxial(in, p);
         expectf((out.sat_mask & kSatYawDiff) != 0u, "残差: 零油门差速限幅置位");
-        expectf(out.motor2_us == p.motor_min_us, "残差: motor2 顶到下限");
+        expectf(out.motor2_us == 900.f && out.motor1_us == 900.f, "残差: 零推力负偏航无单侧起转");
         expectf(std::fabs(out.yaw_diff_us) < 0.5f, "残差: 零油门实际差速 = 0µs");
         expectf(out.torque_residual_nm > 0.0f, "残差: 低油门 residual>0");
         expectf(residualMatches(out, 0.05f * out.torque_residual_nm),

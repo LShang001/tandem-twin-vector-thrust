@@ -75,7 +75,7 @@ def test_param_group_order():
 def test_coax_esc_endpoints():
     """LinkHub 使用飞控认可的共轴标定范围，参数 ID 不变。"""
     names = pm.expected_names()
-    for index, key, low, high in [(138, 'coax.motor_min_us', 800, 1100),
+    for index, key, low, high in [(138, 'coax.motor_min_us', 800, 900),
                                    (139, 'coax.motor_max_us', 1900, 2200)]:
         assert names[index] == key
         meta = pm.META[key]

@@ -14,10 +14,10 @@
  * @units   α rad/s²，ω rad/s，τ N·m，T N，δ rad，diff µs，电机 µs
  * @theory  M = I·α + ω×(I·ω)；δ = asin(M/(l·T))；Mz = k_yaw·diff
  *          @ref CTL-003 §2；THY-003 §2（惯量逆解）；VER-004 §10（共轴模型）
- * @note    k_yaw 按 N·m/µs 使用。百分比差转换成单侧微秒差须乘标定跨度的一半。
+ * @note    k_yaw 按 N·m/µs 使用。归一化差值换算到单侧微秒差时乘有效推力段跨度的一半。
  *          变更电调行程不等于已重新标定真实偏航力矩系数。
  *          低推力时 TVC 权限按 l·T 自然衰减；T 低于阈值时置 kSatLowThrust
- *          并把摆角归零（差速仍允许，偏航权限不依赖推力）。
+ *          并把摆角归零。偏航另受对称余量约束，零推力和满推力时无差速余量。
  * @test    test_host/test_allocator_contracts.cpp（逆解/轴序/残差/边界）
  * @see     ControlContracts.h、CoaxialVtvControl.h、ActuatorOutputMap.h
  */
@@ -28,6 +28,7 @@
 #include <cstdint>
 
 #include "ControlContracts.h"
+#include "CoaxialOutputConstants.h"
 
 namespace bfs
 {
@@ -90,8 +91,7 @@ inline bool coaxialAllocParamsValid(const CoaxialAllocatorParams &p)
            p.servo_half_angle_deg > 0.0f &&
            std::isfinite(p.max_correction_deg) && p.max_correction_deg > 0.0f &&
            std::isfinite(p.max_yaw_diff_us) && p.max_yaw_diff_us > 0.0f &&
-           std::isfinite(p.motor_min_us) && std::isfinite(p.motor_max_us) &&
-           p.motor_max_us > p.motor_min_us &&
+           coaxStopValid(p.motor_min_us) && coaxMaxValid(p.motor_max_us) &&
            std::isfinite(p.max_total_thrust_n) && p.max_total_thrust_n > 0.0f &&
            std::isfinite(p.min_thrust_for_tvc_n) &&
            p.min_thrust_for_tvc_n >= 0.0f;
@@ -117,8 +117,7 @@ inline CoaxialAllocatorOutput allocateCoaxial(
     {
         out.valid = false;
         out.sat_mask = kSatInvalid;
-        out.motor1_us = p.motor_min_us;
-        out.motor2_us = p.motor_min_us;
+        out.motor1_us = out.motor2_us = coaxStopValid(p.motor_min_us) ? p.motor_min_us : 800.f;
         return out;
     }
 
@@ -222,16 +221,11 @@ inline CoaxialAllocatorOutput allocateCoaxial(
         out.sat_mask |= kSatLowThrust;
     }
 
-    // 4) 差速逆解；与旧 mix 相同：先把差速夹到电机实际余量，
-    //    再逐台钳位。这样满油门/偏置油门下的"偏航权限损失"与实飞一致，
-    //    与旧 mapCoaxialVtvOutputs 的电机余量语义一致（旧路径已退场，此处仅作历史口径）。
+    // 4) 已使能推力按 900 µs 起算。差速同时受两台电机约束，防止零推力时单侧起转。
     const float yaw_gain = p.yaw_moment_nm_per_us;
-    const float span = p.motor_max_us - p.motor_min_us;
-    const float base_us = p.motor_min_us + throttle * 0.01f * span;
-    const float diff_lo =
-        controlClamp(p.motor_min_us - base_us, -p.max_yaw_diff_us, 0.0f);
-    const float diff_hi =
-        controlClamp(p.motor_max_us - base_us, 0.0f, p.max_yaw_diff_us);
+    const float base_us = coaxThrustPulseUs(throttle, p.motor_max_us);
+    const float diff_hi = std::fmin(p.max_yaw_diff_us, coaxYawMarginUs(base_us, p.motor_max_us));
+    const float diff_lo = -diff_hi;
     const float diff_req = tau[2] / yaw_gain;
     float yaw_diff = controlClamp(diff_req, diff_lo, diff_hi);
     if (diff_req < diff_lo || diff_req > diff_hi)
@@ -240,8 +234,8 @@ inline CoaxialAllocatorOutput allocateCoaxial(
     }
     const float m1_raw = base_us - yaw_diff;
     const float m2_raw = base_us + yaw_diff;
-    out.motor1_us = controlClamp(m1_raw, p.motor_min_us, p.motor_max_us);
-    out.motor2_us = controlClamp(m2_raw, p.motor_min_us, p.motor_max_us);
+    out.motor1_us = controlClamp(m1_raw, kCoaxialThrustZeroUs, p.motor_max_us);
+    out.motor2_us = controlClamp(m2_raw, kCoaxialThrustZeroUs, p.motor_max_us);
     if (out.motor1_us != m1_raw || out.motor2_us != m2_raw)
     {
         out.sat_mask |= kSatMotorClamp;

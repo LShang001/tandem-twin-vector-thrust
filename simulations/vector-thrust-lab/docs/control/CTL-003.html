@@ -130,15 +130,14 @@ legacy）、<code>TandemVecAllocator.h</code>（纵列机型逆解）、<code>Ge
 <code>kCoaxialVtvProfile</code>，并提供
 <code>kQuadVtvProfile</code>/<code>kLiquidRocketProfile</code>
 作为表结构示例（后两者<strong>未接入控制链</strong>）。</li>
-<li><code>include/ActuatorOutputMap.h</code>：归一化指令 →
-输出命令表；<code>mapTandemVecOutputs()</code> 与
-<code>mapCoaxialVtvOutputs()</code> 分别是两套旧 mix
-公式的等价适配器（共轴适配器含 motor_min_us–motor_max_us
-差速与可配置的姿态保护；默认 800–2200 µs）。</li>
-<li>共轴电机实际输出由 <code>coaxMotorPulseUs</code> 还原脉宽，OUT3/4
-共用标定，油门 0/25/50/75/100% 分别对应 800/1150/1500/1850/2200
-µs（无偏航差速）。偏航差速单位仍为
-µs，电调跨度改变后不重新缩放偏航增益。解锁门关闭时没有差速，输出标定下限。自动模式使用
+<li><code>include/ActuatorOutputMap.h</code>
+将归一化指令转换为输出命令表。纵列由 <code>mapTandemVecOutputs()</code>
+处理，共轴由 <code>mapCoaxialVtvOutputs()</code>
+处理。共轴输出单独保留电机使能状态，以区分上锁停机和已解锁零推力。</li>
+<li>共轴 OUT3/4 由 <code>coaxMotorPulseUs</code> 还原脉宽。默认停机 800
+µs，有效推力命令 0/25/50/75/100% 在无偏航差速时分别对应
+900/1225/1550/1875/2200 µs。每 1% 对应 13 µs。偏航差速单位为
+µs，以基准脉宽到两端的较小余量作对称限幅，零推力和满推力时两路均无差速余量。解锁门关闭或自动模式姿态超限时输出停机端。自动模式使用
 <code>coax.att_limit_deg</code>（默认
 90°），手动姿态模式沿用原安全逻辑。统一镜像台架模式禁止物理 PWM。</li>
 <li><code>include/TandemVecAllocator.h</code>：把 <strong>α_cmd + 油门 →
@@ -268,7 +267,8 @@ Arduino。自动分配路径走 <code>TandemVecAllocator</code>，manual/locked
 <tr>
 <td>偏航</td>
 <td>Δω → <code>w0√(1±Δω)</code>，BTRUE 力矩分配</td>
-<td>偏航速率 PID → 电机 PWM 微秒差（按电机量程，默认 800–2200 µs）</td>
+<td>偏航速率 PID → 电机 PWM 微秒差（按有效推力段，默认 900–2200
+µs）</td>
 </tr>
 <tr>
 <td>控制架构</td>
@@ -279,7 +279,7 @@ Arduino。自动分配路径走 <code>TandemVecAllocator</code>，manual/locked
 <tr>
 <td>主要限幅</td>
 <td>dMax 15°、dwMax 0.7、零油门 5% 归中</td>
-<td><code>MAX_CORRECTION=10°</code>、电机默认 800–2200
+<td><code>MAX_CORRECTION=10°</code>、默认停机 800 µs、有效段 900–2200
 µs、自动模式大倾角锁电机</td>
 </tr>
 <tr>
@@ -333,8 +333,8 @@ href="../verification/VER-004.html">VER-004</a>
 §10 修复，下一步处理断链策略/45° 门控等剩余差异，再做共轴台架/HIL
 标定惯量、力臂、差速力矩与 TVC 机械方向；</li>
 <li>输出层调用 <code>mapCoaxialVtvOutputs()</code>：复现
-±15°→33.33–66.67%、默认 800–2200 µs
-联合限幅、未解锁/自动模式姿态超限锁电机；</li>
+±15°→33.33–66.67%、默认 900–2200 µs
+对称差速限幅、未解锁/自动模式姿态超限锁电机；</li>
 <li>复用现有模式/解锁/点火/燃料联锁、导航、传感器、日志和
 GCS；<strong>不要复用 TandemVec 的 BTRUE 差速开方路径</strong>；</li>
 <li>增加共轴 6DOF SIL/台架场景（推力同轴、反扭差速、TVC
@@ -439,5 +439,5 @@ href="../verification/VER-002.html">VER-002
 为唯一控制路径（<code>coax.alloc_mode</code> 已废弃、固件忽略）
 仍为默认，旧输出表与 legacy 路径保持不变。</p>
 </blockquote>
-<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-003-多机型与执行器抽象.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 18:51</footer></article></body>
+<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-003-多机型与执行器抽象.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 19:57</footer></article></body>
 </html>

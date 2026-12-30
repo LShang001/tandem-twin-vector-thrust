@@ -215,8 +215,8 @@ kp/ki/out_max/int_limit 四项，否则差速输出会成倍突变。</li>
 指令在可达包线内；</li>
 <li>出口层：最终下发前按执行机构量纲硬夹——舵机
 <code>±max_correction_deg</code>（10°）、 差速
-<code>±max_yaw_diff_us</code>（180 µs），电机默认 800–2200 µs
-由映射层钳位；</li>
+<code>±max_yaw_diff_us</code>（180 µs），在默认 900–2200 µs
+推力段内再按对称余量裁剪，停机默认 800 µs；</li>
 <li>越界写
 <code>coax_alloc_sat</code>（<code>kSatTvcRoll/Pitch/YawDiff/MotorClamp</code>），遥测
 <code>coax_roll_corr_deg/coax_pitch_corr_deg/coax_yaw_diff_us</code>
@@ -523,12 +523,11 @@ A/B、8×5/MC/sweep 矩阵）与
 分支。</p>
 <h3 id="61-已知行为与风险">6.1 已知行为与风险</h3>
 <ul>
-<li><strong>低推力差速不门控</strong>：<code>T&lt;0.35 N</code>（含
-throttle=0）时 TVC 归中并置
-<code>kSatLowThrust</code>，但偏航指令仍驱动差速（实测 m1=1000
-µs、m2=1180 µs）。该行为与 legacy <code>mapCoaxialVtvOutputs</code>
-完全一致，属有意保留；风险已在 VER-004 登记，是否改为"TVC
-不可用即零差速"需实机安全评审，不在本次改动内。</li>
+<li><strong>低推力差速余量</strong>。旧版在零油门叠加偏航时曾输出
+1000/1180 µs。当前共轴固件在低于 TVC
+推力阈值时仍会归中摆角。偏航差速受两侧可用行程共同限制，已解锁零推力时两路均为
+900 µs，满推力时也无差速余量。非零低油门仍可能有少量差速。见 CTL-003
+§2。</li>
 <li><strong>饱和语义</strong>：<code>torque_cmd_nm</code>
 是钳位后力矩，<code>torque_requested_nm</code>
 是未钳位请求，残差按后者算；消费方不得用 <code>cmd-achieved</code>
@@ -551,5 +550,5 @@ N·m/µs 系反推值，飞行前仍建议台架辨识惯量与推力并做系�
 <code>PowerAllocation.h</code>，并用网格证明与拆分前逐位一致；<code>GuidanceCommand/AttitudeSetpoint</code>
 结构体尚未替换现有函数签名，属于"函数已收口、类型未收口"的中间态。</li>
 </ul>
-<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-006-控制机型解耦契约与分配器.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 18:51</footer></article></body>
+<footer class="provenance">源文件 <code>docs/05-控制与分配/CTL-006-控制机型解耦契约与分配器.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 19:58</footer></article></body>
 </html>

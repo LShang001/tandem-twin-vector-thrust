@@ -2962,6 +2962,7 @@ static void run_coaxial_control(const ControlInputs_t &inputs,
 
   // ---- 层 1：油门（与控制器无关，先算出来供分配器估计推力）----
   float final_throttle_pct = outputs.throttle_percent;
+  bool thrust_command_valid = std::isfinite(final_throttle_pct);
   if (!outputs.throttle_direct)
   {
     bfs::ThrustAllocationInput thrust_in;
@@ -2971,7 +2972,8 @@ static void run_coaxial_control(const ControlInputs_t &inputs,
     thrust_in.max_total_thrust_n = coax.max_total_thrust_n;
     const bfs::ThrustAllocationOutput thrust_out =
         bfs::allocateLinearThrustThrottle(thrust_in);
-    final_throttle_pct = thrust_out.valid ? thrust_out.throttle_pct : 0.0f;
+    thrust_command_valid = thrust_out.valid && coax.mass_kg > 0.f;
+    final_throttle_pct = thrust_command_valid ? thrust_out.throttle_pct : 0.0f;
   }
   if (!inputs.is_unlocked)
   {
@@ -3155,7 +3157,7 @@ static void run_coaxial_control(const ControlInputs_t &inputs,
   output_in.yaw_diff_us = applied_yaw_diff_us;
   output_in.attitude_roll_deg = AHRS_Packet.Roll;
   output_in.attitude_pitch_deg = AHRS_Packet.Pitch;
-  output_in.unlocked = inputs.is_unlocked;
+  output_in.unlocked = inputs.is_unlocked && thrust_command_valid;
   // 手动 RATE 模式可能做翻跟头/横滚等特技，45° 姿态保护不能切电机；
   // AUTO/ATTITUDE 仍保留 45° 保护。这里只改保护门，不改 TVC/电机输出映射。
   // 手动模式（RATE/ATTITUDE）不再因姿态角切电机：风扰/特技姿态超过 45°
@@ -3194,12 +3196,12 @@ static void run_coaxial_control(const ControlInputs_t &inputs,
       ch2_output = cmd.value;
       break;
     case 2: // motor 1
-      // 舵机 0–100% 对应 1000–2000 µs，电调必须独立使用本机标定。
-      setPulseWidth(bfs::coaxMotorPulseUs(cmd.value, output_cal), MOTOR1_PIN);
+      // 台架由 setPulseWidth 末端禁能。飞行时两路共用分配层的门控，不能把停机映成零推力。
+      setPulseWidth(bfs::coaxMotorPulseUs(cmd.value, output_cal, commands.motor_enabled), MOTOR1_PIN);
       ch3_output = cmd.value;
       break;
     case 3: // motor 2
-      setPulseWidth(bfs::coaxMotorPulseUs(cmd.value, output_cal), MOTOR2_PIN);
+      setPulseWidth(bfs::coaxMotorPulseUs(cmd.value, output_cal, commands.motor_enabled), MOTOR2_PIN);
       ch4_output = cmd.value;
       break;
     default:

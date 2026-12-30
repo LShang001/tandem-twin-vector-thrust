@@ -71,6 +71,10 @@ int main()
   saved[lo]=850.f; saved[hi]=2150.f;
   check(!anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT) && saved[lo]==850.f &&
         saved[hi]==2150.f, "非默认合法标定保留");
+  saved[lo]=950.f;
+  check(anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT) && saved[lo]==800.f && saved[hi]==2200.f,
+        "历史停机端高于零推力点时成对迁移");
+  check(!anoParamWriteFloat(lo,901.f), "停机端不能高于零推力点");
   saved[hi]=NAN;
   check(anoMigrateCoaxEscRange(saved, ANO_PARAMS_COUNT) && saved[lo]==800.f &&
         saved[hi]==2200.f, "损坏端点成对回退");

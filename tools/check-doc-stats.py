@@ -169,7 +169,18 @@ def coax_esc_us(endpoint: str) -> int:
     return int(match.group(1))
 
 
+def coax_zero_us() -> int:
+    """零推力与停机是两种输出状态，单独核对有效推力段的起点。"""
+    header = ROOT / 'TandemVec_FCS' / 'include' / 'CoaxialOutputConstants.h'
+    match = re.search(r'constexpr float kCoaxialThrustZeroUs\s*=\s*(\d+)\.0f;', header.read_text(encoding='utf-8'))
+    if not match:
+        raise ValueError('未找到共轴零推力标定')
+    return int(match.group(1))
+
+
 FACTS = [
+    {'name': '共轴零推力脉宽', 'actual': coax_zero_us,
+     'patterns': [r'已解锁零推力点 \*\*(\d+) µs\*\*']},
     {'name': '共轴电调最小脉宽', 'actual': lambda: coax_esc_us('min'),
      'patterns': [r'默认电调行程 \*\*(\d+)–\d+ µs\*\*']},
     {'name': '共轴电调最大脉宽', 'actual': lambda: coax_esc_us('max'),

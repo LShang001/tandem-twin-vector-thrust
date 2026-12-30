@@ -425,7 +425,7 @@ def esc_travel(b):
             # @formula 脉宽 = 占空计数 × 10⁶ / (333 × 65535)，允许不足一个计数的向下取整。
             # @ref CTL-003 §2，端口 PA2/PA3 在主循环使用 333 Hz、16 位。
             us = duty * 1e6 / (333 * 65535)
-            assert abs(us - raw) < 0.05 and abs(raw - (800 + 14 * pct)) < 0.002, (
+            assert abs(us - raw) < 0.05 and abs(raw - (900 + 13 * pct if armed else 800)) < 0.002, (
                 label,
                 b.motors,
             )
@@ -438,21 +438,21 @@ def esc_travel(b):
     b.rc[4] = 1900
     # 切至手动 TVC，去掉姿态控制器对静止传感器噪声产生的真实微小差速。
     b.rc[7] = 1900
-    sample("idle", 800, True)
+    sample("idle", 900, True)
     # CRSF_to_US = floor(code × 5/8) + 880。保留真实整数取整，并覆盖低/高端外侧钳位。
     for code, us in [
-        (172, 800),
-        (173, 800),
-        (583, 1150),
-        (992, 1500),
-        (1402, 1850),
-        (1811, 2198.6328125),
+        (172, 900),
+        (173, 900),
+        (583, 1225),
+        (992, 1550),
+        (1402, 1875),
+        (1811, 2198.73046875),
         (1812, 2200),
         (1900, 2200),
     ]:
         sample(f"CRSF={code}", us, True, code)
     b.rc[2] = 2012
-    sample("normal encoder", 2198.6328125, True)
+    sample("normal encoder", 2198.73046875, True)
     # 按生产解码器的整数映射穷举标准范围，并多取一个可到精确上限的码点。
     worst = 0.0
     seen = set()
@@ -460,12 +460,12 @@ def esc_travel(b):
         for _ in range(2):
             b.tick(throttle_code=code)
         ch3 = max(988, min(2012, code * 5 // 8 + 880))
-        target = 800 + (ch3 - 988) * 1400 / 1024
+        target = 900 + (ch3 - 988) * 1300 / 1024
         seen.add(ch3)
         assert b.meta[2] == 1
         for motor in range(2):
             duty, raw, pct = b.motors[motor::2]
-            assert abs(raw - target) < 0.002 and abs(raw - (800 + 14 * pct)) < 0.002, (
+            assert abs(raw - target) < 0.002 and abs(raw - (900 + 13 * pct)) < 0.002, (
                 code,
                 b.motors,
             )

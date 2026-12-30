@@ -84,9 +84,9 @@ struct StepResult
 void plantBodyMoment(const CoaxialAllocatorParams &p,
                      const CoaxialAllocatorOutput &out, float m_body[3])
 {
-    const float span = p.motor_max_us - p.motor_min_us;
-    const float m1_pct = (out.motor1_us - p.motor_min_us) / span * 100.0f;
-    const float m2_pct = (out.motor2_us - p.motor_min_us) / span * 100.0f;
+    const float span = p.motor_max_us - 900.f;
+    const float m1_pct = (out.motor1_us - 900.f) / span * 100.0f;
+    const float m2_pct = (out.motor2_us - 900.f) / span * 100.0f;
     const float thrust = 0.5f * (m1_pct + m2_pct) * 0.01f * p.max_total_thrust_n;
     // yaw 力矩按实际 µs 差计算：k_yaw 定义为 N·m/µs，与 PWM 量程无关；
     // 旧写法 500·(m1_pct−m2_pct)·0.01 只在 span=1000µs 时数值巧合成立。

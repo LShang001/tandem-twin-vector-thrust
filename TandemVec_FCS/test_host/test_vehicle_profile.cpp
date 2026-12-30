@@ -20,6 +20,7 @@
  * @see     include/VehicleProfile.h、include/ActuatorOutputMap.h
  */
 #include <cmath>
+#include <initializer_list>
 #include <cstdio>
 #include <limits>
 
@@ -195,19 +196,34 @@ int main()
 
     CHECK(cal.motor_min_us == 800.f && cal.motor_max_us == 2200.f, "共轴标定端点");
     for (int i=0;i<=100;++i) {
-        CHECK(std::fabs(bfs::coaxMotorPulseUs(float(i),cal)-(800.f + 14.f*i)) < .001f,
-              "共轴电机脉宽每 1% 递增 14 µs");
+        CHECK(std::fabs(bfs::coaxMotorPulseUs(float(i),cal,true)-(900.f + 13.f*i)) < .001f,
+              "共轴电机脉宽每 1% 递增 13 µs");
     }
-    CHECK(bfs::coaxMotorPulseUs(-1.f,cal)==800.f && bfs::coaxMotorPulseUs(101.f,cal)==2200.f &&
-          bfs::coaxMotorPulseUs(NAN,cal)==800.f, "越界和非数保护");
+    CHECK(bfs::coaxMotorPulseUs(-1.f,cal,true)==900.f && bfs::coaxMotorPulseUs(101.f,cal,true)==2200.f &&
+          bfs::coaxMotorPulseUs(NAN,cal,true)==800.f, "越界和非数保护");
     auto invalid=cal;
     invalid.motor_min_us=2200.f;
-    CHECK(bfs::coaxMotorPulseUs(50.f,invalid)==800.f,"反向行程停机");
+    CHECK(bfs::coaxMotorPulseUs(50.f,invalid,true)==800.f,"反向行程停机");
+    const auto pulse = [&](const bfs::OutputCommandSet &set, unsigned index) {
+        return bfs::coaxMotorPulseUs(set.commands[index].value, cal, set.motor_enabled);
+    };
     in.yaw_diff_us = 600.0f;
     const auto middle=bfs::mapCoaxialVtvOutputs(in,cal);
-    CHECK(std::fabs(bfs::coaxMotorPulseUs(middle.commands[2].value,cal)-900.f)<.001f &&
-          std::fabs(bfs::coaxMotorPulseUs(middle.commands[3].value,cal)-2100.f)<.001f,
-          "原饱和工况在 1400 µs 行程内保留真实差速");
+    CHECK(std::fabs(pulse(middle,2)-950.f)<.001f && std::fabs(pulse(middle,3)-2150.f)<.001f,
+          "有效跨度 1300 µs，中点 1550 µs，保留两侧微秒差速");
+    for (int i=0;i<=100;++i) {
+        in.throttle_pct=float(i);
+        for (float diff : {-900.f,-180.f,-1.f,0.f,1.f,180.f,900.f}) {
+            in.yaw_diff_us=diff;
+            const auto pair=bfs::mapCoaxialVtvOutputs(in,cal);
+            const float low=pulse(pair,2), high=pulse(pair,3);
+            const float base=900.f+13.f*i;
+            CHECK(pair.motor_enabled && low>=900.f && high>=900.f && low<=2200.f && high<=2200.f &&
+                  std::fabs((low+high)*.5f-base)<.001f && (high-low)*diff>=0.f,
+                  "有效行程内正负差速对称，端点均无单侧起转");
+        }
+    }
+    in.throttle_pct=50.f;
     in.yaw_diff_us = 900.0f;
     const bfs::OutputCommandSet yaw_out = bfs::mapCoaxialVtvOutputs(in, cal);
     CHECK(std::fabs(yaw_out.commands[2].value - 0.0f) < 1e-2f &&
@@ -226,6 +242,7 @@ int main()
     in.attitude_roll_deg = 100.0f;
     const bfs::OutputCommandSet hard_tilt_out =
         bfs::mapCoaxialVtvOutputs(in, cal90);
+    CHECK(pulse(hard_tilt_out,2)==800.f && pulse(hard_tilt_out,3)==800.f, "姿态保护回停机端");
     CHECK(std::fabs(hard_tilt_out.commands[2].value) < 1e-4f &&
               std::fabs(hard_tilt_out.commands[3].value) < 1e-4f,
           "P6 100°超过90°保护锁电机");
@@ -258,6 +275,7 @@ int main()
     in.unlocked = false;
     const bfs::OutputCommandSet lock_yaw_out =
         bfs::mapCoaxialVtvOutputs(in, cal);
+    CHECK(pulse(lock_yaw_out,2)==800.f && pulse(lock_yaw_out,3)==800.f, "上锁差速不抬升任一电机");
     CHECK(std::fabs(lock_yaw_out.commands[2].value) < 1e-4f &&
               std::fabs(lock_yaw_out.commands[3].value) < 1e-4f,
           "P6 未解锁差速必须归零");

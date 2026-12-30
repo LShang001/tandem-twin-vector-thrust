@@ -31,6 +31,7 @@
  */
 #include "ano_params.h"
 #include "FlightCtrlParams.h"
+#include "CoaxialOutputConstants.h"
 #include "state_data.h"   // applyFlightCtrlParams()
 
 // 设备地址常量（协议固定）
@@ -222,8 +223,8 @@ static uint16_t anoParamSerialize(uint16_t id, uint8_t *out, uint16_t maxLen)
 static bool validCoaxEndpoint(const float *field, float value)
 {
     const auto &coax = kFlightCtrlParams.coax;
-    if (field == &coax.motor_min_us) return value >= 800.f && value <= 1100.f;
-    if (field == &coax.motor_max_us) return value >= 1900.f && value <= 2200.f;
+    if (field == &coax.motor_min_us) return bfs::coaxStopValid(value);
+    if (field == &coax.motor_max_us) return bfs::coaxMaxValid(value);
     return true;
 }
 

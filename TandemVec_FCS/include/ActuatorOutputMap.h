@@ -26,6 +26,7 @@
 #include <cstdint>
 
 #include "VehicleProfile.h"
+#include "CoaxialOutputConstants.h"
 
 namespace bfs
 {
@@ -42,6 +43,7 @@ struct OutputCommandSet
 {
     uint8_t count = 0;
     OutputCommand commands[kMaxVehicleOutputs] = {};
+    bool motor_enabled = false; // 共轴 PWM 使用，其他机型保持原命令表语义
 };
 
 /** @brief 执行器输出限幅：把 value 钳到 [lo, hi] */
@@ -169,18 +171,12 @@ struct CoaxialVtvOutputCalibration
     float attitude_limit_deg = 45.0f;
 };
 
-/// 共轴电机专用转换。仅百分比用于遥测与仿真，物理写出和原始日志共用标定脉宽。
-/// @formula PWM = min + clamp(油门百分比,0,100) × (max−min) / 100
-/// @ref CTL-003 §2，单位 µs。无效输入必须回到停机端，不能送到通用舵机映射。
-inline float coaxMotorPulseUs(float pct, const CoaxialVtvOutputCalibration &cal)
+/// 有效命令在推力区间内换算。禁止输出时直接使用停机端，不能从 0% 反推是否上锁。
+inline float coaxMotorPulseUs(float pct, const CoaxialVtvOutputCalibration &cal, bool enabled)
 {
-    if (!std::isfinite(pct) || !std::isfinite(cal.motor_min_us) ||
-        !std::isfinite(cal.motor_max_us) || cal.motor_min_us < 800.f ||
-        cal.motor_min_us > 1100.f || cal.motor_max_us < 1900.f || cal.motor_max_us > 2200.f)
-        return 800.f;
-    if (pct <= 0.f) return cal.motor_min_us;
-    if (pct >= 100.f) return cal.motor_max_us;
-    return cal.motor_min_us + pct * 0.01f * (cal.motor_max_us - cal.motor_min_us);
+    if (!coaxStopValid(cal.motor_min_us)) return 800.f;
+    if (!enabled || !std::isfinite(pct) || !coaxMaxValid(cal.motor_max_us)) return cal.motor_min_us;
+    return coaxThrustPulseUs(pct, cal.motor_max_us);
 }
 
 struct CoaxialVtvOutputInput
@@ -202,7 +198,7 @@ struct CoaxialVtvOutputInput
  * @details 外部工程 `VTVL_ElectricDualRotor_FCS` 的 mix：
  *          roll 舵机 = map(-roll,-15,15,66.67,33.33) ⇒ 50 + roll/15×16.67；
  *          pitch 舵机 = map(pitch,-15,15,66.67,33.33) ⇒ 50 − pitch/15×16.67；
- *          电机 = motor_min_us–motor_max_us µs 基准油门 ± yaw_diff，联合限幅；
+ *          有效电机脉宽 = 零推力点至满量程的基准脉宽 ± 对称限幅后的差速；
  *          未解锁/姿态保护时回到标定下限，默认 800 µs。
  * @param[in] in 角度/油门/偏航差速/安全门控
  * @param[in] cal 舵机半行程、电机 PWM 量程、姿态保护角
@@ -219,41 +215,33 @@ inline OutputCommandSet mapCoaxialVtvOutputs(
     const float half = (std::fabs(cal.servo_half_angle_deg) > 1.0e-3f)
                            ? cal.servo_half_angle_deg
                            : 15.0f;
-    const float span = cal.motor_max_us - cal.motor_min_us;
-    const float safe_span = (span > 1.0e-3f) ? span : 1000.0f;
-    const float throttle = clampOutput(in.throttle_pct, 0.0f, 100.0f);
-
-    float base_us = cal.motor_min_us + throttle * 0.01f * safe_span;
+    const bool valid = coaxStopValid(cal.motor_min_us) && coaxMaxValid(cal.motor_max_us) &&
+                       std::isfinite(in.throttle_pct) && std::isfinite(in.yaw_diff_us);
     const bool attitude_ok =
         in.attitude_safe &&
         std::fabs(in.attitude_roll_deg) < cal.attitude_limit_deg &&
         std::fabs(in.attitude_pitch_deg) < cal.attitude_limit_deg;
-    const bool motor_enabled = in.unlocked && attitude_ok;
+    const bool motor_enabled = valid && in.unlocked && attitude_ok;
     // ★ 2026-11-10 与原版 VTVL_ElectricDualRotor_FCS 对齐：手动 TVC（CH8 高位）
     //   是地面舵机方向/限位标定路径，**不受解锁门控**——原版未解锁时 TVC 仍
     //   跟随手动映射。仅放开舵机，电机仍必须停（base=min），不引入推力。
     const bool servo_enabled = in.manual_tvc || motor_enabled;
-    if (!motor_enabled)
-    {
-        base_us = cal.motor_min_us;
-    }
     // 非手动且未解锁/姿态不安全时 TVC 回机械中位（50%），不能沿用遥控映射；
     // 无 RC 链路时 raw stick=0 会被映射成 -10°，曾导致地面舵机顶到限位。
     const float roll_deg = servo_enabled ? in.roll_correction_deg : 0.0f;
     const float pitch_deg = servo_enabled ? in.pitch_correction_deg : 0.0f;
-    // 安全门控内必须同时归零差速：仅压 base 时正差速仍会叠加到电机2
-    // （原 45°/未解锁门控遗留缺陷，VER-004 D9）。TVC 回中、差速归零。
-    const float yaw_diff = motor_enabled
-                               ? clampOutput(in.yaw_diff_us,
-                                             cal.motor_min_us - base_us,
-                                             cal.motor_max_us - base_us)
-                               : 0.0f;
-    const float motor1_us =
-        clampOutput(base_us - yaw_diff, cal.motor_min_us, cal.motor_max_us);
-    const float motor2_us =
-        clampOutput(base_us + yaw_diff, cal.motor_min_us, cal.motor_max_us);
-    const float motor1_pct = (motor1_us - cal.motor_min_us) / safe_span * 100.0f;
-    const float motor2_pct = (motor2_us - cal.motor_min_us) / safe_span * 100.0f;
+    // 在推力百分比域只加减差速，避免把停机端与零推力端之间的 100 µs 重复计入油门。
+    float motor1_pct = 0.f, motor2_pct = 0.f;
+    if (motor_enabled)
+    {
+        const float pct = clampOutput(in.throttle_pct, 0.f, 100.f);
+        const float base = coaxThrustPulseUs(pct, cal.motor_max_us);
+        const float margin = coaxYawMarginUs(base, cal.motor_max_us);
+        const float diff_pct = clampOutput(in.yaw_diff_us, -margin, margin) * 100.f /
+                               (cal.motor_max_us - kCoaxialThrustZeroUs);
+        motor1_pct = pct - diff_pct;
+        motor2_pct = pct + diff_pct;
+    }
 
     float normalized[4] = {
         roll_deg / half,   // TVC roll 轴（共轴为单一底部两轴摆座，无上/下摆）：roll 正 → 舵机百分比增大
@@ -261,7 +249,10 @@ inline OutputCommandSet mapCoaxialVtvOutputs(
         motor1_pct / 100.0f,
         motor2_pct / 100.0f,
     };
-    return mapNormalizedOutputs(kCoaxialVtvProfile, normalized, 4U);
+    auto out = mapNormalizedOutputs(kCoaxialVtvProfile, normalized, 4U);
+    // 共轴输出专有的使能信息，零油门与停机时百分比同为零。两路共享同一份判据。
+    out.motor_enabled = motor_enabled;
+    return out;
 }
 
 /**

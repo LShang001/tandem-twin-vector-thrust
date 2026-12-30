@@ -1772,11 +1772,11 @@ cvc/cparams(605)/aco(5539)/atrk(26)/lra(24)/pwa(299 882) 全过；SIL
 惯量与推力估计直接进入内环增益，因此名义点 A/B
 一致不能外推到实机。0.05/0.08 kg·m²、 0.15 m、1e-6 N·m/µs 均为
 MODEL-DEFAULT，飞行前需台架辨识并做系留/限高（见 CTL-006 §2.4）。</li>
-<li><strong>低推力差速不门控</strong>：T&lt;0.35 N（含 throttle=0）时
-TVC 归中并置 <code>kSatLowThrust</code>，偏航指令仍驱动差速（m1=1000
-µs、m2=1180 µs）。与 legacy <code>mapCoaxialVtvOutputs</code>
-一致，属有意保留；是否改为"TVC
-不可用即零差速"需实机安全评审，本次不改。</li>
+<li><strong>低推力差速余量</strong>。旧版在零油门叠加偏航时曾输出
+1000/1180 µs。当前共轴固件在低于 TVC
+推力阈值时仍会归中摆角。偏航差速受两侧可用行程共同限制，已解锁零推力时两路均为
+900 µs，满推力时也无差速余量。非零低油门仍可能有少量差速。见 CTL-003
+§2。</li>
 <li><strong>杆量曲线</strong>：α-native 与旧路径共用同一条 rc 曲线（满杆
 333/222 dps、600 dps 封顶），曲线语义不变；历史 A/B 证据见
 <code>sim-data/coax-alpha-native-2026-10-31/</code>。</li>
@@ -1813,5 +1813,5 @@ g++ 编译 <code>test_host/test_coaxial_reference_equivalence.cpp</code>
 路径）被移除后， 它失去了比较对象。要复现当年的结论需从
 <code>c255d7a</code> 之前的 git 历史取回。</p>
 </blockquote>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-004-共轴机型原始固件对照-控制与安全.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-12 11:37</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-004-共轴机型原始固件对照-控制与安全.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 19:58</footer></article></body>
 </html>
