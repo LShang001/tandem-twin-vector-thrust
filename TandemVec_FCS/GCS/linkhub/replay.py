@@ -14,7 +14,8 @@ from pathlib import Path
 import time
 
 from datalog import ReplaySource, TlogReplaySource
-from flight_ulog import ULogReplaySource
+from flight_ulog import ULogReplaySource, HIL_PROTOCOLS
+from .hil_sample import training_format, training_snapshot
 
 
 class Timeline:
@@ -22,6 +23,7 @@ class Timeline:
 
     def __init__(self, path: Path, speed: float):
         self.name = path.name
+        self.hil = None
         self.times = array('d')
         self.columns = {}
         self.layouts = []
@@ -52,8 +54,25 @@ class Timeline:
         try:
             src.open()
             self.multi = getattr(src, 'multi_topic', False)
+            if getattr(src, 'protocol', None) in HIL_PROTOCOLS:
+                self.hil = src.protocol[4:]
+            training = None
             self.complete = getattr(src, 'complete', None)
             while (row := src.next_row()) is not None:
+                if training is None:
+                    training = (training_format(row) or False) if suffix == '.csv' else False
+                    if training == 'legacy':
+                        self.hil = 'pilot'
+                if training:
+                    row = dict(training_snapshot(row, training), t_ms=row['t_ms'])
+                if 'hil_valid' in row and 'hil_time_ms' in row:
+                    valid = row['hil_valid']
+                    if not isinstance(valid, (int, float)) or not 0 <= valid <= 63 or int(valid) != valid:
+                        raise ValueError('HIL 记录有效位不正确')
+                    mode = 'auto' if int(valid) & 16 else 'pilot'
+                    if self.hil and self.hil != mode:
+                        raise ValueError('同一文件出现不同 HIL 遥控来源')
+                    self.hil = mode
                 stamp = row.pop('t_ms', None)
                 if not isinstance(stamp, (float, int)) or not math.isfinite(stamp):
                     self.skipped += 1
@@ -132,7 +151,7 @@ class Timeline:
         return dict(on=True, file=self.name, id=self.id, speed=self.speed, paused=self.paused,
                     finished=self.finished, index=self.index + 1, total=len(self.times),
                     position_ms=elapsed, duration_ms=self.duration, start_ms=self.times[0],
-                    pct=round(pct, 3), complete=self.complete, skipped=self.skipped, error=self.error)
+                    hil=self.hil, pct=round(pct, 3), complete=self.complete, skipped=self.skipped, error=self.error)
 
 
 def check_speed(speed):

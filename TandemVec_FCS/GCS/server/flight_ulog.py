@@ -49,7 +49,26 @@ TELEMETRY_FIELDS = {
            'mission_destination_n_m mission_destination_e_m mission_destination_up_m mission_heading_deg'),
 }
 TELEMETRY_TOPICS = tuple(f'linkhub_{code:02x}' for code in TELEMETRY_FIELDS)
-REPLAY_TOPICS = TELEMETRY_TOPICS + (FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',
+# 0x86 是独立 USB 台架帧，不属于 AnoCom 解码器。每个 GNC 拍只有一条完整快照。
+# 同一拍缺失的观测写 NaN，读回时按快照替换，不延用上一拍的定位或遥控。
+HIL_TOPIC = 'linkhub_hil'
+HIL_PROTOCOLS = ('hil-auto', 'hil-pilot')
+HIL_FIELDS = (
+    'hil_time_ms hil_board_us hil_flags hil_valid hil_gate hil_rx_drop hil_rc_frames hil_rc_age_ms '
+    'hil_rc_link hil_failsafe hil_ekf_static hil_heading_ok hil_gnss_age_s hil_imu_gap_s '
+    'hil_truth_n_m hil_truth_e_m hil_truth_h_m hil_truth_roll_deg hil_truth_pitch_deg hil_truth_yaw_deg '
+    'hil_truth_vn_ms hil_truth_ve_ms hil_truth_vd_ms hil_rotor1_pct hil_rotor2_pct hil_roll_deg hil_pitch_deg '
+    'hil_out1_pct hil_out2_pct hil_out3_pct hil_out4_pct '
+    'acc_x_ms2 acc_y_ms2 acc_z_ms2 gyro_x_dps gyro_y_dps gyro_z_dps imu_rate_hz '
+    'mag_x_ut mag_y_ut mag_z_ut mag_norm_ut mag_present mag_data_fresh '
+    'roll_deg pitch_deg heading_deg alt_bar_m alt_fu_m flight_mode unlocked '
+    'vel_n_ms vel_e_ms vel_up_ms rel_n_m rel_e_m rel_h_m '
+    'target_roll_deg target_pitch_deg target_yaw_rate_dps target_vx_ms target_vy_ms target_vz_ms '
+    'ctrl_roll ctrl_pitch ctrl_yaw ctrl_thr_pct ctrl_roll_dps2 ctrl_pitch_dps2 ctrl_yaw_dps2 '
+    'bat_voltage_v bat_current_a power_state gps_fix gps_sats gps_lon gps_lat gps_alt_m gps_vel_n gps_vel_e gps_vel_d '
+    + ' '.join(f'rc{i}' for i in range(1, 17))
+).split()
+REPLAY_TOPICS = TELEMETRY_TOPICS + (HIL_TOPIC, FLIGHT, 'vehicle_attitude', 'vehicle_angular_velocity',
                  'vehicle_local_position', 'battery_status', 'actuator_outputs')
 
 
@@ -67,12 +86,15 @@ class TelemetryULog:
         self.counters = (self._info('uint64_t linkhub_written', bytes(8)),
                          self._info('uint64_t linkhub_dropped', bytes(8)),
                          self._info('uint8_t linkhub_closed', bytes(1)))
-        for code, topic in zip(TELEMETRY_FIELDS, TELEMETRY_TOPICS):
-            keys = TELEMETRY_FIELDS[code].split()
+        layouts = ([(0x86, HIL_TOPIC, HIL_FIELDS)] if protocol in HIL_PROTOCOLS else
+                   [(c, topic, TELEMETRY_FIELDS[c].split()) for c, topic in zip(TELEMETRY_FIELDS, TELEMETRY_TOPICS)])
+        if protocol in HIL_PROTOCOLS:
+            self._info('char[8] linkhub_clock', b'board_us')
+        for code, topic, keys in layouts:
             fields = ''.join(f'double {name};' for name in keys)
             self._message(b'F', f'{topic}:uint64_t timestamp;{fields}'.encode('ascii'))
             self.formats[code] = keys, struct.Struct(f'<HQ{len(keys)}d').pack
-        for code, topic in zip(TELEMETRY_FIELDS, TELEMETRY_TOPICS):
+        for code, topic, _ in layouts:
             self._message(b'A', struct.pack('<BH', 0, code) + topic.encode('ascii'))
 
     def _message(self, kind, data):
@@ -90,7 +112,7 @@ class TelemetryULog:
         elif code == 0xf1:
             row = list(values[:12]) + [math.nan] * (12 - len(values))
         else:
-            row = [values.get(key, math.nan) for key in keys]
+            row = [values[key] if values.get(key) is not None else math.nan for key in keys]
         self._message(b'D', pack(code, stamp_us, *row))
 
     def finish(self, written, dropped):
@@ -174,7 +196,10 @@ def read_topics(path, topics=REPLAY_TOPICS):
     datasets = {d.name: d.data for d in log.data_list if d.multi_id == 0}
     meta = log.msg_info_dict
     if meta.get('linkhub_closed') == 1:
-        count = sum(len(datasets[k]['timestamp']) for k in TELEMETRY_TOPICS if k in datasets)
+        hil = meta.get('linkhub_protocol') in HIL_PROTOCOLS
+        if (HIL_TOPIC in datasets) != hil or (hil and any(k in datasets for k in TELEMETRY_TOPICS)):
+            raise ValueError('HIL 主题与日志来源不一致')
+        count = sum(len(datasets[k]['timestamp']) for k in (*TELEMETRY_TOPICS, HIL_TOPIC) if k in datasets)
         if count != meta.get('linkhub_written'):
             raise ValueError('遥测日志记录数与收尾计数不一致')
     if FLIGHT not in datasets:
@@ -302,10 +327,12 @@ class ULogReplaySource:
                 data['rc3'] = data['rc_throttle']
             sources = [data]
         elif 'linkhub_closed' in log.msg_info_dict:
-            self.multi_topic = True
+            self.protocol = log.msg_info_dict.get('linkhub_protocol')
+            self.multi_topic = self.protocol not in HIL_PROTOCOLS
             self.complete = int(bool(log.msg_info_dict['linkhub_closed']) and
                                 not log.msg_info_dict.get('linkhub_dropped'))
-            sources = [datasets[k] for k in TELEMETRY_TOPICS if k in datasets]
+            sources = ([datasets[k] for k in TELEMETRY_TOPICS if k in datasets] if self.multi_topic
+                       else [datasets[HIL_TOPIC]] if HIL_TOPIC in datasets else [])
         else:
             self.multi_topic = True
             if 'vehicle_attitude' in datasets:

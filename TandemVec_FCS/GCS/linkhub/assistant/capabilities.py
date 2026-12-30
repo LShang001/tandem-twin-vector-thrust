@@ -104,6 +104,13 @@ HTTP_POLICY = {
     '/api/widgets': ('pi_readonly', 'workspace_inventory'),
     '/api/ext/{mid}/{sub:path}': ('panel_action', '插件自定义路由，由插件自身面板调用，不经模型'),
     '/ws': ('internal', 'WebSocket 遥测与界面增量推送通道'),
+    '/api/pilot/status': ('panel_action', '真遥控训练会话状态，仅限本机操作者'),
+    '/api/pilot/devices': ('panel_action', '枚举直连或已配置训练机 USB'),
+    '/api/pilot/stream': ('internal', '真遥控三维训练观测，独立于普通 HIL 上传接口'),
+    '/api/pilot/boot': ('blocked', '上锁低档后仅本机操作者可确认下一次启动模式'),
+    '/api/pilot/start': ('blocked', '训练仅可由本机操作者在确认物理隔离后发起'),
+    '/api/pilot/pulse': ('internal', '训练页面存活信号，不接收杆量或动作'),
+    '/api/pilot/stop': ('panel_action', '训练结束和上锁回读由操作页面管理'),
     '/api/twin/status': ('pi_readonly', 'twin_status（孪生/外部仿真状态）'),
     '/api/twin/{source}': ('pi_readonly', 'twin_frames（sim/hil/external 最近观测帧）'),
     '/api/twin/sil': ('pi_confirmed', 'twin_sil_start（在本机运行指定机型固件 SIL）'),
@@ -157,8 +164,8 @@ DBG_POLICY = {
     'datalog': ('confirmed', 'datalog <secs>', '地面台架强制记录一段日志到 NAND（上锁）'),
     'i2cscan': ('confirmed', 'i2cscan', 'I2C 总线地址探测（主动总线事务，上锁确认）'),
     'magprobe': ('confirmed', 'magprobe', '运行期重新初始化磁力计（上锁确认）'),
-    'imufifo': ('confirmed', 'imufifo', '开关 IMU FIFO 并读取测试包（触碰 IMU 寄存器）'),
-    'imufifohist': ('confirmed', 'imufifohist', '200 ms FIFO 直方图自检（触碰 FIFO 寄存器）'),
+    'imufifo': ('blocked', '—', '当前固件只读已缓存样本，旧版可能重配 IMU，不通过助手执行'),
+    'imufifohist': ('blocked', '—', '当前固件只读消费间隔，旧版可能阻塞主循环，不通过助手执行'),
     'magcal guided/start/stop/fit/save': ('confirmed', 'calibration_step', '磁标定采样、拟合、保存，需确认并配合旋转机体'),
 
     'rc': ('readonly', 'rc', '遥控 16 通道、链路状态与输入协议（handleRcDebugCommand 处理）'),
@@ -171,6 +178,7 @@ DBG_POLICY = {
     'magdec 设置项': ('blocked', '—', '修改磁偏角交人工面板'),
     'flowdump': ('panel_action', 'flowdump 在调度器中独占 UART7 最长 2 秒，仅人工面板'),
     'ws wsmode wsfault wsoff wsseq wsstatic': ('panel_action', 'WS2812 灯效测试在诊断面板执行'),
+    'runmode': ('blocked', '—', '仅本机操作者确认后在 USB 专用面板请求下一次启动模式'),
     'hil': ('blocked', '—', 'HIL 硬件注入开关会切导航传感器来源，不对模型开放'),
     'reset': ('blocked', '—', '软件复位单片机，绝不对模型开放'),
     'crash test / crash clear': ('blocked', '—', '故意触发 HardFault 或清除崩溃证据，不对模型开放'),
@@ -191,7 +199,7 @@ VIEW_WIDGETS = {
 
 # 固件一级 DBG 命令的构建期基准（用于 PyInstaller 打包后磁盘无 communication.cpp 时核对矩阵完整）。
 # 源码存在时 audit() 以实时解析源码为准并与基准双向比对。
-PACKAGED_FIRMWARE_TOKENS = ['crash', 'datalog', 'diag', 'ekf', 'ekfbias', 'exit', 'feature', 'flash', 'flow', 'flowdump', 'gpio', 'gpsproto', 'health', 'help', 'hil', 'i2cscan', 'id', 'imufifo', 'imufifohist', 'imuraw', 'ina226', 'magcal', 'magdec', 'magprobe', 'magraw', 'nmea', 'onboard', 'param', 'prof', 'proto', 'rc', 'rcbaud', 'rcproto', 'reset', 'rstcause', 'tasks', 'tim4', 'ubxcfg', 'ubxstat', 'vanes', 'vars', 'ver', 'ws', 'wsfault', 'wsmode', 'wsoff', 'wsseq', 'wsstat', 'wsstatic']
+PACKAGED_FIRMWARE_TOKENS = ['crash', 'datalog', 'diag', 'ekf', 'ekfbias', 'exit', 'feature', 'flash', 'flow', 'flowdump', 'gpio', 'gpsproto', 'health', 'help', 'hil', 'i2cscan', 'id', 'imufifo', 'imufifohist', 'imuraw', 'ina226', 'magcal', 'magdec', 'magprobe', 'magraw', 'nmea', 'onboard', 'param', 'prof', 'proto', 'rc', 'rcbaud', 'rcproto', 'reset', 'rstcause', 'runmode', 'tasks', 'tim4', 'ubxcfg', 'ubxstat', 'vanes', 'vars', 'ver', 'ws', 'wsfault', 'wsmode', 'wsoff', 'wsseq', 'wsstat', 'wsstatic']
 
 _TOKEN_COVERAGE = {
     'health': 'health', 'ver': 'ver', 'feature': 'feature', 'diag': 'diag', 'help': 'help',
@@ -205,7 +213,7 @@ _TOKEN_COVERAGE = {
     'ws': 'ws wsmode wsfault wsoff wsseq wsstatic', 'wsmode': 'ws wsmode wsfault wsoff wsseq wsstatic',
     'wsfault': 'ws wsmode wsfault wsoff wsseq wsstatic', 'wsoff': 'ws wsmode wsfault wsoff wsseq wsstatic',
     'wsseq': 'ws wsmode wsfault wsoff wsseq wsstatic', 'wsstatic': 'ws wsmode wsfault wsoff wsseq wsstatic',
-    'proto': 'proto', 'onboard': 'onboard', 'flowdump': 'flowdump', 'rc': 'rc', 'rcbaud': 'rcbaud', 'rcproto': 'rcbaud', 'hil': 'hil', 'reset': 'reset', 'exit': 'exit',
+    'proto': 'proto', 'onboard': 'onboard', 'flowdump': 'flowdump', 'rc': 'rc', 'rcbaud': 'rcbaud', 'rcproto': 'rcbaud', 'hil': 'hil', 'runmode':'runmode', 'reset': 'reset', 'exit': 'exit',
 }
 
 

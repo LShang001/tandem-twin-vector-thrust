@@ -56,7 +56,8 @@ class CsvRecorder:
     @param  path 输出 CSV 路径（output/ 下）
     @note   t_ms 为快照时间戳（ms），由调用方保证单调
     """
-    def __init__(self, path):
+    def __init__(self, path, *, fields=None):
+        self.fields = RECORD_FIELDS if fields is None else fields
         self.path = path
         self._f = None
         self._w = None
@@ -70,7 +71,7 @@ class CsvRecorder:
             return
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self._f = open(self.path, 'x' if exclusive else 'w', newline='', encoding='utf-8')
-        self._w = csv.DictWriter(self._f, fieldnames=RECORD_FIELDS,
+        self._w = csv.DictWriter(self._f, fieldnames=self.fields,
                                  extrasaction='ignore', restval='')
         try:
             self._w.writeheader()

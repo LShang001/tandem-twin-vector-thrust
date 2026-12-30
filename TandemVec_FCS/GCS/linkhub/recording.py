@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from datalog import CsvRecorder
-from flight_ulog import TelemetryULog
+from flight_ulog import HIL_FIELDS, HIL_PROTOCOLS, TelemetryULog
 
 
 class Recording:
@@ -44,7 +44,8 @@ class Recording:
             self.path = path if not suffix else path.with_name(f'{path.stem}_{suffix}{path.suffix}')
             try:
                 if self.format == 'csv':
-                    self.writer = CsvRecorder(str(self.path))
+                    fields = ['t_ms', *HIL_FIELDS] if protocol in HIL_PROTOCOLS else None
+                    self.writer = CsvRecorder(str(self.path), fields=fields)
                     self.writer.start(exclusive=True)
                 else:
                     self.stream = self.path.open('xb')
@@ -62,12 +63,23 @@ class Recording:
             self.path.unlink(missing_ok=True)
             raise
 
-    def submit(self, code, sample):
+    def submit(self, code, sample, *, stamp_us=None):
         # 解码字典在发布后只读。原始 MAVLink 帧为不可变 bytes，串口线程不做磁盘 I/O。
         with self.lock:
             if self.closing or self.error:
                 return
-            stamp = max(self.last_stamp + 1, (time.perf_counter_ns() - self.started) // 1000)
+            if stamp_us is None:
+                stamp = max(self.last_stamp + 1, (time.perf_counter_ns() - self.started) // 1000)
+            else:
+                # HIL 以展开的飞控板时计时，不能把 SSH 同批到达当作真实采样间隔。
+                if self.last_stamp < 0:
+                    self.first_board_us = stamp_us
+                stamp = stamp_us - self.first_board_us
+                if stamp <= self.last_stamp:
+                    self.dropped += 1
+                    return
+            if stamp_us is not None and self.format == 'csv':
+                sample = dict(sample, t_ms=stamp / 1000)
             self.last_stamp = stamp
             try:
                 self.pending.put_nowait((stamp, code, sample))

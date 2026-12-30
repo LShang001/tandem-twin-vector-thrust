@@ -29,13 +29,16 @@ export function telemetry(tick, vehicle) {
     const row = values?.replay;
     if (!finite(row?.t_ms)) return null;
     ts = row.t_ms/1000;
-    ages = {3:0,4:0,5:0,7:0,8:0,241:0};
+    ages = {3:0,4:0,5:0,7:0,8:0,134:0,241:0};
     values = Object.fromEntries(Object.keys(ages).map(id => [id,row]));
   }
   if (!finite(ts) || !ages || !values || (!replay && (!s?.running || ['down','stalled'].includes(s.link_state)
       || !finite(s.last_rx_age_ms) || s.last_rx_age_ms > 1500))) return null;
   const fresh = id => values[id] && finite(ages[id]) && ages[id] >= 0 && ages[id] <= 1500;
   const get = id => fresh(id) ? values[id] : {};
+  const bench = replay?s.replay.hil:s?.hil?.mode;
+  const hil=get(134);
+  if(bench && (!finite(hil.hil_time_ms) || (!finite(hil.hil_valid) && !hil.hil_legacy)))return null;
   const a = get(3), q = get(4), p = get(8), v = get(7), drive = get(241);
   const euler = [a.roll_deg, a.pitch_deg, a.heading_deg ?? a.yaw_deg];
   const attId = euler.every(finite) ? 3 : 4;
@@ -43,9 +46,9 @@ export function telemetry(tick, vehicle) {
   const altitude = p.rel_h_m ?? get(5).alt_fu_m;
   const xyz = vector(p.rel_n_m, p.rel_e_m, neg(altitude));
   const rpy = attId === 3 ? euler : angles(q.qw,q.qx,q.qy,q.qz);
-  if (!xyz && !rpy) return null;
+  if (!xyz && !rpy && !bench) return null;
   const ids = [rpy && attId, xyz && heightId, finite(p.rel_n_m) && 8].filter(Boolean);
-  const newest = Math.min(...ids.map(id => ages[id]));
+  const newest = bench?ages[134]:Math.min(...ids.map(id => ages[id]));
   const synced = id => fresh(id) && ages[id] - newest <= 500;
   const estimate = {
     p: xyz && vector(synced(8) ? xyz[0] : null, synced(8) ? xyz[1] : null, synced(heightId) ? xyz[2] : null),
@@ -53,6 +56,19 @@ export function telemetry(tick, vehicle) {
     v: synced(7) ? vector(v.vel_n_ms,v.vel_e_ms,neg(v.vel_up_ms)) : null,
   };
   const frame = {t:ts-newest/1000, vehicle, estimate};
+  if (bench) {
+    // 单镜像共轴机的同拍观测，估计未初始化时只绘模型真值，绝不从上一个飞行源补点。
+    frame.t=hil.hil_time_ms/1000;
+    frame.vehicle='coaxial';
+    if(hil.hil_legacy?!rpy:!(hil.hil_valid&2))frame.estimate=null;
+    frame.truth={p:vector(hil.hil_truth_n_m,hil.hil_truth_e_m,neg(hil.hil_truth_h_m)),
+      v:vector(hil.hil_truth_vn_ms,hil.hil_truth_ve_ms,hil.hil_truth_vd_ms),
+      rpy:vector(hil.hil_truth_roll_deg,hil.hil_truth_pitch_deg,hil.hil_truth_yaw_deg)};
+    if(!frame.truth.p && !frame.truth.rpy)return null;
+    frame.act={motor1_pct:hil.hil_rotor1_pct,motor2_pct:hil.hil_rotor2_pct,roll_deg:hil.hil_roll_deg,pitch_deg:hil.hil_pitch_deg};
+    const source=(bench==='auto'?'自动':'真遥控')+' HIL'+(replay?' · 回放':'');
+    return {frame,source,replay:!!replay,session:source+'/'+(replay?s.replay.id:s.hil.session),age:newest};
+  }
   if (synced(241) && vehicle === 'tandem' && [drive.motor_front_pct,drive.motor_rear_pct,drive.tvc_upper_deg,drive.tvc_lower_deg].some(finite)) frame.act = {
     front_pct:drive.motor_front_pct, rear_pct:drive.motor_rear_pct,
     upper_deg:drive.tvc_upper_deg, lower_deg:drive.tvc_lower_deg,
@@ -80,8 +96,8 @@ export function distance(a,b) {
 export const channels = {
   tracking:['三维跟踪偏差','m',f=>distance(f?.truth,f?.reference)],
   navigation:['三维估计偏差','m',f=>distance(f?.truth,f?.estimate)],
-  front:['前电机','%',f=>f?.act?.front_pct],rear:['尾电机','%',f=>f?.act?.rear_pct],
-  upper:['上摆角','°',f=>f?.act?.upper_deg],lower:['下摆角','°',f=>f?.act?.lower_deg],
+  front:['前电机','%',f=>f?.act?.motor1_pct ?? f?.act?.front_pct],rear:['尾电机','%',f=>f?.act?.motor2_pct ?? f?.act?.rear_pct],
+  upper:['上摆角','°',f=>f?.act?.roll_deg ?? f?.act?.upper_deg],lower:['下摆角','°',f=>f?.act?.pitch_deg ?? f?.act?.lower_deg],
   thrust:['双发推力和','N',f=>f?.physics?.thrust_n],pressure:['动压','Pa',f=>f?.physics?.q_pa],
 };
 
@@ -128,6 +144,15 @@ export function validateFrames(frames) {
       if (!p.p && !p.rpy) throw Error('缺少位置和姿态');
       for (const a of [p.p,p.rpy,p.v]) if (a != null && (!Array.isArray(a) || a.length !== 3 ||
         a.some(x => x !== null && (!finite(x) || Math.abs(x) > 1e7)))) throw Error('无效的三轴数据');
+    }
+    if (f.pilot != null) {
+      const p=f.pilot;
+      if ((p.automatic!=null && typeof p.automatic!=='boolean') || f.vehicle!=='coaxial' || !Array.isArray(p.channels) || p.channels.length!==16 ||
+          !p.channels.every(x=>Number.isInteger(x) && x>=0 && x<=65535) ||
+          !Array.isArray(p.commands) || p.commands.length!==4 || !p.commands.every(x=>finite(x) && x>=0 && x<=100) ||
+          ![p.gate,p.mode,p.flags,p.age_ms,p.count,p.drop].every(x=>Number.isSafeInteger(x) && x>=0 && x<=0xffffffff) ||
+          p.gate>5 || p.mode>3 || p.age_ms>65535 || ![p.armed,p.protocol,p.failsafe,p.ch6,p.link].every(x=>x===1||x===0) ||
+          ![p.imu_hz,p.gnss_age_s].every(finite)) throw Error('遥控训练样本无效');
     }
     if (f.wind != null && (!Array.isArray(f.wind) || f.wind.length !== 3 || !f.wind.every(finite))) throw Error('无效风场');
     if (f.act != null && Object.values(f.act).some(x => x != null && (!finite(x) || Math.abs(x)>1e5))) throw Error('无效执行量');

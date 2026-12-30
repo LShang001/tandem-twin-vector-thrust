@@ -202,14 +202,21 @@ def _need(mod: str):
         return _err('LinkHub 未初始化', 503)
     if mod == 'params' and core.protocol == 'mavlink':
         return _err('当前串口使用 MAVLink，请通过 MAVLink 地面站读写参数', 409)
-    if mod not in core.modules:
+    if mod not in (_display() if mod in ('monitor', 'record', 'alarm', 'analysis') else core).modules:
         info = M.MODULES.get(mod, {})
         return _err(f"模块「{info.get('name', mod)}」未启用（设置 → 功能模块里打开）", 403)
     return None
 
 
+def _display():
+    """HIL 会话只替换观测源，实板写入与权限判断绝不能使用虚拟上锁或模拟位置。"""
+    return pilot.monitor or core
+
+
 def _linked():
     """@brief 链路门禁"""
+    if pilot.monitor or pilot.switching:
+        return _err('HIL 监控期间禁止操作其他实机链路', 409)
     if core is None or not core.running:
         return _err('链路未连接（顶栏选串口后点连接）', 503)
     return None
@@ -334,11 +341,12 @@ def _read_param(pid: int, timeout: float = 0.8):
 def api_status():
     if core is None:
         return _err('LinkHub 未初始化', 503)
-    st = core.status()
+    link = _display()
+    st = link.status()
     st['version'] = APP_VERSION
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
-    st['record'] = core.record_state()
-    st['replay'] = core.replay_state()
+    st['record'] = link.record_state()
+    st['replay'] = link.replay_state()
     return {'ok': True, **st}
 
 
@@ -346,7 +354,7 @@ def api_status():
 def api_telemetry():
     """@brief 最新遥测快照；ages 为各功能码距最近有效帧的毫秒数"""
     stamp = time.time()
-    active = core
+    active = _display()
     return {'ok': True, 'ts': stamp,
             'telemetry': active.telemetry() if active else {},
             'ages': active.ages(stamp) if active else {}}
@@ -354,7 +362,7 @@ def api_telemetry():
 
 @app.get('/api/functions')
 def api_functions():
-    return {'ok': True, 'functions': core.functions() if core else {}}
+    return {'ok': True, 'functions': _display().functions() if core else {}}
 
 
 @app.get('/api/history')
@@ -362,7 +370,7 @@ def api_history(n: int = 600):
     """@brief 最近采样点（10Hz，最多 1200 点），供前端回填曲线"""
     if core is None:
         return {'ok': True, 'history': []}
-    return {'ok': True, 'history': core.history(max(1, min(n, 1200)))}
+    return {'ok': True, 'history': _display().history(max(1, min(n, 1200)))}
 
 
 @app.get('/api/discover')
@@ -370,6 +378,8 @@ def api_discover(probe: bool = False, baud: int = 921600,
                  protocol: Literal['anocom', 'mavlink'] | None = None):
     """@brief 环境发现：串口候选（可选实测帧率）、本机地址、端口占用"""
     busy = {core.port} if (core and core.running) else set()
+    if pilot_port := pilot.busy_port():
+        busy.add(pilot_port)
     serials = discovery.list_serial_ports()
     if probe:
         for item in serials:
@@ -432,11 +442,15 @@ async def api_config_set(cfg: dict, request: Request):
 def api_link_connect(req: ConnectReq):
     """@brief 切换串口并重连（切换后沿用原 UDP 端口与模块开关）"""
     with _link_lock:
+        if pilot.monitor or pilot.switching:
+            return _err('HIL 正在独占监控源',409)
         return _connect_link(req)
 
 
 def _connect_link(req: ConnectReq):
     global core, mavout
+    if (pilot.busy_port() or '').casefold() == req.port.casefold():
+        return _err('该 USB 口正在进行真遥控训练，请先在数字孪生页结束训练', 409)
     cfg = load_config()
     old = core
     old_running = bool(old and old.running)
@@ -492,6 +506,8 @@ def _connect_link(req: ConnectReq):
 @app.post('/api/link/disconnect')
 def api_link_disconnect():
     with _link_lock:
+        if pilot.monitor or pilot.switching:
+            return _err('HIL 正在独占监控源',409)
         if core:
             core.stop()
     return {'ok': True, 'running': False}
@@ -501,7 +517,7 @@ def api_link_disconnect():
 @app.get('/api/modules')
 def api_modules():
     """@brief 全部功能模块、运行模式预设与当前启用状态"""
-    state = core.modules_state() if core else {'enabled': [], 'all': M.describe()}
+    state = _display().modules_state() if core else {'enabled': [], 'all': M.describe()}
     return {'ok': True, **state}
 
 
@@ -627,7 +643,7 @@ def api_channels(min_len: int = 20):
     gate = _need('analysis')
     if gate:
         return gate
-    return {'ok': True, 'channels': core.hist_channels(min_len)}
+    return {'ok': True, 'channels': _display().hist_channels(min_len)}
 
 
 @app.get('/api/analysis/series')
@@ -637,10 +653,10 @@ def api_series(channels: str = '', n: int = 2000, since: float | None = None):
     if gate:
         return gate
     names = [c for c in (channels or '').split(',') if c]
-    link = core
+    link = _display()
     generation, _ = link.wave_cursor()
     series = link.hist_series(names, max(1, min(n, 20000)), since)
-    if link is not core or generation != link.wave_cursor()[0]:
+    if link is not _display() or generation != link.wave_cursor()[0]:
         return _err('链路或回放已切换，请刷新波形', 409)
     return {'ok': True, 'ts': time.time(), 'gen': generation, 'series': series}
 
@@ -651,7 +667,7 @@ def api_spectrum(channel: str, nperseg: int = 256):
     if gate:
         return gate
     from spectrum import spectrum_summary
-    series = core.hist_raw(channel)
+    series = _display().hist_raw(channel)
     if len(series) < 64:
         return _err(f'通道 {channel} 样本不足（{len(series)} 点，至少 64）')
     if len(series) < nperseg * 2:
@@ -669,7 +685,8 @@ def api_spectrum_multi(channels: str, nperseg: int = 256):
         return gate
     from spectrum import compare_channels
     names = [c for c in channels.split(',') if c][:4]
-    chans = {n: core.hist_raw(n) for n in names}
+    link = _display()
+    chans = {n: link.hist_raw(n) for n in names}
     chans = {n: s for n, s in chans.items() if len(s) >= 64}
     if not chans:
         return _err('所选通道样本都不足')
@@ -688,7 +705,7 @@ def api_spectrogram(channel: str, nperseg: int = 128, hop: int = 64, max_cols: i
     if gate:
         return gate
     from spectrum import spectrogram
-    series = core.hist_raw(channel)
+    series = _display().hist_raw(channel)
     if len(series) < 32:
         return _err(f'通道 {channel} 样本不足')
     if len(series) < nperseg + hop:
@@ -709,7 +726,7 @@ def api_stats(channel: str, t0: float | None = None, t1: float | None = None):
         return gate
     from stats import series_stats
     from spectrum import spectrum_summary
-    series = core.hist_raw(channel)
+    series = _display().hist_raw(channel)
     if len(series) < 4:
         return _err(f'通道 {channel} 样本不足')
     try:
@@ -752,15 +769,16 @@ def api_step(cmd_ch: str, fb_ch: str, min_delta: float = 0.0, window_s: float = 
         return gate
     from stepresponse import analyze_pair
     from spectrum import spectrum_summary
-    cmd = core.hist_raw(cmd_ch)
-    fb = core.hist_raw(fb_ch)
+    link = _display()
+    cmd = link.hist_raw(cmd_ch)
+    fb = link.hist_raw(fb_ch)
     if len(cmd) < 20 or len(fb) < 20:
         return _err(f'通道样本不足：{cmd_ch}={len(cmd)} {fb_ch}={len(fb)}')
     try:
         out = analyze_pair(cmd, fb, min_delta=min_delta, window_s=window_s)
     except Exception as exc:
         return _err(f'阶跃分析失败: {exc}')
-    waves = {n: [[t, v] for t, v in core.hist_raw(n)[-4000:]]
+    waves = {n: [[t, v] for t, v in link.hist_raw(n)[-4000:]]
              for n in (cmd_ch, fb_ch)}
     try:
         if len(fb) >= 128:
@@ -792,8 +810,9 @@ def api_record_list():
     if gate:
         return gate
     from datalog import list_recordings
+    link = _display()
     return {'ok': True, 'files': list_recordings(str(OUTPUT_DIR), ('.csv', '.ulg', '.tlog')),
-            'state': core.record_state(), 'replay': core.replay_state()}
+            'state': link.record_state(), 'replay': link.replay_state()}
 
 
 _inspect_lock = threading.Lock()
@@ -829,7 +848,8 @@ def api_record_inspect(req: RecordReq):
 @app.post('/api/record/start')
 def api_record_start(req: RecordStartReq):
     with _link_lock:
-        gate = _need('record') or _linked()
+        link = _display()
+        gate = _need('record') or (None if pilot.monitor and link.running else _linked())
         if gate:
             return gate
         fn = req.file.strip() or time.strftime('rec_%Y%m%d_%H%M%S')
@@ -840,10 +860,10 @@ def api_record_start(req: RecordStartReq):
         if ext in ('.csv', '.ulg', '.tlog'):
             fn = Path(fn).stem
         try:
-            core.record_start(str(OUTPUT_DIR / f'{fn}.{fmt}'))
+            link.record_start(str(OUTPUT_DIR / f'{fn}.{fmt}'))
         except (ValueError, RuntimeError, OSError) as exc:
             return _err(str(exc), 409)
-        return {'ok': True, **core.record_state()}
+        return {'ok': True, **link.record_state()}
 
 
 @app.post('/api/record/stop')
@@ -852,8 +872,9 @@ def api_record_stop():
         gate = _need('record')
         if gate:
             return gate
-        core.record_stop()
-        return {'ok': True, **core.record_state()}
+        link = _display()
+        link.record_stop()
+        return {'ok': True, **link.record_state()}
 
 
 @app.post('/api/record/replay')
@@ -1183,13 +1204,13 @@ def api_alarms():
     gate = _need('alarm')
     if gate:
         return gate
-    return {'ok': True, **core.alarms_state()}
+    return {'ok': True, **_display().alarms_state()}
 
 
 @app.post('/api/alarms/clear')
 def api_alarms_clear():
     if core:
-        core.alarms_clear()
+        _display().alarms_clear()
     return {'ok': True}
 
 
@@ -1291,6 +1312,10 @@ async def _security(request: Request, call_next):
         g = _write_guard(request)
         if g is not None:
             return g
+        if (pilot.monitor or pilot.switching) and path.startswith((
+                '/api/mission/', '/api/link/', '/api/dbg/', '/api/flash/', '/api/record/replay',
+                '/api/calib/', '/api/param/', '/api/params/', '/api/send', '/api/raw', '/api/modules', '/api/profile')):
+            return _err('HIL 正在独占监控源，请先结束仿真或切换流程', 409)
         if (core and core._board_port and path != '/api/flash/cancel' and
                 path.startswith(('/api/dbg/', '/api/flash/', '/api/record/start', '/api/record/replay',
                                  '/api/params/', '/api/calib/', '/api/modules', '/api/profile'))):
@@ -1420,6 +1445,8 @@ def api_mission_dispatch(request: Request, body: dict):
     if not _is_loopback(request) or set(body)!={'grant'}:
         return _err('天枢只能在本机交接经确认的任务',403)
     with _link_lock:
+        if pilot.monitor or pilot.switching:
+            return _err('请先结束硬件在环仿真',409)
         station=mission_station
         opened=False
         try:
@@ -1473,6 +1500,8 @@ def api_mission_control(request: Request, body: dict):
     action = body['action']
     with _link_lock:
         if action != 'close':
+            if pilot.monitor or pilot.switching:
+                return _err('请先结束硬件在环仿真',409)
             gate = _need('monitor')
             if gate:
                 return gate
@@ -1500,6 +1529,8 @@ def api_raw(req: RawReq):
         data = bytes.fromhex(req.hex.replace(' ', ''))
     except ValueError:
         return _err('hex 格式错误')
+    if b'runmode' in data.lower():
+        return _err('启动模式仅可从本机专用面板选择', 403)
     if core.protocol=='mavlink':
         from .mission_transport import reserved_mav
         if reserved_mav(data):
@@ -1616,6 +1647,7 @@ def _graceful_stop() -> None:
 def _stop_runtime() -> None:
     """@brief 停 MAVLink 出口与链路（含 CSV 刷盘关闭）；可重复调用"""
     global mavout
+    pilot.close()
     mission_station.close()
     agent_hub.close()
     try:
@@ -1647,7 +1679,7 @@ _wave_source: LinkCore | None = None
 
 def _build_tick() -> dict:
     """@brief 组装一拍推送内容（在线程池里执行，不占事件循环）"""
-    c = core
+    c = _display()
     st = c.status() if c else {'running': False}
     st['version'] = APP_VERSION
     st['wave_gen'] = c.wave_cursor()[0] if c else None
@@ -1693,7 +1725,7 @@ class _Client:
             self.cursor = None
             self.wave_ready = False
         elif self.cursor is None:
-            self.cursor = core.wave_cursor() if core else (-1, 0)
+            self.cursor = _display().wave_cursor() if core else (-1, 0)
         _bind_wave_source()
 
     async def send(self) -> None:
@@ -1706,7 +1738,7 @@ class _Client:
             if not self.wave_ready or self.cursor is None or core is None:
                 continue
             self.wave_ready = False
-            delta = core.wave_delta(*self.cursor, channels=self.channels)
+            delta = _display().wave_delta(*self.cursor, channels=self.channels)
             self.cursor = delta['gen'], delta['seq']
             if delta['f'] or delta['reset']:
                 await self._send(json.dumps(delta, separators=(',', ':')))
@@ -1718,7 +1750,7 @@ class _Client:
 def _bind_wave_source() -> None:
     """首个订阅、切串口和最后一个取消订阅时重绑，所有状态切换都在事件循环内执行。"""
     global _wave_source
-    link = core if any(c.cursor is not None for c in _ws_clients.values()) else None
+    link = _display() if any(c.cursor is not None for c in _ws_clients.values()) else None
     if link is _wave_source:
         return
     if _wave_source is not None:
@@ -1903,6 +1935,8 @@ for _p in PL.HOST.describe():
 
 
 twin.install(app)
+from .pilot import install as install_pilot
+pilot = install_pilot(sys.modules[__name__])
 from .assistant.routes import install as install_pi
 agent_hub = install_pi(sys.modules[__name__])
 app.mount('/', StaticFiles(directory=str(WEB_DIR), html=True), name='web')
@@ -2003,6 +2037,7 @@ def build_parser(description: str = 'UniGNC LinkHub（AnoCom / MAVLink 链路中
     ap.add_argument('--poll-ms', type=float, default=1.0)
     ap.add_argument('--open-browser', action='store_true',
                     help='服务就绪后用系统默认浏览器打开界面（浏览器版启动器用）')
+    ap.add_argument('--open-pilot', action='store_true', help='在系统浏览器打开真遥控训练页，保持待机')
     ap.add_argument('--open-twin', action='store_true', help='在系统浏览器打开飞行数字孪生工作台')
     return ap
 
@@ -2111,12 +2146,14 @@ def main() -> int:
     args = build_parser().parse_args()
     setup_logging()
     info = bootstrap(args, log=lambda m: print(m, flush=True))
-    if args.open_browser or args.open_twin:
+    if args.open_browser or args.open_twin or args.open_pilot:
         # 浏览器版：控制台是可见的服务管理器（关控制台即停服务释放串口），
         # 界面交给系统浏览器——标签页/多窗口/开发者工具/扩展全都可用
         import webbrowser
         url = f'http://127.0.0.1:{info["http_port"]}/'
-        if args.open_twin:
+        if args.open_pilot:
+            url += 'twin.html?source=pilot'
+        elif args.open_twin:
             url += 'twin.html'
         threading.Timer(1.2, webbrowser.open, args=(url,)).start()
     server = make_server(args.host, info['http_port'])

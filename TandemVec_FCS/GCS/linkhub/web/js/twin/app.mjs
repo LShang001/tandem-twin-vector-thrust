@@ -3,13 +3,14 @@
  * @details 独立来源各有时钟，切换时释放连接和在途结果。暂停只影响观察端，不控制设备。
  * @frame NED 与存档系。@units s、m、m/s、deg @ref MOD-002 §0 */
 import {metrics, channels, vehicles, finite, telemetry, indexAt, guidanceCsv, validateFrames} from './data.mjs';
+import {pilotPanel, loadTraining, showPilot, visualFrame} from './pilot.mjs';
 import {instruments, makeChart} from './instruments.mjs';
 
 const $ = id => document.getElementById(id);
 const query = new URLSearchParams(location.search);
 const embedded = query.has('embedded');
 document.body.classList.toggle('embedded',embedded);
-const sources = {studio:'模型机库',live:'实时遥测',virtual:'物理仿真',sil:'固件 SIL',hil:'HIL 回读',plan:'规划与制导',external:'外部仿真',file:'离线回放'};
+const sources = {studio:'模型机库',live:'实时遥测',virtual:'物理仿真',sil:'固件 SIL',hil:'HIL 回读',pilot:'HIL 台架',plan:'规划与制导',external:'外部仿真',file:'离线回放'};
 const pageTitle=document.title;
 const hangarModels={
   coaxial:{
@@ -34,7 +35,8 @@ const hangarModels={
   }
 };
 let spin=false, hangarKind='coaxial';
-const streaming = () => ['live','hil','external'].includes(source);
+const streaming = () => ['live','hil','pilot','external'].includes(source);
+let pilotFinished=false, lastChart=-Infinity, lastPanel=-Infinity;
 let source, generation=0, revision=0, frames=[], index=0, cursor=0, playing=false, edge=false;
 let scene, transport, job, stopFeed, lastPaint=0, prev=performance.now(), lastFrame, label='', config={}, feedState='';
 let session='', epoch=null, lastArrival=0, camera='follow', stale=false, priorKey='', lastRender=0, trail=[];
@@ -106,6 +108,8 @@ async function initScene() {
 function clear() {
   frames=[]; trail=[]; index=0; cursor=0; revision++; playing=false; edge=streaming(); stale=false;
   lastFrame=null; session=''; epoch=null; lastArrival=performance.now();feedState='';
+  showPilot(null);pilotFinished=false;lastChart=lastPanel=-Infinity;
+  $('flightEvents').hidden=true;$('edge').hidden=!streaming();
   $('identity').textContent=''; $('origin').textContent=''; $('save').disabled=true;
   $('metric').value='alt';scene?.reset();notice('');
   for(const option of $('metric').options) option.hidden=false;
@@ -154,6 +158,9 @@ function select(next) {
   if (source==='studio' && next==='sil') $('vehicle').value=hangarKind;
   disconnect();source=next;clear();config={};label='';
   document.body.classList.toggle('studio',source==='studio');
+  document.body.classList.toggle('pilot',source==='pilot');
+  document.body.classList.remove('pilot-replay');
+  $('pilotBar').hidden=source!=='pilot';
   spin=false;$('spin').setAttribute('aria-pressed','false');
   $('hangarSweep').checked=false;
   $('glb').disabled=true;
@@ -162,6 +169,20 @@ function select(next) {
   if (next==='studio') return selectModel(hangarKind);
   document.title=pageTitle;
   chooseCamera(next==='plan'?'top':'follow');
+  if (source==='pilot') {
+    status('HIL · 待机','wait');
+    const current=generation;
+    stopFeed=pilotPanel({reset(mode){clear();label=(mode==='auto'?'自动':'真遥控')+' HIL · 六自由度仿真';status('连接中','wait');},
+      receive(rows,sid){
+        if(current!==generation)return;
+        session=sid;feedState=rows.at(-1)?.pilot?.automatic?'自动 HIL · SIM':'真遥控 · SIM';lastArrival=performance.now();stale=false;append(rows);
+      },finish(r){
+        pilotFinished=true;$('edge').hidden=true;
+        feedState=r.locked?'训练结束 · 已上锁':'训练中断 · 锁定未确认';
+        status(feedState,'wait');edge=false;lastFrame=null;
+      },notice,replay:openTraining});
+    return;
+  }
   if (streaming()) {
     status(`等待${sources[source]}`,'wait');
     notice(source==='live'?'请在 LinkHub 工作台连接遥测或开始回放':`等待${sources[source]}\n本机观测入口 /api/twin/${source}`);
@@ -173,12 +194,14 @@ function select(next) {
 function replay(rows, description, options) {
   const checked=validateFrames(rows);
   clear();frames=checked;label=description;config=options;
+  document.body.classList.toggle('pilot-replay',!!frames[0].pilot);
   cursor=frames[0].t;playing=frames.length>1;revision++;prev=performance.now();
   for(const option of $('metric').options) {
     const key=option.value;
     option.hidden=!frames.some(f=>channels[key] ? finite(channels[key][2](f)) :
       [f.truth,f.estimate,f.reference].some(p=>finite(metrics[key][2](p))));
   }
+  if (frames[0]?.pilot) markEvents(options);
   if (frames.some(f=>f.reference)) { $('metric').value='e';chooseCamera('top');setReference(); }
   if ($('metric').selectedOptions[0]?.hidden) $('metric').value=[...$('metric').options].find(o=>!o.hidden)?.value || 'alt';
   $('save').disabled=false;
@@ -259,7 +282,7 @@ function connectLive(current) {
       if (data.session!==session || (epoch!==null && frame.t < epoch+(frames.at(-1)?.t || 0)-.5)) {
         clear();session=data.session;epoch=frame.t;config={epoch_s:epoch};
       }
-      label=name;feedState=recorded?(tick.status.replay.finished?'地面站回放结束':'地面站回放'):'实时遥测';
+      label=name;feedState=recorded?(tick.status.replay.finished?'地面站回放结束':'地面站回放'):tick.status?.hil?name:'实时遥测';
       frame.t-=epoch;
       if (frame.t<0 || frame.t<=(frames.at(-1)?.t??-1)+.0001) return;
       lastArrival=performance.now()-data.age;stale=false;append([frame]);
@@ -316,7 +339,9 @@ function animate(now) {
     index=indexAt(frames,cursor);
   }
   const frame=frames[index];
-  if (scene && (lastFrame!==frame || now-lastRender>=32)) {
+  const pilotLive=source==='pilot' && !pilotFinished && edge;
+  const pilotStale=pilotLive && now-lastArrival>250;
+  if (scene && (lastFrame!==frame || now-lastRender>=32 || (frame?.pilot && (pilotLive||playing)))) {
     lastRender=now;
     if (lastFrame!==frame || priorKey!==$('metric').value) {
       trail=[];
@@ -327,13 +352,23 @@ function animate(now) {
       }
       trail.reverse();
     }
-    scene.render(frame,trail);
+    // 屏幕只在两个已到达样本之间插值。实时画面保留一个 50 Hz 样本，回放不改原始读数。
+    let display=frame;
+    if(pilotLive && index>0 && frame?.pilot && !pilotStale){
+      const a=frames[index-1];display=visualFrame(a,frame,a.t+Math.max(0,now-lastArrival)/1000);
+    }else if(playing && frame?.pilot && frames[index+1])display=visualFrame(frame,frames[index+1],cursor);
+    scene.render(display,trail);
   }
   if (lastFrame!==frame || now-lastPaint>=100 || priorKey!==$('metric').value) {
     const key=$('metric').value;
     if (!embedded) {
-      if (frame!==lastFrame || key!==priorKey) panel.show(frame,source,key);
-      chart(frames,frame,key,revision);
+      if(frame?.pilot) showPilot(frame,pilotLive,pilotStale);
+      if ((!pilotLive || now-lastPanel>=75 || key!==priorKey || !lastFrame) && (frame!==lastFrame || key!==priorKey)) {
+        panel.show(frame,source,key);lastPanel=now;
+      }
+      if (!pilotLive || now-lastChart>=55 || key!==priorKey || !lastFrame) {
+        chart(frames,frame,key,revision);lastChart=now;
+      }
       $('play').textContent=playing||edge?'暂停':frame && index===frames.length-1?'重播':'播放';
       $('edge').disabled=edge;
       $('play').disabled=$('step').disabled=$('seek').disabled=!frame;
@@ -341,10 +376,10 @@ function animate(now) {
       $('clock').textContent=`${(frame?.t??0).toFixed(2)} / ${end.toFixed(2)} s`;
     }
     if (frame) {
-      const paused=streaming() && !edge;
-      const lost=streaming() && (stale || now-lastArrival>1500);
+      const paused=streaming() && !edge && !pilotFinished;
+      const lost=streaming() && (stale || pilotStale || now-lastArrival>1500);
       const ended=feedState==='地面站回放结束';
-      const flag=paused?(lost?'离线回看':'本地回看'):ended?feedState:lost?'已断流 · 最后样本':streaming()?feedState:
+      const flag=pilotFinished?feedState:paused?(lost?'离线回看':'本地回看'):ended?feedState:lost?'已断流 · 最后样本':streaming()?feedState:
         `${sources[source]} · ${playing?'播放中':index===frames.length-1?'已结束':'已暂停'}`;
       status(flag,lost||paused?'wait':edge?'live':'');
       $('identity').textContent=`${vehicles[frame.vehicle]} · ${label}`;
@@ -406,12 +441,36 @@ $('play').onclick=playback;
 $('step').onclick=()=>seek(frames[Math.min(index+1,frames.length-1)]?.t);
 $('seek').oninput=()=>seek(Number($('seek').value));
 $('edge').onclick=()=>{if(frames.length) seek(frames.at(-1).t);edge=true;};
+function markEvents(options){
+  const list=$('flightEvents');list.hidden=false;list.replaceChildren();
+  const labels=[frames[0]?.pilot?.automatic?'自动 HIL 记录':'真遥控 HIL 记录',`${options.samples||frames.length} 帧`,options.stride>1?`三维每 ${options.stride} 帧取样`:'原频'];
+  $('context').textContent=labels.join(' · ');
+  const events=options.events||[];
+  const add=(text,t)=>{const el=document.createElement('button');el.textContent=`${text}  ${t.toFixed(1)}s`;el.onclick=()=>seek(t);list.append(el);};
+  for(const ev of events.slice(0,80)) add(ev.text,ev.t);
+  add('末帧',frames.at(-1).t);
+}
+async function openTraining(file){
+  select('file');
+  const current=generation;
+  try{
+    const name=typeof file==='string'?file:file.name;
+    notice('读取训练记录…');
+    const {frames:rows,...info}=await loadTraining(file,transport.signal);
+    if(current!==generation)return;
+    replay(rows,name,info);
+  }catch(e){if(current===generation)notice(`回放失败 · ${e.message}`);}
+}
 $('load').onclick=()=>$('file').click();
 $('file').onchange=async()=>{
   const file=$('file').files[0];if (!file) return;
   $('file').value='';const current=generation;
   try {
-    if (file.size>20*1024*1024) throw Error('单个文件上限 20 MiB');
+    if (/\.csv$/i.test(file.name) && (await file.slice(0,1500).text()).includes('rc_frames,')){
+      if(current===generation)await openTraining(file);
+      return;
+    }
+    if (file.size>20*1024*1024) throw Error('常规导入上限 20 MiB，训练 CSV 支持 512 MiB');
     const text=await file.text();
     if (current!==generation) return;
     const data=/\.csv$/i.test(file.name)?{frames:guidanceCsv(text)}:JSON.parse(text);
@@ -427,5 +486,7 @@ $('save').onclick=()=>{
 window.addEventListener('pagehide',e=>{if(!e.persisted){disconnect();scene?.dispose();}});
 document.addEventListener('visibilitychange',()=>{prev=performance.now();});
 const initial=query.get('source');
-select(embedded?'live':initial!=='file' && Object.hasOwn(sources,initial)?initial:'studio');
+const record=query.get('pilotRecord');
+if(!embedded && record && /^pilot-\d{8}-\d{6}-[a-f0-9]{16}\.csv$/.test(record))openTraining(record);
+else select(embedded?'live':initial!=='file' && Object.hasOwn(sources,initial)?initial:'studio');
 initScene();requestAnimationFrame(animate);

@@ -57,7 +57,10 @@ export function instruments(onMetric) {
     group('位置对照', [['三维跟踪偏差',distance(f.truth,f.reference),'m',4,true],
       ['三维估计偏差',distance(f.truth,f.estimate),'m',4,true]]);
     const a = f.act;
-    if (a) group(f.physics?'执行机构 · 相对转速':source==='sil'?'执行机构 · 指令':'执行机构 · 输出',[
+    if (a && f.pilot) group('执行机构 · 模型实际响应',[
+      ['旋翼 1',a.motor1_pct,'%',1],['旋翼 2',a.motor2_pct,'%',1],
+      ['滚转摆角',a.roll_deg,'°'],['俯仰摆角',a.pitch_deg,'°']]);
+    else if (a) group(f.physics?'执行机构 · 相对转速':source==='sil'?'执行机构 · 指令':'执行机构 · 输出',[
       [coax?'电机 1':'前电机',a.front_pct,'%',1],[coax?'电机 2':'尾电机',a.rear_pct,'%',1],
       [coax?'滚转摆角':'上摆',a.upper_deg,'°'],[coax?'俯仰摆角':'下摆',a.lower_deg,'°']]);
     if (coax && a) html+='<p class="empty">双桨动画表示相对变化，电机编号与上下桨的对应关系待实物核对。</p>';

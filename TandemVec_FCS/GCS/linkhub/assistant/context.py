@@ -7,10 +7,18 @@
 from .analysis import selected_file
 
 
+def _observation_source(host):
+    """无台架管理器的宿主只提供常规链路。切换过程中不接收跨源的确认。"""
+    pilot = vars(host).get('pilot')
+    if pilot and pilot.switching:
+        raise ValueError('飞控正在切换启动模式，请等待复位确认')
+    return pilot.monitor if pilot and pilot.monitor is not None else host.core
+
+
 class Context:
     def __init__(self, host, groups, filenames, cancelled, confirm):
         self.host = host
-        self._core = host.core
+        self._core = _observation_source(host)
         self.groups = frozenset(groups)
         self.cancelled = cancelled
         self._confirm = confirm
@@ -27,7 +35,7 @@ class Context:
 
     @property
     def core(self):
-        if self.host.core is not self._core:
+        if _observation_source(self.host) is not self._core:
             raise ValueError('连接已切换，请重新发起分析')
         return self._core
 
@@ -38,6 +46,8 @@ class Context:
         return (core.port,core.baud,core.protocol,core._ser,core.status().get('reconnects'))
 
     def source(self):
+        if getattr(self.core, 'hil_mode', None):
+            return 'hil-' + self.core.hil_mode
         if self.core.replay_state()['on']:
             return 'replay'
         return 'live' if self.core.running else 'offline'
@@ -51,7 +61,7 @@ class Context:
         return original[0]
 
     def confirm(self,title,details,hardware=False):
-        if self.cancelled():
+        if self.cancelled() or getattr(self.core, 'hil_mode', None):
             return False
         return self._confirm(title,details,hardware) and not self.cancelled()
 

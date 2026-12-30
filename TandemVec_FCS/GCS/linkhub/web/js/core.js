@@ -51,7 +51,7 @@ export function funcAge(func) {
 /** @brief 数据龄超过阈值或从未收到即视为过期。 */
 export function isStale(func, maxMs = 2000) {
   const age = funcAge(func);
-  return age === null || age > maxMs;
+  return age === null || age > (state.status?.hil ? Math.min(350, maxMs) : maxMs);
 }
 /** @brief 按服务端时钟推算的当前时刻（秒）。首拍前退回本机时间。以最近 tick 锚定+本地单调时钟插值，无指数平滑滞后。 */
 export function serverNow() {
@@ -803,6 +803,12 @@ export function linkHealth() {
     : { cls: 'warn', txt: '等待服务', tip: '正在建立与 LinkHub 的连接。' };
   if (!hasLiveStatus()) return { cls: 'warn', txt: '等待状态', tip: '已连接服务，等待新的状态快照。' };
   if (s.replay?.on) return { cls: 'on', txt: replayLabel(s.replay), tip: '主飞行显示器与飞行状态读取日志样本。', telemetry: true };
+  if (s.hil) {
+    const valid = s.running && s.last_rx_age_ms != null && s.last_rx_age_ms <= 350 && s.fps > 0;
+    return { cls: valid ? 'on' : 'warn', telemetry:valid,
+      txt: valid ? (s.hil.mode==='auto'?'自动 HIL':'真遥控 HIL') : s.frames_total?'HIL 断流':'HIL 待帧',
+      tip: '仿真机提供传感器，飞控计算导航与控制。板端电源为实测值，物理执行器禁用。' };
+  }
   if (s.link_state === 'reconnecting') {
     return { cls: 'warn', txt: '重连中', tip: 'LinkHub 正在自动重开串口。' };
   }
@@ -917,6 +923,24 @@ export function startWS() {
   }
 }
 
+function renderHilSource(s, live) {
+  const strip = $('hilStrip');
+  if (!strip) return;
+  const mode = s.hil?.mode || s.replay?.hil;
+  strip.hidden = !mode;
+  document.body.classList.toggle('hil-session',!!s.hil);
+  if (!mode) return;
+  const replay = !!s.replay?.on, sample = replay ? state.tele.replay : state.tele[134];
+  const stale = !live || (!replay && (!sample || isStale(134)));
+  strip.dataset.stale = String(stale);
+  const label = mode==='pilot'?'真遥控 HIL':'自动 HIL';
+  setText($('hilSource'),label + (replay?' · 回放':stale?(s.frames_total?' · 断流':' · 待帧'):' · 禁止物理输出'));
+  setText($('hilOrigin'), sample?.hil_legacy?'历史真遥控记录 · 无板端传感器快照':'模拟传感器　飞控估计　' + (mode==='pilot'?'实体遥控':'模拟遥控') + '　实板电源');
+  const channel = replay ? state.tele.replay : state.tele[6];
+  const armed = channel?.unlocked;
+  setText($('hilFlow'),stale || !sample ? '' : (armed?'虚拟解锁':'上锁') + ' · ' + num(sample.hil_time_ms/1000,2) + ' s');
+}
+
 function renderTop() {
   const s = state.status || {};
   const live = hasLiveStatus();
@@ -925,8 +949,9 @@ function renderTop() {
     window.dispatchEvent(new Event('linkavailability'));
   }
   paintLink();
+  renderHilSource(s,live);
   const playing = live && s.replay?.on;
-  $('pLink')?.toggleAttribute('data-sim', !!(live && s.running && !playing && String(s.protocol).toLowerCase()==='sim'));
+  $('pLink')?.toggleAttribute('data-sim', !!(live && s.running && !playing && (s.hil || String(s.protocol).toLowerCase()==='sim')));
   const source = s.protocol === 'mavlink' ? 'MAVLink' : s.protocol === 'anocom' ? 'AnoCom' : '';
   setText($('pDevice'), playing ? (s.replay.speed === 0 ? '整段' : `${s.replay.speed || 1}×`) : live && s.running ? [s.port, source].filter(Boolean).join(' · ') : '');
   const decoding = live && s.running && s.mode !== 'dbg' && s.modules?.includes('monitor');
@@ -1026,7 +1051,7 @@ function renderConnectBtn() {
   const busy = !!connectionAction || portScan;
   setText(btn, connectionAction || (running ? '断开' : '连接'));
   btn.className = running ? 'ghost' : 'primary';
-  btn.disabled = !live || busy || (!running && (!sel.value || !!portsError));
+  btn.disabled = !!state.status?.hil || !live || busy || (!running && (!sel.value || !!portsError));
   sel.disabled = running || busy;
   baud.disabled = running || busy;
   $('protocolSel').disabled = running || busy;
@@ -1101,6 +1126,7 @@ function paletteCommands() {
       if(name)cmds.push({name:`专注查看 · ${name}`,kw:`focus ${card.dataset.id}`,group:'查看',fn:()=>comparison.show([card])});
     }
   }
+  cmds.push({name:'打开 HIL 台架与启动模式',kw:'hil 真遥控 复位 自动',group:'查看',fn:()=>openExternal(new URL('/twin.html?source=pilot',location.href).href)});
   cmds.push({name:'打开飞行数字孪生',kw:'twin sil hil 三维 3d 虚拟仿真',group:'查看',fn:()=>$('flightTwin').click()});
   cmds.push({name:'打开 AR 空间卡片',kw:'pico webxr 头显',group:'查看',fn:()=>$('liveAR').click()});
   cmds.push({name:'自定义指标栏',kw:'pin 固定 读数 趋势 排序',group:'查看',fn:()=>$('pinSetup').click()});

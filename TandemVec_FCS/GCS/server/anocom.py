@@ -302,7 +302,7 @@ def decode_pwm(p: bytes) -> dict:
 
 
 def decode_rc(p: bytes) -> dict:
-    """0x40: 10×int16 遥控器数据（手册：THR/YAW/ROL/PIT/AUX1-6，1000-2000 us，0=无通信）
+    """0x40: 10×int16 遥控器数据（UniGNC 按 CH1–10 原序，前四项为横滚、俯仰、油门、偏航）
     ★ 2026-08-10 数据归位：0x40 恢复手册遥控帧，RC 通道显示数据源（原 0x20 承载）；
     字段名 rc1-10 保持与旧 decode_pwm 输出一致，前端 RC 条零改动"""
     if len(p) < 20:

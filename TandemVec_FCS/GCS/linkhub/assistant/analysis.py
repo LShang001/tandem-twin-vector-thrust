@@ -53,6 +53,8 @@ def _file_series(ctx, source, names, start, end, list_only=False):
         raise ValueError('文件正在录制，使用当前缓冲分析')
     data={key:[] for key in names}
     t0=None
+    from ..hil_sample import training_format, training_snapshot
+    training = None
     stream=_open(path)
     try:
         for i in range(2_000_001):
@@ -61,6 +63,10 @@ def _file_series(ctx, source, names, start, end, list_only=False):
             row=stream.next_row()
             if row is None:
                 break
+            if training is None:
+                training = (training_format(row) or False) if path.suffix.lower()=='.csv' else False
+            if training:
+                row = dict(training_snapshot(row, training), t_ms=row['t_ms'])
             if i==2_000_000:
                 raise ValueError('超出单次扫描上限，请拆分记录')
             stamp=row.get('t_ms')

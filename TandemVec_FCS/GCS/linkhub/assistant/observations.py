@@ -63,7 +63,7 @@ def register(reg):
                 stale.append(code)
             else:
                 out[code]=dict(age_ms=age,values=numeric_fields(row))
-        return dict(source='live',frames=out,stale=stale)
+        return dict(source=ctx.source(),frames=out,stale=stale)
 
     @reg.tool('monitor','monitor','协议帧统计','按实机功能码检查接收数和数据年龄。离线回放不能用此推断飞控在线。')
     def frame_status(ctx):

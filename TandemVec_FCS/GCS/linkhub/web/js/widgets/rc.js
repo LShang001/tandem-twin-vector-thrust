@@ -10,18 +10,19 @@ import { markStale } from '../charts.js';
 
 const NO_SIGNAL = new Set([0, 999]);
 
-// 通道语义按手册：THR/YAW/ROL/PIT/AUX1-6
+// 本机固件按 raw_rc_values 的物理编号直接下发，见 flight_control.cpp 的 process_control_inputs。
+// 两种协议与 HIL 都按 CH1–4 横滚、俯仰、油门、偏航显示，不能按手册示例重排数值。
 const CH = [
-  { k: 'rc1', name: '油门 THR', role: '' },
-  { k: 'rc2', name: '偏航 YAW', role: '' },
-  { k: 'rc3', name: '横滚 ROL', role: '' },
-  { k: 'rc4', name: '俯仰 PIT', role: '' },
-  { k: 'rc5', name: 'AUX1 解锁', role: 'arm' },
-  { k: 'rc6', name: 'AUX2 推进', role: 'thr' },
-  { k: 'rc7', name: 'AUX3 模式', role: 'mode' },
-  { k: 'rc8', name: 'AUX4 手动舵', role: '' },
-  { k: 'rc9', name: 'AUX5', role: '' },
-  { k: 'rc10', name: 'AUX6', role: '' },
+  { k: 'rc1', name: 'CH1 横滚', role: '' },
+  { k: 'rc2', name: 'CH2 俯仰', role: '' },
+  { k: 'rc3', name: 'CH3 油门', role: 'thr' },
+  { k: 'rc4', name: 'CH4 偏航', role: '' },
+  { k: 'rc5', name: 'CH5 解锁', role: 'arm' },
+  { k: 'rc6', name: 'CH6 开关', role: 'thr' },
+  { k: 'rc7', name: 'CH7 模式', role: 'mode' },
+  { k: 'rc8', name: 'CH8 手动舵', role: '' },
+  { k: 'rc9', name: 'CH9 姿态', role: '' },
+  { k: 'rc10', name: 'CH10 任务', role: '' },
 ];
 
 export default {
@@ -42,6 +43,7 @@ export default {
     const note = el.querySelector('[data-k=note]');
 
     const render = () => {
+      const hil = ctx.state.status?.hil?.mode || ctx.state.status?.replay?.hil;
       const frame = displayFrame(64);
       const stale = !!frame && displayStale(64);
       markStale(el, stale);
@@ -54,7 +56,7 @@ export default {
         const val = row.querySelector('b');
         const absent = !Number.isFinite(v);
         row.classList.toggle('rc-missing', absent);
-        if (absent || NO_SIGNAL.has(v)) {
+        if (absent || (hil ? v===0 || v===65535 : NO_SIGNAL.has(v))) {
           bar.style.width = '0%';
           val.textContent = absent ? '—' : `无信号${v === 999 ? '（999）' : ''}`;
           row.classList.toggle('lost', !absent);
@@ -72,9 +74,9 @@ export default {
         else if (c.role === 'mode') row.classList.toggle('active', v > 1500);
       });
       const age = funcAge(64);
-      note.textContent = !frame ? '等待遥控帧（0x40）'
+      note.textContent = hil && !Number.isFinite(rc.rc3) ? '等待新遥控通道' : !frame ? '等待遥控帧（0x40）'
         : stale ? (Number.isFinite(age) ? `上次更新于 ${(age/1000).toFixed(1)} 秒前` : '遥控帧更新时间未知')
-        : [lost && `${lost} 个通道无信号`, missing && `${missing} 个通道缺少读数`].filter(Boolean).join(' · ') || '全部通道有信号';
+        : [lost && `${lost} 个通道无信号`, missing && `${missing} 个通道缺少读数`].filter(Boolean).join(' · ') || (hil ? (hil==='auto'?'模拟遥控 · Serial8':'实体遥控 · Serial1') : '全部通道有信号');
       note.classList.toggle('bad', lost > 0);
       note.title = lost ? '0 = 接收机未连接，999 = 该通道无信号' : '';
     };

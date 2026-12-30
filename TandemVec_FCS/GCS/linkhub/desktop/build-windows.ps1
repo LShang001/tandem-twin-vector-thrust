@@ -78,7 +78,12 @@ New-Item -ItemType Directory -Path (Split-Path -Parent $serviceDir) -Force | Out
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
 # 打包天枢智能助手引擎（官方 SDK 单文件 bundle + 本机 Node 运行时），桌面端无需预装 Node/npm。
-$piDir = Join-Path $linkhubDir 'pi'
+# 在独立打包目录安装锁定版本，避免 npm ci 移除开发环境和并行回归使用的依赖。
+$piDir = Join-Path $workDir 'tianshu-build'
+New-Item -ItemType Directory -Path $piDir -Force | Out-Null
+foreach ($inputName in 'package.json','package-lock.json','worker.mjs','bundle.mjs') {
+    Copy-Item -LiteralPath (Join-Path $linkhubDir "pi/$inputName") -Destination $piDir -Force
+}
 $piBundleDir = Join-Path $workDir 'tianshu-engine'
 Push-Location $piDir
 try {
@@ -95,6 +100,11 @@ try {
 }
 $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
 
+# 和宿主回归复用同一共轴 6DOF，打包时构建，用户侧不需要 C++ 环境。
+& py -3.12 (Join-Path $linkhubDir 'build_pilot_plant.py')
+if ($LASTEXITCODE -ne 0) { throw 'Pilot HIL model build failed.' }
+$pilotModel = Join-Path $repoDir 'tmp/linkhub-sil/coaxial_plant.dll'
+
 $arguments = @(
     '--noconfirm', '--onedir', '--console',
     '--name', 'linkhub-service',
@@ -102,6 +112,10 @@ $arguments = @(
     '--workpath', $workDir,
     '--specpath', $workDir,
     '--paths', $gcsDir,
+    '--paths', $repoDir,
+    '--hidden-import', 'tools.hil.pilot_bench',
+    '--hidden-import', 'tools.hil.mission_bench',
+    '--add-binary', "$pilotModel;linkhub/hil",
     '--paths', (Join-Path $gcsDir 'server'),
     '--add-data', "$(Join-Path $linkhubDir 'web');linkhub/web",
     '--add-data', "$(Join-Path $linkhubDir 'plugins');linkhub/plugins",
@@ -177,6 +191,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $serviceDir 'linkhub-service.exe')))
 if ($TwinPortable) {
     Copy-Item -LiteralPath $appExe -Destination $portableDir
     Copy-Item -LiteralPath (Join-Path $linkhubDir '启动飞行数字孪生.bat') -Destination $portableDir
+    Copy-Item -LiteralPath (Join-Path $linkhubDir '启动真遥控训练.bat') -Destination $portableDir
     Write-Host "Flight Twin portable app: $portableDir"
     return
 }

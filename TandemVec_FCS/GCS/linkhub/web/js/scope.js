@@ -79,7 +79,15 @@ for (const [axis, label] of [['n','北'],['e','东'],['up','上']]) {
   taskColumn('truth_' + axis + '_m', '模型 · ' + label, 'm', '仿真真值');
   taskColumn('truth_launch_' + axis + '_m', '相对起飞点 · ' + label, 'm', '仿真真值');
 }
-const isHeading = key => key === 'heading_deg' || key === 'mission_heading_deg';
+for(const [key,label,unit] of [
+  ['truth_h_m','高度真值','m'],['truth_n_m','北向真值','m'],['truth_e_m','东向真值','m'],
+  ['truth_roll_deg','横滚真值','°'],['truth_pitch_deg','俯仰真值','°'],['truth_yaw_deg','航向真值','°'],
+  ['truth_vn_ms','北速真值','m/s'],['truth_ve_ms','东速真值','m/s'],['truth_vd_ms','地速真值（向下）','m/s'],
+  ['roll_deg','摆座横滚','°'],['pitch_deg','摆座俯仰','°'],['rotor1_pct','转子 1','%'],['rotor2_pct','转子 2','%'],
+  ['rc_age_ms','遥控帧龄','ms'],['rx_drop','注入丢弃','帧'],['rc_frames','遥控帧数','帧'],['imu_gap_s','IMU 缺样','s'],
+  ...[1,2,3,4].map(i=>[`out${i}_pct`,`虚拟 OUT ${i}`,'%']),
+]) taskColumn('hil_'+key,label,unit,'HIL 台架');
+const isHeading = key => key === 'heading_deg' || key === 'mission_heading_deg' || key === 'hil_truth_yaw_deg';
 // 12 色通道palette：叠加/分轨、desk 色标、轴标签、测量行共用同一颜色
 const COLORS = ['#22d3ee', '#22c55e', '#f59e0b', '#ef4444', '#3b82f6', '#a78bfa',
   '#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#fb7185', '#4ade80'];
@@ -200,7 +208,7 @@ export function mountScope(el, ctx) {
   let taskCsv = false;
   function channel(key, group) {
     // 普通 CSV 也会出现 phase、index，只在识别出整组任务轨迹列时赋予这些列任务含义。
-    const task = (taskCsv || key.startsWith('mission_')) && TASK_CHANNELS.get(key);
+    const task = (taskCsv || key.startsWith('mission_') || key.startsWith('hil_')) && TASK_CHANNELS.get(key);
     return task || {key, label:key, unit:'', group};
   }
   function discover(key, group) {

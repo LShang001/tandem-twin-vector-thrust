@@ -16,6 +16,18 @@ const presets = [
   ['电源', [13,'bat_voltage_v','电压','V'],[13,'bat_current_a','电流','A']],
   ['板载 PWM', ...[1,2,3,4,7].map(i=>[null,`pwm${i}_us`,`OUT ${i}`,'µs'])],
 ];
+const firstHil=presets.length;
+// HIL 模式下只读同一个板时的可比量。融合高度和模型真值均向上为正。
+presets.push(
+  ['高度对照',[134,'hil_truth_h_m','模型真值','m'],[5,'alt_bar_m','注入气压','m'],[5,'alt_fu_m','飞控估计','m']],
+  ...[['横滚','roll','roll'],['俯仰','pitch','pitch'],['航向','yaw','heading']].map(([title,key,estimate])=>
+    [`${title}对照`,[134,`hil_truth_${key}_deg`,'模型真值','°'],[3,`${estimate}_deg`,'飞控估计','°']]),
+  ...[['北向','n'],['东向','e']].map(([title,key])=>
+    [`${title}对照`,[134,`hil_truth_${key}_m`,'模型真值','m'],[8,`rel_${key}_m`,'飞控估计','m']]),
+  ['虚拟输出',...[1,2,3,4].map(i=>[134,`hil_out${i}_pct`,`OUT ${i}`,'%'])],
+  ['转速响应',[134,'hil_rotor1_pct','转子 1','%'],[134,'hil_rotor2_pct','转子 2','%']],
+);
+const isHeading=key=>key==='heading_deg'||key==='hil_truth_yaw_deg';
 const spans=[5,10,20,30,60,120];
 const colors={dark:['#56dacf','#90b6ff','#ffbd69','#e9a0e4','#b3e578'],light:['#006e65','#254fc2','#ab5100','#982b86','#496d14']};
 const finite=Number.isFinite;
@@ -69,14 +81,14 @@ function drawSeries(c,field,heading,toX,toY,color,scale){
 }
 
 export function mountFlight(el,ctx,advanced){
-  let group=0,span=10,split=false;
+  let group=0,span=10,split=false,hilMode=null,normalGroup=0;
   try{
     const stored=JSON.parse(localStorage.getItem(preference));
-    if(Number.isInteger(stored?.group)&&presets[stored.group])group=stored.group;
+    if(Number.isInteger(stored?.group)&&presets[stored.group]&&stored.group<firstHil)group=stored.group;
     if(finite(stored?.span))span=clampSpan(stored.span);
     split=stored?.split===true;
   }catch{/* 存储不可用时保留当前窗口的设置。 */}
-  function save(){try{localStorage.setItem(preference,JSON.stringify({group,span,split}));}catch{/* 仅本页 */}}
+  function save(){try{localStorage.setItem(preference,JSON.stringify({group:hilMode?normalGroup:group,span,split}));}catch{/* 仅本页 */}}
   el.innerHTML=`<section class="flight-trend">
     <div class="flight-bar">
       <select aria-label="飞行数据组" data-group>${presets.map(([name],i)=>`<option value="${i}">${name}</option>`).join('')}</select>
@@ -169,13 +181,21 @@ export function mountFlight(el,ctx,advanced){
   function ingest(){
     const {status:s,tele,tickTs,ages}=ctx.state;if(!s||!finite(tickTs))return;
     replay=!!s.replay?.on;
+    const hil=!!(s.hil || s.replay?.hil);
+    if(hilMode!==hil){
+      for(let i=firstHil;i<groups.options.length;i++)groups.options[i].hidden=!hil;
+      if(hil)normalGroup=group;
+      const next=hil?firstHil:hilMode?normalGroup:group;
+      hilMode=hil;
+      if(next!==group){group=next;choose();return;}
+    }
     const stamp=tele.replay?.t_ms,t=replay?(finite(stamp)?stamp/1000:null):tickTs;
     const id=JSON.stringify([s.wave_gen,...(replay ? ['log',s.replay.id,s.replay.file] : ['live',s.port,s.protocol,s.reconnects])]);
     if(id!==source||(finite(t)&&finite(last)&&t<last)){
       cutoff=source!==null&&!replay&&s.wave_gen==null?tickTs:-Infinity;
       source=id;last=null;reset();
     }
-    mode=replay?'日志回放':String(s.protocol).toLowerCase()==='sim'?'模拟数据':'实时遥测';
+    mode=replay?'日志回放':s.hil?(s.hil.mode==='pilot'?'真遥控 HIL':'自动 HIL'):String(s.protocol).toLowerCase()==='sim'?'模拟数据':'实时遥测';
     available=!!linkHealth().telemetry&&finite(t);ended=!!s.replay?.finished;
     if(!available){plan();return;}
     last=t;
@@ -227,7 +247,7 @@ export function mountFlight(el,ctx,advanced){
       if(reference!==null){
         const a=nearest(all,reference);
         let delta=a&&p?p[1]-a[1]:null;
-        if(delta!==null&&f.key==='heading_deg')delta=((delta%360+540)%360)-180;
+        if(delta!==null&&isHeading(f.key))delta=((delta%360+540)%360)-180;
         setText(f.value,delta===null?'—':`Δ${delta>0?'+':''}${delta.toFixed(2)}`);
       }else setText(f.value,fresh?p[1].toFixed(2):'—');
       if (f.color !== palette[f.i]) { f.color = palette[f.i]; f.b.style.setProperty('--curve',f.color); }
@@ -241,7 +261,7 @@ export function mountFlight(el,ctx,advanced){
         const value=all[i][1];
         min=Math.min(min,value);max=Math.max(max,value);
       }
-      const separateHeading=f.key==='heading_deg' && (min < -30 || max > 30);
+      const separateHeading=group===0 && isHeading(f.key) && (min < -30 || max > 30);
       const k=split||separateHeading?f.key:f.unit;
       if(!lanes.has(k))lanes.set(k,[]);
       lanes.get(k).push({...f,all,start,end,min,max,p});
@@ -291,7 +311,7 @@ export function mountFlight(el,ctx,advanced){
       }
       c.save();c.beginPath();c.rect(left,y,right-left,height);c.clip();
       for(const f of lane){
-        drawSeries(c,f,f.key==='heading_deg',toX,toY,palette[f.i],(right-left)/span);
+        drawSeries(c,f,isHeading(f.key),toX,toY,palette[f.i],(right-left)/span);
         const point=cursor!==null?f.p:f.end>f.start?f.all[f.end-1]:null;
         if(point&&(cursor!==null||now-point[0]<.6)){
           c.beginPath();c.fillStyle=palette[f.i];c.arc(toX(point[0]),toY(point[1]),3.6,0,2*Math.PI);c.fill();
@@ -359,7 +379,7 @@ export function mountFlight(el,ctx,advanced){
     setText(anchor,reference===null?'设为 A':'清除 A');
     setText(tracks,split?'合并':'分轨');if (tracks.getAttribute('aria-pressed')!==String(split)) tracks.setAttribute('aria-pressed',String(split));
     setText(q('[data-feed]'),frozen?`已暂停 · ${mode}`:ended?'回放结束':!live?linkHealth().txt:!any?'等待数据':stale?`${mode} · 部分缺测`:mode);
-    setText(q('[data-time]'),reference!==null?(group===0?'B − A · 航向取最短角差':'变化量 B − A'):frozen?`距暂停点 ${(cursor-now).toFixed(2)} s`:w<380?'轻触回看':'点击或拖动回看 · 双击继续');
+    setText(q('[data-time]'),reference!==null?(fields.some(f=>isHeading(f.key))?'B − A · 航向取最短角差':'变化量 B − A'):frozen?`距暂停点 ${(cursor-now).toFixed(2)} s`:w<380?'轻触回看':'点击或拖动回看 · 双击继续');
     if (cv.dataset.source!==mode) cv.dataset.source=mode;
     if (cv.dataset.lanes!==String(laneCount)) cv.dataset.lanes=laneCount;
   }

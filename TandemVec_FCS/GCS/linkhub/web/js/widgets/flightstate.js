@@ -36,11 +36,13 @@ export default {
       // 每类帧单独判过期：过期的状态位按缺测处理（显示「—」），不把旧值当实时状态
       const fresh = (f) => (t[String(f)] && !isStale(f) ? t[String(f)] : {});
       const mode = current && replay ? sample || {} : fresh(6);
-      const att = fresh(3);
-      const alt = fresh(5);
-      const mag = fresh(2);
-      const imu = fresh(244);   // 0xF4
-      const diag = fresh(245);  // 0xF5
+      const hil = ctx.state.status?.hil || ctx.state.status?.replay?.hil;
+      const h = replay ? mode : fresh(134);
+      const att = replay ? mode : fresh(3);
+      const alt = replay ? mode : fresh(5);
+      const mag = replay ? mode : fresh(2);
+      const imu = replay ? mode : fresh(244);   // 0xF4
+      const diag = replay ? mode : fresh(245);  // 0xF5
       const staleFuncs = [6, 3, 5, 2].filter((f) => t[String(f)] && isStale(f));
       markStale(el, !replay && staleFuncs.length > 0,
         '数据过期 · ' + staleFuncs.map((f) => '0x' + f.toString(16).toUpperCase().padStart(2, '0')).join(' '));
@@ -50,23 +52,23 @@ export default {
       const modeName = replay && 'armed' in mode ? null : MODE_NAMES[fm];
       set(0, fm === undefined || fm === 255 ? '—' : (modeName ?? `#${fm}`),
         fm === undefined || fm === 0 || fm === 255 ? '' : 'ok');
-      set(1, typeof armed !== 'boolean' ? '—' : armed ? '已解锁' : '锁定',
+      set(1, typeof armed !== 'boolean' ? '—' : armed ? (hil?'虚拟解锁':'已解锁') : '锁定',
         typeof armed !== 'boolean' ? '' : armed ? 'warn' : 'ok');
       // fusion_sta 位域（固件 communication.cpp）：bit7=DETA100 在线、bit6=数据源为 DETA100、
       // 低 6 位=nav_system_initialized（0 = 融合未初始化，标黄，不能显示绿色）
-      const fs = att.fusion_sta;
+      const fs = hil && h.hil_valid!=null ? (h.hil_valid & 2 ? 1 : 0) : att.fusion_sta;
       const navInit = Number.isFinite(fs) ? (fs & 0x3f) : null;
       const srcDeta = Number.isFinite(fs) && (fs & 0x40) !== 0;
       set(2, fs === undefined ? '—'
         : navInit === 0 ? (srcDeta ? 'DETA100 · 未初始化' : '未初始化')
         : (srcDeta || att.deta100_online ? 'DETA100' : '内置 EKF'),
         fs === undefined ? '' : navInit === 0 ? 'warn' : 'ok');
-      set(3, alt.alt_sta === undefined ? '—' : `sta ${alt.alt_sta}`,
+      set(3, hil ? (Number.isFinite(alt.alt_fu_m)?'飞控融合':Number.isFinite(alt.alt_bar_m)?'模拟气压':'—') : alt.alt_sta === undefined ? '—' : `sta ${alt.alt_sta}`,
         alt.alt_sta === undefined ? '' : 'ok');
-      set(4, mag.mag_present === undefined ? '—'
+      set(4, hil ? (mag.mag_data_fresh?'模拟 · 新鲜':'—') : mag.mag_present === undefined ? '—'
         : (mag.mag_cal_valid ? (mag.mag_data_fresh ? '标定·新鲜' : '标定·陈旧') : '未标定'),
         mag.mag_present === undefined ? ''
-          : (mag.mag_cal_valid && mag.mag_data_fresh ? 'ok' : 'warn'));
+          : ((hil || mag.mag_cal_valid) && mag.mag_data_fresh ? 'ok' : 'warn'));
       set(5, mag.mag_fused_recent === undefined ? '—'
         : (mag.mag_fused_recent ? '本帧有融合' : '本帧无'),
         mag.mag_fused_recent === undefined ? '' : (mag.mag_fused_recent ? 'ok' : 'warn'));
@@ -81,7 +83,7 @@ export default {
       // 0xF4(IMU 健康)/0xF5(链路诊断) 只有诊断构建才发；实飞流里没有源帧时
       // 对应状态位直接隐藏，不拿"未上报"占位（实测 /api/functions 无 244/245）
       const hide = (i, absent) => { chips[i].style.display = absent ? 'none' : ''; };
-      hide(6, !t['244']); hide(7, !t['244']);
+      hide(6, imu.imu_rate_hz===undefined); hide(7, imu.imu_ring_drop===undefined);
       hide(8, !t['245']); hide(9, !t['245']);
     };
     const off = ctx.onTick(render);

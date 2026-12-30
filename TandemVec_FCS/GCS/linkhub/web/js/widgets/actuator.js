@@ -15,7 +15,7 @@
 import { num, esc, isStale } from '../core.js';
 import { markStale } from '../charts.js';
 
-const SRC_FUNCS = ['241', '32', '33'];   // 0xF1 / 0x20 / 0x21
+const SRC_FUNCS = ['241', '32', '33', '134'];   // 0xF1 / 0x20 / 0x21
 // 角度条满量程：起始 15°（纵列摆角 ±15°），本会话出现更大角度时按通道自动扩到实测峰值，
 // 不同机型（燃气舵等）角度量程不同也不会长期顶格。仅用于条长比例，不做校验。
 const ANGLE_REF_MIN = 15;
@@ -94,6 +94,9 @@ export default {
     function discover() {
       const t = ctx.state.tele || {};
       const out = [];
+      const hil = ctx.state.status?.replay?.hil ? t.replay : ctx.state.status?.hil ? t[134] : null;
+      if (hil) return Object.keys(hil).filter(k=>/^hil_out[1-4]_pct$/.test(k))
+        .sort().map(key=>({key,kind:'pct',label:'虚拟 OUT '+key[7]}));
       if (ctx.state.status?.replay?.on) {
         for (const [key,v] of Object.entries(t.replay || {})) {
           const kind = classify(key,v);

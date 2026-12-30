@@ -126,6 +126,7 @@ class LinkCore:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._serial_write_lock = threading.RLock()
+        self._bench_owner = None  # HIL 期间真实链路可被动接收，但不能向其透传或发调试命令。
         self._board_job = threading.Lock()
         self._board_port = None
         self.board_progress = {'phase': 'idle'}
@@ -527,7 +528,7 @@ class LinkCore:
         """
         host = str(sender[0]) if isinstance(sender, (tuple, list)) and sender else ''
         is_local = host.startswith('127.')
-        if anocom.reserved_mission_bytes(data):
+        if self._bench_owner is not None or anocom.reserved_mission_bytes(data):
             return False
         frames, consumed = anocom.extract_frames(data)
         tail = data[consumed:]
@@ -555,7 +556,7 @@ class LinkCore:
             parts = line.strip().split()
             if parts and parts[0] == 'param' and len(parts) > 1 and parts[1] in ('set', 'save', 'load', 'erase'):
                 return True
-            if parts and parts[0] in ('reset', 'hil'):
+            if parts and parts[0] in ('reset', 'hil', 'runmode'):
                 return True
         return False
 
@@ -913,6 +914,8 @@ class LinkCore:
             return str(self._recorder.path)
 
     def _check_idle(self):
+        if self._bench_owner is not None:
+            raise RuntimeError('HIL 正在独占监控源')
         if self._board_port or self.mode != 'telemetry':
             raise RuntimeError('请先退出板载读取或调试模式')
         if self._recorder is not None:
@@ -1182,6 +1185,8 @@ class LinkCore:
         return True
 
     def dbg_cmd(self, line: str) -> bool:
+        if any('runmode' in part.lower() for part in line.splitlines()) or '\x00' in line:
+            return False  # 仅本机专用流程申请复位；拒绝通用控制台或助手代发
         if self._board_port or self._mode != 'dbg' or self._dbg is None:
             return False
         self._dbg.send_cmd(line)
@@ -1336,9 +1341,24 @@ class LinkCore:
             return out
 
     # ---------- 发送 ----------
+    def reserve_for_bench(self, owner):
+        """与录放、板载下载、写串口共用互斥。保留原链路句柄及普通接收缓存。"""
+        with self._media_lock, self._serial_write_lock:
+            if (self._bench_owner is not None or self._board_port or self._recorder or
+                    self._replay is not None or self._mode != 'telemetry'):
+                raise RuntimeError('请先结束日志、回放、板载下载或诊断会话')
+            self._bench_owner = owner
+
+    def release_bench(self, owner):
+        with self._serial_write_lock:
+            if self._bench_owner is owner:
+                self._bench_owner = None
+
     def send_raw(self, data: bytes) -> int:
         """@brief 原始字节写串口（调用方保证是完整帧）"""
         with self._serial_write_lock:
+            if self._bench_owner is not None:
+                raise RuntimeError('HIL 监控期间真实串口为只读')
             if self._board_port:
                 raise RuntimeError('板载日志读取中，串口已独占')
             ser = self._ser

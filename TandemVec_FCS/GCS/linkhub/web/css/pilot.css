@@ -1,0 +1,49 @@
+/* @file pilot.css @module LinkHub/真遥控 HIL @brief 不同屏幕下的只读双杆和训练状态。 */
+body.pilot #settings{display:none}
+#pilotBar{display:flex;align-items:center;gap:8px 11px;flex-wrap:wrap;padding:9px 16px;font-size:13px;color:var(--muted)}
+#pilotBar label{gap:6px}#pilotBar input[type=checkbox],#pilotConfirm input{accent-color:var(--ice);width:18px;height:18px;margin:0}
+#pilotMessage{font-size:12px;max-width:36em;overflow-wrap:anywhere}#pilotStop:enabled{color:#ffb594;border-color:#945442;background:#3a2526}
+#pilotReplay{color:var(--ice)}#pilotConfirm{background:var(--card);color:var(--ink);border:1px solid #405971;border-radius:16px;width:min(410px,90vw);padding:24px}
+#pilotConfirm::backdrop{background:#010710ab}#pilotConfirm small{color:var(--ice);letter-spacing:.13em}
+#pilotConfirm h2{color:var(--ink);font-size:20px;margin-top:8px}#pilotConfirm p{color:#b4c6d9}#pilotConfirm label{white-space:normal;color:var(--amber);margin:18px 0 25px}
+#pilotConfirm>div{display:flex;justify-content:end;gap:10px}#pilotReadout{--mode:var(--amber);margin-top:12px;border:1px solid #314558;border-radius:11px;padding:12px;background:#0d1826}
+#pilotReadout[data-level=ready]{--mode:#66e4bc}#pilotReadout[data-level=armed]{--mode:#70d6ff}#pilotReadout[data-level=loss]{--mode:#fa887b}
+.pilot-kicker,.pilot-info{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);gap:4px;flex-wrap:wrap;align-items:center}
+#pilotSource{font:600 12px var(--mono);letter-spacing:.03em;color:var(--ice)}#pilotAge{font-variant-numeric:tabular-nums}
+#pilotGate{font-size:17px;font-weight:650;margin-top:8px;color:var(--mode)}#pilotHelp{color:#c0cfdd;font-size:12px;margin:4px 0 12px;min-height:2.9em}
+#pilotSticks,#pilotKeys,#pilotRaw{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#pilotSticks>div{text-align:center;font-size:11px;color:var(--muted)}#pilotSticks b,#pilotSticks span{display:block;font-weight:400;margin-top:3px}#pilotSticks span{font:12px var(--mono);color:var(--ink)}
+.stick-box{position:relative;margin:0 auto 6px;width:min(92%,96px);aspect-ratio:1;border-radius:24%;border:1px solid #40576d;background:linear-gradient(to right,transparent 49.4%,#354e68 49.5% 50.5%,transparent 50.6%),linear-gradient(to bottom,transparent 49.4%,#354e68 49.5% 50.5%,transparent 50.6%),#09121e}
+.stick-box:before{content:'';position:absolute;inset:12%;border-radius:50%;border:1px dashed #263e54}
+.stick-box i{position:absolute;inset:0;display:grid;place-items:center;will-change:transform}
+.stick-box i:after{content:'';width:12px;height:12px;border-radius:50%;background:#76e3ef;border:2px solid #d5faff;box-shadow:0 0 14px #2ed5ff87}
+#pilotKeys,#pilotRaw{grid-template-columns:repeat(4,minmax(0,1fr));text-align:center;gap:4px;margin:12px 0 8px}
+#pilotKeys>div{display:grid;gap:3px;border-radius:6px;padding:6px 0;background:#17283b}#pilotKeys small,#pilotRaw span{font-size:10px;color:var(--muted)}#pilotKeys b,#pilotRaw b{font:600 13px var(--mono);display:block;color:#e0eaf5}#pilotKeys [data-up=true] b{color:var(--ice)}
+#pilotChannels{margin-top:9px;font-size:12px;color:var(--muted)}#pilotChannels summary{cursor:pointer}#pilotCmd{font:11.5px var(--mono);color:var(--ice)}
+@media(min-width:931px) and (max-width:1300px){header{gap:6px;padding-inline:10px}nav button{padding-inline:6px}.brand span{display:none}#pilotBar{gap:6px;font-size:12px}#pilotBar button,#pilotBar select{padding-inline:6px}#pilotReadout{padding:9px}#pilotKeys small{font-size:9.5px}}
+@media(max-width:930px){#pilotBar{padding:9px;gap:6px}#pilotMessage{width:100%}#pilotReadout{padding:14px}#pilotKeys small{font-size:11px}body.pilot main{grid-template-rows:clamp(320px,47dvh,580px) auto 238px}body.pilot aside{grid-area:2/1}body.pilot .timeline{grid-area:3/1}}
+@media(max-width:580px){#pilotBar{font-size:12px}#pilotBar select,#pilotBar button{padding-inline:7px;font-size:12px}#pilotBar label:first-child{font-size:0;gap:0}#pilotBar input[type=number]{width:56px}#pilotMessage{order:5}#pilotBar #pilotDevice{max-width:42vw}body.pilot main{grid-template-rows:340px auto 280px}body.pilot #summary{max-width:95%}#pilotReadout{margin-top:8px}}
+
+@media(max-width:580px){
+  body:not(.embedded) nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;box-sizing:border-box}
+  body:not(.embedded) nav button{min-width:0;padding:4px 1px;min-height:36px;font-size:12px}
+  .stage .overlay{gap:4px}.overlay .badge{padding:5px 8px;font-size:12px}.stage .cameras{margin:0}
+  .stage .cameras button{padding:4px 7px;min-height:32px;font-size:12px}
+  body.pilot .stage #summary,.pilot-replay .stage #summary{max-width:94%;padding:5px 9px}
+  body.pilot .stage #summary b,.pilot-replay .stage #summary b{font-size:13px}
+}
+
+/* 单镜像台架的启动选择和当前会话分行，避免把停止注入误当成退出台架。 */
+#pilotBar{display:grid;gap:7px;min-width:0;background:var(--card);border-block:1px solid #253747}
+#pilotBar[hidden],#pilotBar [hidden]{display:none}
+.bench-controls{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;min-width:0}
+#pilotBootState{font-size:12px;color:var(--ice);font-weight:550}
+#pilotBootState[data-flight=true],#pilotSwitch:enabled,#pilotWarning{color:#ffcb8c}
+#pilotMessage{max-width:none;line-height:1.55}
+.monitor-open{color:var(--ice);font-weight:550;text-decoration:none;padding:7px 3px}
+.monitor-open:focus-visible,.monitor-open:hover{text-decoration:underline}
+#pilotConfirm{max-height:85dvh;overflow:auto;line-height:1.55;box-sizing:border-box}
+#pilotConfirm input{flex-shrink:0}
+#pilotConfirm label{display:flex;align-items:center;gap:8px}
+@media (pointer:coarse){#pilotBar :is(button,select,a,input[type=number]),#pilotConfirm button{min-height:44px;box-sizing:border-box}.monitor-open{display:flex;align-items:center}}
+@media(max-width:720px){#pilotBar{padding:9px 10px}.bench-controls{gap:6px}#pilotBar .bench-controls label:first-child{font-size:12px;gap:4px}#pilotBar #pilotDevice{max-width:38vw}#pilotConfirm{width:calc(100vw - 24px)}}

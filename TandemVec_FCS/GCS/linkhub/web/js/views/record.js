@@ -6,6 +6,6 @@ import { renderWorkbench } from '../layout.js';
 export async function render(container) {
   return renderWorkbench(container, 'record', {
     title: '记录与回放',
-    subtitle: 'CSV 录制、外部日志上传与回放。',
+    subtitle: '遥测与 HIL 录制、外部日志导入、质量检查与回放。',
   });
 }

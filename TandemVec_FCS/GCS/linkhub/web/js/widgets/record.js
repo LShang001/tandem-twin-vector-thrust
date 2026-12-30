@@ -60,6 +60,7 @@ export default {
     const speed = q('spd'), seek = q('seek'), status = q('st'), rows = q('rows');
     let files = [], selected = '', writing = '', rep = {}, rec = {};
     let alive = true, dragging = false, busy = false, version = 0, lastRequest = 0;
+    let hilSession = null;
     const eligible = name => /\.csv$/i.test(name) && name !== writing;
     const post = (name,body={}) => ctx.api('/api/record/'+name, {method:'POST',body});
     const report = error => { if (alive) ctx.toast(error.message, 'err'); };
@@ -73,7 +74,7 @@ export default {
       q('review').disabled = !eligible(selected);
       compare.disabled = !eligible(selected) || !choices.length;
       setText(q('review'), compare.value ? '双记录复盘' : '空间复盘');
-      act('replay').disabled = busy || !selected || !!writing;
+      act('replay').disabled = !!hilSession || busy || !selected || !!writing;
       act('quality').disabled = !/\.ulg$/i.test(selected) || selected === writing;
       act('pi').disabled = !selected || selected === writing;
     }
@@ -90,7 +91,8 @@ export default {
           <input type="radio" name="rec-pick" value="${safe}" aria-label="选择 ${safe}" ${selected === name ? 'checked' : ''}>
           <span class="rec-ext" data-ext="${esc(type)}">${esc(type)}</span>
           <span class="rec-file"><b title="${safe}">${safe}</b><small>${info} · ${bytes(size || 0)}</small></span>
-          </label><button class="mini" data-play="${safe}" ${writing ? 'disabled' : ''}>回放</button>
+          </label><button class="mini" data-play="${safe}" ${writing || hilSession ? 'disabled' : ''}>回放</button>
+          ${!active && /^pilot-\d{8}-\d{6}-[a-f0-9]{16}\.csv$/.test(name) ? `<button class="mini" data-pilot="${safe}">三维</button>` : ''}
           ${active ? '' : `<a class="mini" href="/download/${encodeURIComponent(name)}" download>下载</a>`}</div>`;
       }).join('');
       put(rows, list || `<div class="hint">${files.length ? '没有匹配的记录' : '开始录制遥测，或导入已有的 ULog、CSV、tlog 文件。'}</div>`);
@@ -101,7 +103,8 @@ export default {
       seek.style.setProperty('--progress', (rep.duration_ms ? value/rep.duration_ms*100 : 0) + '%');
     }
     function sync(state, playback) {
-      const old = writing, current = rep.id;
+      const old = writing, current = rep.id, lastHil = hilSession;
+      hilSession = ctx.state.status?.hil?.session || null;
       const changed = current !== playback.id || rep.finished !== playback.finished || rep.paused !== playback.paused;
       rec = state; rep = playback;
       writing = rec.on ? basename(rec.file) : '';
@@ -114,14 +117,16 @@ export default {
       act('rec').hidden = !!writing;
       act('rec').disabled = busy || !!rep.on || !ctx.state.status?.running;
       act('stop').disabled = busy;
-      act('board').disabled = !!(writing || rep.on);
+      act('board').disabled = !!(hilSession || writing || rep.on);
+      if (hilSession && format.value === 'tlog') format.value = 'ulg';
+      format.querySelector('option[value=ulg]').textContent = hilSession ? 'HIL 板时 ULog' : '逐帧 ULog';
       q('capture').hidden = !!rep.on;
       q('player').hidden = !rep.on || !rep.id;
       const saved = rec.last;
       const error = rec.error || saved?.error || rep.error;
       const missing = rep.complete === 0 ? ' · 部分记录' : '';
       const skipped = rep.skipped ? ` · ${rep.skipped} 行时标无效` : '';
-      let label = ctx.state.status?.running ? '遥测就绪' : '离线 · 可回放本地记录';
+      let label = hilSession ? 'HIL 原频 CSV 自动保存，可另录板时 ULog。结束仿真后可回放。' : ctx.state.status?.running ? '遥测就绪' : '离线 · 可回放本地记录';
       if (saved?.file) label = `已保存 ${basename(saved.file)} · ${saved.written} 条 · ${bytes(saved.bytes)} · 丢弃 ${saved.dropped}`;
       if (writing) label = `录制中 ${writing} · ${time(rec.seconds*1000).slice(0,-4)} · ${rec.written} 条 · ${bytes(rec.bytes)} · 丢弃 ${rec.dropped}`;
       if (rep.on) label = missing || skipped ? replayLabel(rep) + missing + skipped : '';
@@ -144,8 +149,8 @@ export default {
         act('prev').disabled = rep.index <= 1 || busy;
         act('next').disabled = rep.finished || busy;
       }
-      if (old !== writing || changed) renderFiles();
-      act('replay').disabled = busy || !selected || !!writing;
+      if (old !== writing || changed || lastHil !== hilSession) renderFiles();
+      act('replay').disabled = !!hilSession || busy || !selected || !!writing;
     }
     async function refresh() {
       const token = ++version;
@@ -200,6 +205,8 @@ export default {
     });
     el.addEventListener('click', async ev => {
       const action = ev.target.closest('[data-act]')?.dataset.act;
+      const pilot = ev.target.closest('[data-pilot]')?.dataset.pilot;
+      if (pilot) return openExternal(new URL('/twin.html?pilotRecord='+encodeURIComponent(pilot),location.href).href);
       const play = ev.target.closest('[data-play]');
       if ((!action && !play) || busy) return;
       if (action === 'import') return q('up').click();
@@ -261,7 +268,7 @@ export default {
     const off = ctx.onTick(() => {
       const state = ctx.state.status;
       if (!state || busy) return;
-      const changed = !!state.record?.on !== !!rec.on || state.replay?.id !== rep.id;
+      const changed = !!state.record?.on !== !!rec.on || state.replay?.id !== rep.id || (state.hil?.session || null)!==hilSession;
       sync(state.record || {},state.replay || {});
       if (changed && performance.now()-lastRequest>500) { lastRequest=performance.now(); refresh(); }
     });

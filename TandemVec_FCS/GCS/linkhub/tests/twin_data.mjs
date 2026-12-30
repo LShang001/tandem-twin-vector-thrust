@@ -51,3 +51,20 @@ test('同源 RK4 物理场景可复现，载荷只在本次生效',async()=>{
   const transfer=await simulate({scenario:'transfer'},core);
   assert.ok(transfer.some(f=>Math.abs(f.truth.p[1])>1));
 });
+
+
+test('HIL 实时和回放使用板时，禁止把模型真值灌给未初始化的飞控估计',()=>{
+  const hil={hil_time_ms:1550,hil_valid:46,hil_truth_n_m:1,hil_truth_e_m:2,hil_truth_h_m:3,
+    hil_truth_roll_deg:4,hil_truth_pitch_deg:5,hil_truth_yaw_deg:6,hil_rotor1_pct:70,hil_rotor2_pct:72};
+  const live={...tick,status:{...tick.status,hil:{mode:'pilot',session:'alpha'}},
+    ages:{...tick.ages,134:4},telemetry:{...tick.telemetry,134:hil}};
+  const a=telemetry(live,'tandem');
+  assert.equal(a.frame.vehicle,'coaxial');assert.equal(a.frame.t,1.55);
+  assert.deepEqual(a.frame.truth.p,[1,2,-3]);assert.deepEqual(a.frame.estimate.p,[15,12,-34]);
+  assert.equal(a.frame.act.motor1_pct,70);assert.ok(a.session.includes('alpha'));
+  const old={...tick,status:{replay:{on:true,hil:'pilot',id:'history'}},
+    telemetry:{...tick.telemetry,replay:{...hil,t_ms:200,hil_valid:32}}};
+  const b=telemetry(old,'tandem');
+  assert.equal(b.frame.estimate,null);assert.equal(b.frame.t,1.55);
+  assert.deepEqual(b.frame.truth.rpy,[4,5,6]);assert.notEqual(a.session,b.session);
+});
