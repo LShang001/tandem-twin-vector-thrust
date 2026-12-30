@@ -28,6 +28,8 @@ py -3.12 tools/check-cppcheck.py      # 仅改固件源码时跑，约 35 s，�
 - 改代码先跑快档；行为可能变化（包括共享默认值、控制分配、估计）再跑 `--include-host`。改 SIL 公共代码必须跑 `--include-sil`，覆盖全部三套跑批机型。仅文档改动至少跑 `git diff --check` 和受影响的文档守卫。
 - 改仿真参数后运行 `py -3.12 tools/sync-params.py`；站点 Markdown 改动后运行 `py -3.12 tools/build-docs.py` 同步产物。仿真、论文、地面站与固件直调的专用入口见 [项目地图](docs/PROJECT-MAP.md)，硬件操作另见 [固件规则](TandemVec_FCS/AGENTS.md)。
 
+项目级自动改进使用 [RSI 实验工具](tools/rsi_lab/README.md)。按目标冻结测量、回归和留出用例，在独立 Git 副本内迭代，分开报告实验是否完成与补丁是否胜出。
+
 ## 修改边界
 
 - 仿真参数的正本是 [aircraft-model.json](models/aircraft-model.json)，文档引用其中的参数值时明确标注来源；固件控制参数以 [FlightCtrlParams.h](TandemVec_FCS/include/FlightCtrlParams.h) 为准。未经标定的仿真参数不外推实机。
