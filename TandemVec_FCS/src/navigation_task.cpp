@@ -35,6 +35,7 @@
 // 导航分段统计运行时开关（2026-12-05）：默认关闭，飞行零开销；
 // DBG `prof nav on` / `navprof` 命令按需开启。
 volatile bool g_navProfEnabled = false;
+static constexpr double kGeoDegPerRad = 180.0 / 3.14159265358979323846;
 
 #ifdef BFS_NAV_PROFILE
 #include <stdint.h>
@@ -47,6 +48,7 @@ void recordNavProfileStage(uint8_t stage, uint32_t elapsed_us);
 
 #include "sensor_imu.h"
 #include "navigation_task.h"
+#include "s05_link.h"
 #include "math_utils.h"
 #include "QuaternionMath.h"
 #include "imu_odr_config.h"   // IMU 采样率唯一真源（健康判据的期望速率由它派生）
@@ -516,7 +518,7 @@ static bool gnssEpochQualifiesForDowngrade(const bfs::UbxEpoch &epoch)
  *          输出：EKF 位置/速度、`relative_*`、导航原点。
  *          不变量：只改位置/速度与原点，姿态与 IMU 零偏保持连续。
  * @param[in] gnss_vel_ned      本帧 GNSS 速度 [m/s]（NED）
- * @param[in] gnss_lla          本帧 GNSS 位置（WGS84 弧度 + 椭球高 m）
+ * @param[in] gnss_lla          已归算到 IMU 的 GNSS 位置（WGS84 弧度 + 椭球高 m）
  * @param[in] measurement_age_s 量测年龄 [s]，用于把位置外推到当前时刻
  * @note 无 GNSS 假原点启动后的“首次真实锚定”专用；普通帧走残差门控更新。
  * @see `InsGnssShouldReanchor()`、`setNavigationOriginFromLlaRad()`
@@ -585,7 +587,8 @@ static void reanchorNavigationToGnss(const Eigen::Vector3f &gnss_vel_ned,
  */
 static bool applyDowngradedGnssUpdate(const bfs::UbxEpoch &epoch,
                                       float dt_s,
-                                      float measurement_age_s)
+                                      float measurement_age_s,
+                                      const bfs::GnssLeverOffset *lever)
 {
   const Eigen::Vector3f gnss_vel_ned(epoch.north_vel_mps,
                                      epoch.east_vel_mps,
@@ -605,8 +608,8 @@ static bool applyDowngradedGnssUpdate(const bfs::UbxEpoch &epoch,
       epoch.lat_rad, epoch.lon_rad, static_cast<double>(epoch.alt_wgs84_m));
 
   const bfs::MeasurementUpdateResult result =
-      nav_ekf.MeasurementUpdateDetailed(gnss_vel_ned, gnss_lla_rad,
-                                        dt_s, measurement_age_s);
+      nav_ekf.MeasurementUpdateAtImu(gnss_vel_ned, gnss_lla_rad,
+                                        dt_s, measurement_age_s, true, lever);
   gnss_status.last_test_ratio = result.test_ratio;
   gnss_status.fix3d_count++;  // 降级帧也是有效 3D fix
   aid_tracker.RecordAttempt(bfs::AidSource::Gnss, result);
@@ -748,8 +751,10 @@ void setNavigationOriginFromLlaRad(const double lat_rad, const double lon_rad, c
 {
   origin_lat_rad = lat_rad;
   origin_lon_rad = lon_rad;
-  origin_lat_deg = lat_rad * RAD_TO_DEG;
-  origin_lon_deg = lon_rad * RAD_TO_DEG;
+  // @formula deg = rad × 180/π。@ref MOD-002 §0。Arduino 的 RAD_TO_DEG 可能是 float，
+  // 绝对坐标在 113° 附近会平移约 13 cm，不能在写入双精度原点前损失有效位。
+  origin_lat_deg = lat_rad * kGeoDegPerRad;
+  origin_lon_deg = lon_rad * kGeoDegPerRad;
   origin_alt_m = alt_m;
 }
 
@@ -2179,8 +2184,10 @@ void handleNavigationSystem()
   gnss_status.parser_nav_eoe_count = ubx.nav_eoe_count();
   gnss_status.tow_mismatch_count = ubx.tow_mismatch_count();
 
-  bfs::UbxEpoch gnss_epoch;
-  const bool has_gnss_epoch = popNavigationGnssEpoch(gnss_epoch);
+  // 串口和 S05 扩展保留天线原始观测。供 EKF、航向、静止门和重锚的副本只修正一次。
+  bfs::UbxEpoch antenna_epoch;
+  const bool has_gnss_epoch = popNavigationGnssEpoch(antenna_epoch);
+  bfs::UbxEpoch gnss_epoch = antenna_epoch;
 #ifdef FW_SIL_REAL_NAV
   g_sil_nav_debug_gnss_epoch = has_gnss_epoch;
 #endif
@@ -2361,7 +2368,26 @@ void handleNavigationSystem()
   }
 
   const bool gnss_data_fresh_for_nav = isGnssDataFreshForNav();
-  const bool gnss_quality_ok = has_gnss_epoch && gnssEpochPassesFullQuality(gnss_epoch);
+  bfs::GnssLeverOffset lever_offset;
+  bool lever_ready = true;
+  if (has_gnss_epoch && nav_system_initialized && nav_ekf.has_gnss_lever()) {
+    Eigen::Vector3d imu_lla(antenna_epoch.lat_rad, antenna_epoch.lon_rad, antenna_epoch.alt_wgs84_m);
+    Eigen::Vector3f imu_vel(antenna_epoch.north_vel_mps, antenna_epoch.east_vel_mps, antenna_epoch.down_vel_mps);
+    // 本段在 TimeUpdate 之前，姿态历史止于上一拍。对准观测所在的时刻再做速度外推。
+    // @formula age_history = max(0, age_gnss − Δt_nav)。@ref S05-机载制导协议 §4、MOD-002 §0
+    const float age = std::max(0.f, gnss_measurement_age_s - nav_update_dt_s);
+    lever_ready = gnss_time_mapping_valid && std::isfinite(gnss_measurement_age_s) &&
+                  gnss_measurement_age_s >= 0.f && nav_ekf.AntennaToImu(imu_vel, imu_lla, age, &lever_offset);
+    if (lever_ready) {
+      gnss_epoch.lat_rad = imu_lla.x(); gnss_epoch.lon_rad = imu_lla.y();
+      gnss_epoch.lat_deg = imu_lla.x() * kGeoDegPerRad; gnss_epoch.lon_deg = imu_lla.y() * kGeoDegPerRad;
+      gnss_epoch.alt_wgs84_m = static_cast<float>(imu_lla.z());
+      gnss_epoch.north_vel_mps = imu_vel.x(); gnss_epoch.east_vel_mps = imu_vel.y();
+      gnss_epoch.down_vel_mps = imu_vel.z();
+    }
+  }
+  const auto *lever = nav_system_initialized && nav_ekf.has_gnss_lever() ? &lever_offset : nullptr;
+  const bool gnss_quality_ok = has_gnss_epoch && lever_ready && gnssEpochPassesFullQuality(gnss_epoch);
 #if BFS_NAVIGATION_GNSS_HACC_GATE
   // hAcc 门控：位置精度差于阈值时不再按“全质量”融合，改走降级路径。
   const bool hacc_gate_for_nav =
@@ -2379,7 +2405,7 @@ void handleNavigationSystem()
        gnss_epoch.vert_acc_m <= GNSS_INIT_MAX_V_ACC_M) &&
       (gnss_epoch.spd_acc_mps <= 0.0f ||
        gnss_epoch.spd_acc_mps <= GNSS_INIT_MAX_S_ACC_MPS);
-  const bool gnss_downgrade_quality_for_nav = has_gnss_epoch && !gnss_full_quality_for_nav && gnssEpochQualifiesForDowngrade(gnss_epoch);
+  const bool gnss_downgrade_quality_for_nav = has_gnss_epoch && lever_ready && !gnss_full_quality_for_nav && gnssEpochQualifiesForDowngrade(gnss_epoch);
   bool gnss_instant_valid_for_nav = gnss_full_quality_for_nav;
 
   // 慢漂移/欺骗一致性：只在完整质量 epoch 上做窗口检验；Suspect 时把
@@ -2461,6 +2487,8 @@ void handleNavigationSystem()
     s_gnss_imu_dv_accum.setZero();
   }
 
+  // 复制已出队、判过时间与质量的同一历元，绝不额外 PopEpoch 或让物理数据跨进 HIL。
+  if (has_gnss_epoch) s05::observe(antenna_epoch,gnss_instant_valid_for_nav);
   if (gnss_instant_valid_for_nav || gnss_downgrade_quality_for_nav)
   {
     gnss_status.has_last_tow = true;
@@ -2641,17 +2669,23 @@ void handleNavigationSystem()
         init_gyro_radps = prelaunch_align.gyro_mean_body;
       }
 #endif
+#ifdef BFS_UNIFIED_RUN_MODE
+      s05::setLever();
+#else
+      nav_ekf.gnss_lever_arm_body_m(
+          Eigen::Vector3f(kFlightCtrlParams.gnss_lever_x_m,
+                          kFlightCtrlParams.gnss_lever_y_m,
+                          kFlightCtrlParams.gnss_lever_z_m));
+#endif
       nav_ekf.Initialize(init_accel_mps2, init_gyro_radps, mag_ut, init_vel_ned,
-                         init_lla, mag_init_yaw_offset);
+                         init_lla, mag_init_yaw_offset, gps_available);
+      // 初始参考点与后续解锁取点都用 IMU，伪原点和零杆臂保持原位。
+      if (gps_available && nav_ekf.has_gnss_lever()) init_lla = nav_ekf.lla_rad_m();
       // IMU 合理值门限随量程缩放（默认 8 g/2000 dps 与旧 120/40 等价）；
       // 否则换 16/32 g 量程后 >12.2 g 的合法样本会被 TimeUpdate 丢弃。
       nav_ekf.set_imu_plausibility_limits(
           bfs::kIcm42688AccelRangeMps2 * 1.6f,
           bfs::kIcm42688GyroRangeRadps * 1.2f);
-      nav_ekf.gnss_lever_arm_body_m(
-          Eigen::Vector3f(kFlightCtrlParams.gnss_lever_x_m,
-                          kFlightCtrlParams.gnss_lever_y_m,
-                          kFlightCtrlParams.gnss_lever_z_m));
       mag_status.init_source = mag_real_for_init ? 1U : 0U;
 
       nav_system_initialized = true;
@@ -3764,9 +3798,9 @@ void handleNavigationSystem()
         // ──────────────────────────────────────────────────────────────
         const uint32_t _gnss_start_us = micros();
         const bfs::MeasurementUpdateResult result =
-            nav_ekf.MeasurementUpdateDetailed(meas_vel_ned, meas_lla,
-                                              nav_update_dt_s,
-                                              gnss_measurement_age_s);
+            nav_ekf.MeasurementUpdateAtImu(meas_vel_ned, meas_lla,
+                                              nav_update_dt_s, gnss_measurement_age_s,
+                                              true, lever, is_static_confirmed);
         const uint32_t _gnss_us = micros() - _gnss_start_us;
         if (_gnss_us > g_nav_prof_gnss_max_us) { g_nav_prof_gnss_max_us = _gnss_us; }
         gnss_status.last_test_ratio = result.test_ratio;
@@ -3789,7 +3823,7 @@ void handleNavigationSystem()
       // 边缘 GNSS 解只融合速度，位置噪声放大为近似关闭，避免弱位置观测拉偏原点。
       gnss_status.downgrade_count++;
       applyDowngradedGnssUpdate(gnss_epoch, nav_update_dt_s,
-                                gnss_measurement_age_s);
+                                gnss_measurement_age_s, lever);
     }
 
     // consider 只对本次 GNSS 更新生效；下一帧若相位不满足，恢复原行为。

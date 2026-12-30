@@ -27,6 +27,10 @@ CXXFLAGS="-std=c++17 -O0 -g -DTANDEMVEC_FIRMWARE -DBFS_REAL_UBX -DFW_SIL_REAL_IM
  -Wno-address-of-packed-member -Wno-psabi \
  -DEIGEN_DONT_VECTORIZE -DEIGEN_DONT_PARALLELIZE \
  -DBFS_TASK_FRACTIONAL_INTERVALS -DBFS_DISABLE_IWDG -Itest_host/fw_sil"
+# 与完整主循环使用同一 MinGW 位域布局及大对象格式，否则 CRSF 和 EKF 编译失败。
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) CXXFLAGS="$CXXFLAGS -g0 -mno-ms-bitfields -Wa,-mbig-obj" ;;
+esac
 export CXXFLAGS
 
 echo "== 编译遥测帧验证（增量）=="

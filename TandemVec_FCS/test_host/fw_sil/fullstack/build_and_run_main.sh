@@ -31,13 +31,18 @@ case "$(uname -s)" in
 esac
 
 case "${1:-}" in
-  --pilot-hil)
+  --pilot-hil|--s05)
     # 专门构建双串口宿主桥。由 tools/hil/check_pilot_loop.py 驱动，不能在真板上注入遥控。
     export OBJ_NAME=fs_pilot
     CXXFLAGS="$CXXFLAGS -g0 -DBFS_COAXIAL_VTVL -DBFS_DBG_USB_SERIAL8 -DBFS_LINKHUB_MISSION -DBFS_UNIFIED_RUN_MODE"
+    if [ "$1" = --s05 ]; then
+      # 和共轴统一镜像相同的量测外推、GNSS 标称延迟及协方差精度，避免只测宿主整状态回放。
+      export OBJ_NAME=fs_s05
+      CXXFLAGS="$CXXFLAGS -DBFS_NAVIGATION_EMBEDDED_DISABLE_GNSS_DELAY_REPLAY=1 -DBFS_NAVIGATION_GNSS_MEAS_EXTRAPOLATE=1 -DBFS_NAVIGATION_GNSS_DELAY_S=0.12f -DBFS_NAVIGATION_EMBEDDED_FLOAT_COVARIANCE=1"
+    fi
     ;;
   "") ;;
-  *) echo "Usage: $0 [--pilot-hil]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--pilot-hil|--s05]" >&2; exit 2 ;;
 esac
 OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh "$OBJ_NAME" \
   src/main.cpp \
@@ -84,7 +89,7 @@ OUTPUT=$(bash test_host/fw_sil/fullstack/build_incremental.sh "$OBJ_NAME" \
   test_host/fw_sil/fullstack/fs_peripheral_stubs.cpp \
   test_host/fw_sil/fullstack/fs_main_main.cpp)
 
-if [ "$OBJ_NAME" = fs_pilot ]; then
+if [ "$OBJ_NAME" = fs_pilot ] || [ "$OBJ_NAME" = fs_s05 ]; then
   echo "$OUTPUT"
   exit 0
 fi

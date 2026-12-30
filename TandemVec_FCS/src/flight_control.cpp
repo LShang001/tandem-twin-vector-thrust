@@ -47,6 +47,7 @@
 #endif
 #include "PilotHil.h"
 #ifdef BFS_UNIFIED_RUN_MODE
+#include "s05_link.h"
 #include "FlyingRcIna226.h"
 #include "rc_position.h"
 #endif
@@ -323,6 +324,13 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
   // 轨迹规划模式: 模式通道 > 1750 (高档) 且点火开关开启
   // 这意味着只有在制导模式档位且点火开关打开时，才允许接收上位机轨迹规划指令
   // 真遥控台架不接受伴随机或地面制导，高档保持定点。飞行及自动 HIL 保留原有选择。
+#ifdef BFS_UNIFIED_RUN_MODE
+  // S05 的 CH6 不驱动 PE6。保留 CH7 定点区间给独立 CH10 任务授权。
+  if (s05::selected()) {
+    s05::session().filtered=inputs.is_ignition_enabled;
+    inputs.is_ignition_enabled=false;
+  }
+#endif
   trajectoryPlanningStarted = !run_mode::pilot() && inputs.mode_channel_val > 1750 && inputs.is_ignition_enabled;
 
   // ========================================================================
@@ -523,7 +531,23 @@ ControlMode determine_control_mode(const ControlInputs_t &inputs)
 {
   ControlMode mode = getControlMode(inputs.mode_channel_val); // getControlMode内部已处理未解锁情况
 
-  // GUIDED 模式的超时故障保护
+#ifdef BFS_UNIFIED_RUN_MODE
+  if (s05::selected()) {
+    auto &s=s05::session();
+    const bool ready=mode==AUTO_POSITION && inputs.is_unlocked && !inputs.is_manual_tvc &&
+        inputs.attitude_mode==ATTITUDE_MODE && s05::physicalReady() && s05::navigationReady() &&
+        s05::leverApplied();
+    // 请求未获首帧确认及断流后留在定点。航向与定位降级仍由下面的公共门控处理。
+    if (s.control(millis(),ready,raw_rc_values[5]>1500,s.filtered,GUIDANCE_CMD_TIMEOUT_MS)) {
+      trajectoryPlanningStarted=true;
+      mode=GUIDED;
+    } else {
+      guidance_accel_U_cmd=guidance_accel_E_cmd=guidance_accel_N_cmd=0.f;
+      new_guidance_command_received=false;
+    }
+  } else
+#endif
+  // MAVLink 的超时回退行为不变。
   if (mode == GUIDED && (millis() - last_guidance_command_millis > GUIDANCE_CMD_TIMEOUT_MS))
   {
     mode = MANUAL; // 超时则强制切换到手动模式
@@ -3483,6 +3507,13 @@ void runGNCExecutive()
       g_hil_mode && g_hil_last_imu_ms && g_hil_last_baro_ms &&
       millis()-g_hil_last_imu_ms<=hil_link::kImuTimeoutMs &&
       millis()-g_hil_last_baro_ms<=hil_link::kBaroTimeoutMs : run_mode::outputs() && !g_hil_mode;
+  bool taskPermission=controller_inputs.is_ignition_enabled;
+#ifdef BFS_UNIFIED_RUN_MODE
+  if (s05::selected()) {
+    // 两个入口的 CH7 区间互斥。切出制导后仍须满足任务控制器的 CH10 低→高边沿。
+    taskPermission=s05::session().filtered && raw_rc_values[6]>=1650 && raw_rc_values[6]<=1750;
+  }
+#endif
   const bool validHome=mission::launchSite().observe(
       {origin_lat_rad,origin_lon_rad,origin_alt_m,external},
       g_is_unlocked && nav_system_initialized && nav_has_real_gnss_anchor && is_origin_lla_set &&
@@ -3492,7 +3523,7 @@ void runGNCExecutive()
       {float(INS_GNSS_Packet.velocity_north), float(INS_GNSS_Packet.velocity_east),
        float(InsVerticalVelocityUpFromNedDown(INS_GNSS_Packet.velocity_down))},
       raw_rc_values[9],
-      isLinkUp && !failsafe_in_flight && allowedSource && g_is_unlocked && controller_inputs.is_ignition_enabled &&
+      isLinkUp && !failsafe_in_flight && allowedSource && g_is_unlocked && taskPermission &&
           raw_rc_values[4]>1500 && raw_rc_values[5]>1500 && !controller_inputs.is_manual_tvc,
       centered(raw_rc_values[0]) && centered(raw_rc_values[1]) && centered(raw_rc_values[2]) && centered(raw_rc_values[3]),
       current_mode==AUTO_POSITION && controller_inputs.attitude_mode==ATTITUDE_MODE,

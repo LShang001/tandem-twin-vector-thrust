@@ -525,7 +525,7 @@ void setup()
   BFS_ADD_TASK(sendElrsGpsData, 100.0f, "ElrsGps");              // ELRS GNSS 回传 (10Hz, 无定位 1Hz) - 遥控器地图
   BFS_ADD_TASK(sendElrsTempData, 1000.0f, "ElrsTemp");           // ELRS 温度回传 (1Hz, 3 字节净荷)
   BFS_ADD_TASK(updateBatteryMonitor, 100.0f, "BattMon");          // 电池电压采样 (10Hz) - ADC_BATT PC5
-  BFS_ADD_TASK(sendPositionVelocityData, 10.0f, "PosVelTx");    // 上位机数据发送 (100Hz, 10ms) - 18 字段 74B 制导机链路
+  BFS_ADD_TASK(sendPositionVelocityData, 10.0f, "PosVelTx");    // 上位机数据发送 (100Hz, 10ms) - S05 或 MAVLink
   // addTask(handleMavlink, 5.0f);          // MAVLink 遥测 (200Hz, 5ms) - Mission Planner/QGC (与 AnoCom 二选一)
   BFS_ADD_TASK(handleStatusLedTask, 10.0f, "StatusLed");        // LED 状态指示 (100Hz, 10ms) - 呼吸灯/闪烁
   // 板载记录仅在 DataLog 中入队，写入状态机在主循环空隙推进。

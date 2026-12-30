@@ -239,11 +239,8 @@ extern Uart Serial3; // USART3: 黑匣子数据记录 (高速)
 extern Uart Serial4; // UART4:  DETA100 IMU/GNSS模块
 extern Uart Serial5; // UART5:  上位机轨迹规划接口
 
-// ★ 2026-11-07 Serial5 机载电脑链路协议选择：
-//   0 = 私有协议（74 B 下行 / 14 B 上行，现有默认，回退用）
-//   1 = MAVLink v2（LOCAL_POSITION_NED + ATTITUDE 下行，
-//       SET_POSITION_TARGET_LOCAL_NED 上行，只开加速度位）
-//   运行期用 DBG `onboard mavlink|private` 切换，不重烧固件。
+// Serial5：2=S05（默认，98 B 状态 + 96 B 扩展），1=MAVLink v2。0 已退役。
+// S05 控制只在共轴统一镜像正常飞行时可授权，其余构型仅发布 S05 遥测。
 extern uint8_t g_onboard_link_proto;
 extern Uart Serial6; // USART6: AnoCom地面站通信
 extern Uart Serial7; // UART7:  光流传感器接口
@@ -804,7 +801,7 @@ extern float guidance_accel_U_cmd;
 extern uint32_t g_guidance_rx_frames;   // 合法 14B 帧累计
 extern uint32_t g_guidance_rx_bad;      // 安全门拒绝的帧累计
 extern uint32_t g_guidance_rx_last_ms;  // 最近合法帧时刻
-extern uint32_t g_posvel_tx_skipped;    // 74B 下行因 TX 缓冲不足跳过次数
+extern uint32_t g_posvel_tx_skipped;    // S05 下行因 TX 缓冲不足跳过次数
 
 // 机载链路 MAVLink 模式专用统计（DBG health 用；不参与控制）
 // 与上面三组私有帧统计并存：同一个 Serial5，按 g_onboard_link_proto 二选一发送。

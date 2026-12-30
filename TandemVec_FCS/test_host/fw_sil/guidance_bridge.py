@@ -3,7 +3,7 @@
 """@file    guidance_bridge.py
 @module  测试/宿主机
 @brief   制导算法（SOCP 轨迹规划 + 跟踪）与飞控 SIL 的 UDP 联合仿真桥
-@details 状态上行 0xAA + 18×float + 0x55（74 B：auto/fire/t/pn/pe/pu/vn/ve/vu/
+@details 状态上行 0xAA + 18×float + 3×double + 0x55（98 B：auto/fire/t/pn/pe/pu/vn/ve/vu/
          roll/pitch/yaw/gx/gy/gz/acc_u/acc_e/acc_n），指令下行 0xAA + 3×float(U,E,N)
          + 0x55（14 B），与飞控 Serial5 私有帧一致；t≥tf 后把前馈归零只留 PD，
          避免 kp·Δr=a_ff 的假平衡。CSV 供 check_socp_joint.py 判定。
@@ -11,7 +11,7 @@
 @units   m、m/s、deg、s
 
 协议（与飞控 Serial5 私有帧一致）：
-  状态上行（SIL → 本脚本）：0xAA + 18×float + 0x55（74 B）
+  状态上行（SIL → 本脚本）：0xAA + 18×float + 3×double + 0x55（98 B）
       [0]auto [1]fire [2]t [3]pn [4]pe [5]pu(Up+) [6]vn [7]ve [8]vu
       [9]roll [10]pitch [11]yaw [12]gx [13]gy [14]gz [15]acc_u [16]acc_e [17]acc_n
   指令下行（本脚本 → SIL）：0xAA + 3×float(U,E,N) + 0x55（14 B）
@@ -99,9 +99,9 @@ class Bridge:
             data, _ = self.sock.recvfrom(256)
         except socket.timeout:
             return None
-        if len(data) < 74 or data[0] != 0xAA or data[73] != 0x55:
+        if len(data) != 98 or data[0] != 0xAA or data[97] != 0x55:
             return None
-        f = struct.unpack("<18f", data[1:73])
+        f = struct.unpack("<18f3d", data[1:97])
         return {
             "auto": f[0], "fire": f[1], "t": f[2],
             "r": np.array([f[5], f[4], f[3]], dtype=float),   # [up, east, north]

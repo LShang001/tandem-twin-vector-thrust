@@ -18,7 +18,7 @@
   下发加速度 = (ux - GRAVITY, uy, uz)
 
 协议（与 SIL 一致）：
-  收：0xAA + 18×float + 0x55（74 B，含 [5]pu [4]pe [3]pn [8]vu [7]ve [6]vn）
+  收：0xAA + 18×float + 3×double + 0x55（98 B，含 [5]pu [4]pe [3]pn [8]vu [7]ve [6]vn）
   发：0xAA + 3×float(U,E,N) + 0x55（14 B）
 
 用法：
@@ -80,9 +80,9 @@ def main():
             data, _ = sock.recvfrom(256)
         except socket.timeout:
             continue
-        if len(data) < 74 or data[0] != 0xAA or data[73] != 0x55:
+        if len(data) != 98 or data[0] != 0xAA or data[97] != 0x55:
             continue
-        f = struct.unpack("<18f", data[1:73])
+        f = struct.unpack("<18f3d", data[1:97])
         frames += 1
 
         env_state = np.array([f[5], f[4], f[3], f[8], f[7], f[6]], dtype=np.float32)

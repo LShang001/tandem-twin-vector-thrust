@@ -165,14 +165,12 @@ void handleDataLogging();
 /**
  * @brief 上位机数据发送任务 (100Hz)
  *
- * 通过 Serial5 向制导机发送 74 字节帧（`UPLINK_18FLOAT=0` 编译回 34 字节旧帧）：
- * - 帧头 0xAA + 18个float (auto/fire/时间, 位置 N/E/U, 速度 N/E/U, 姿态(rad),
- *   角速度(rad/s), 加速度 U/E/N) + 帧尾 0x55
+ * 默认 S05，98 B 状态 + 96 B GNSS 扩展。标准 MAVLink 由地面显式选择。
  */
 void sendPositionVelocityData();
 
 /**
- * @brief 制导指令接收任务 (250Hz)
+ * @brief 制导指令接收任务 (500Hz)，S05 的 0xAB 只作回显
  *
  * 从 Serial5 接收上位机下发的 14 字节制导指令帧：
  * - 帧头 0xAA + 3个float (加速度U/E/N, m/s^2) + 帧尾 0x55

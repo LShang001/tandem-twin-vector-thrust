@@ -76,10 +76,10 @@ void primeImuRegisters()
   SPI.silEnableRegMode(true);
   SPI.silSetReg(0x75, 0x47);  // WHO_AM_I
   SPI.silSetReg(0x2D, 0x08);  // INT_STATUS.DRDY 常置位
-  // TEMP_DATA1(0x1F) 起 14 字节：温度 2B + accel XYZ + gyro XYZ（RUB 系 Y 朝上）
-  const uint8_t frame[14] = {0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00,
+  // TEMP_DATA1(0x1D) 起 14 字节。温度 2B，RUB 系加速度 Y 在 0x21，8 g 档静止为 +4096。
+  const uint8_t frame[14] = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
                              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-  for (uint8_t i = 0; i < 14; ++i) SPI.silSetReg(static_cast<uint8_t>(0x1F + i), frame[i]);
+  for (uint8_t i = 0; i < 14; ++i) SPI.silSetReg(static_cast<uint8_t>(0x1D + i), frame[i]);
 }
 
 void stepMs(uint32_t elapsed_ms)
@@ -239,10 +239,13 @@ namespace run_mode {
 static RunMode requested=RunMode::Pilot;
 RunMode hostBootTarget() {return requested;}
 }
+
+#include "fs_s05_case.h"
 // 宿主专用双串口夹具。Serial1 收独立的接收机线帧，Serial8 收与真板相同的传感器字节。
 // 不能用直接写全局通道/导航状态的捷径。仅在此进程替换时钟、SPI 和 UART。
 int main(int argc,char **argv)
 {
+  if (argc==2 && !std::strcmp(argv[1],"s05")) return s05Host();
   if (argc>1) {
     if (!std::strcmp(argv[1],"flight")) run_mode::requested=run_mode::RunMode::Flight;
     else if (!std::strcmp(argv[1],"auto")) run_mode::requested=run_mode::RunMode::Automatic;
@@ -272,7 +275,8 @@ int main(int argc,char **argv)
     Serial1.silClearTx();
     // 每批 1.25 ms，仍由真实 TIM8 调度器驱动 8 个 tick。
     for (int tick=0;tick<8;++tick) { advanceQ4(625); loop(); }
-    if (run_mode::bench() && (pinPwm || pinIgnition || run_mode::outputs() || isDatalogging)) return 6;
+    if (run_mode::bench() && (pinPwm || pinIgnition || run_mode::outputs() || isDatalogging ||
+                              Serial5.silTxLen() || g_guidance_rx_frames)) return 6;
     if (run_mode::current()!=run_mode::requested || !run_mode::boot().cleared()) return 7;
     const uint16_t header[]={uint16_t(Serial8.silTxLen()),uint16_t(g_hil_mode),uint16_t(g_is_unlocked),
                              uint16_t(Serial1.silTxLen())};

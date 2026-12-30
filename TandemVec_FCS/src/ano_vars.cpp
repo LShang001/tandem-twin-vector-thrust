@@ -23,6 +23,7 @@
  * @see     src/ano_vars.h、include/AnoVars.h、test_host/test_ano_vars.cpp
  */
 #include "ano_vars.h"
+#include "s05_link.h"
 #include "AnoComProtocol.h"
 #include "state_data.h"
 #include "accel_observer.h"      // 三轴加速度观测量
@@ -218,6 +219,18 @@ extern const AnoVarEntry kAnoVars[] = {
     // 垂直推力增益估计（GUIDED 垂直补偿用的 k̂）：上位机可据此判断当前
     // 质量/推力偏差，未来做水平前馈时也需要它。未启用估计或导航未就绪时为 1。
     ANO_VAR_FLOAT("thrust_k",         bfs::g_guided_thrust_gain),
+#ifdef BFS_UNIFIED_RUN_MODE
+    // 仅按需观察，沿用现有 0xF2 变量帧。0xAB 是上位机误差，不能加到控制量。
+    ANO_VAR_FLOAT("s05_err_u", s05::session().echo.up),
+    ANO_VAR_FLOAT("s05_err_e", s05::session().echo.east),
+    ANO_VAR_FLOAT("s05_err_n", s05::session().echo.north),
+    ANO_VAR_U32("s05_obs",    s05::session().observations),
+    ANO_VAR_U32("s05_deny",   s05::session().denied),
+    ANO_VAR_U32("s05_lost",   s05::session().timeouts),
+    ANO_VAR_U32("s05_txs",    s05::session().txStates),
+    ANO_VAR_U32("s05_txg",    s05::session().txNav),
+    ANO_VAR_U32("s05_skip",   s05::session().txSkipped),
+#endif
 };
 static_assert(sizeof(kAnoVars) / sizeof(kAnoVars[0]) <= ANO_VARS_MAX_COUNT,
               "ano_vars: 注册表超上限");

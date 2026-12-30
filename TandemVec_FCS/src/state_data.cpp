@@ -26,6 +26,7 @@
  * @see     src/state_data.h、include/FlightCtrlParams.h、src/flight_control.cpp（遥测写入点）
  */
 #include "state_data.h"
+#include "S05Protocol.h"
 #include "hil_gnss_input.h"
 #include "TandemVec_Config.h"   // 引入唯一参数源，使 initial_mass 与 P.m 保持同步
 #include "ins_gravity_aid_noise.h" // BFS_ATT_AID_MODE_DEFAULT（运动段姿态辅助模式）
@@ -43,8 +44,8 @@ Uart Serial3(PD9, PD8);  // USART3: 黑匣子数据记录 (高速) [1500000 baud
 Uart Serial4(PD0, PD1);  // UART4:  DETA100 IMU/GNSS模块 (输入) [921600 baud]
 Uart Serial5(PD2, PC12); // UART5:  上位机轨迹规划接口 [921600 baud]
 
-// 机载电脑链路协议：默认私有协议（保持既有行为），DBG `onboard` 切换
-uint8_t g_onboard_link_proto = 0;
+// UART5 默认 S05。地面可切标准 MAVLink，重启恢复 S05。
+uint8_t g_onboard_link_proto = s05::kProtocol;
 Uart Serial6(PC7, PC6);  // USART6: AnoCom地面站通信 (数传) [波特率见 state_data.h SERIAL6_BAUDRATE]
 Uart Serial7(PE7, PE8);  // UART7:  光流传感器接口 [921600 baud]
 Uart Serial8(PE0, PE1);  // UART8:  USB Type-C 调试输出 [波特率见 main.cpp BFS_DBG_UART_BAUD]

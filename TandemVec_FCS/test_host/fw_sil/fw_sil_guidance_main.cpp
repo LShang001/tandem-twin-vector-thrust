@@ -6,8 +6,8 @@
  *          输入：UDP 端口（默认 7001）收 14 B 指令帧 `0xAA + 3×float(U,E,N) + 0x55`；
  *          处理：本文件提供 6DOF 单刚体 plant（平动用四元数把推力旋到 NED）、
  *          电机一阶滞后、传感器直注与执行器解算；固件代码照常跑 200 Hz；
- *          飞控在每拍把状态打包为 74 B 帧
- *          `0xAA + 18×float(auto,fire,t,pn,pe,pu,vn,ve,vu,roll,pitch,yaw,gx,gy,gz,au,ae,an) + 0x55`
+ *          飞控在每拍把状态打包为 98 B S05 状态帧
+ *          `0xAA + 18×float(auto,fire,t,pn,pe,pu,vn,ve,vu,roll,pitch,yaw,gx,gy,gz,au,ae,an) + 3×double(局部仿真留零) + 0x55`
  *          发往 UDP 端口（默认 7002）。
  *          运行：BIN_DIR=T:/fw_sil bash test_host/fw_sil/build_and_run_guidance.sh [rx_port] [tx_port]
  * @theory  plant 侧为牛顿-欧拉刚性体；GUIDED 模式进入条件见
@@ -305,7 +305,7 @@ static bool try_recv_command(int sock, float &au, float &ae, float &an)
 {
   uint8_t buf[64];
   const int n = (int)recv(sock, (char *)buf, sizeof(buf), 0);
-  if (n < 14)
+  if (n != 14)
   {
     return false;
   }
@@ -316,10 +316,10 @@ static bool try_recv_command(int sock, float &au, float &ae, float &an)
   std::memcpy(&au, &buf[1], sizeof(float));
   std::memcpy(&ae, &buf[5], sizeof(float));
   std::memcpy(&an, &buf[9], sizeof(float));
-  return true;
+  return std::abs(au)<10.f && std::abs(ae)<10.f && std::abs(an)<10.f;
 }
 
-/** @brief 把本拍状态打包成 74 B 帧发往制导侧 */
+/** @brief 把本拍状态打包成 98 B S05 状态帧发往制导侧 */
 static void send_state(int sock, const sockaddr_in &dst, float t, const Body &b,
                        float acc_u, float acc_e, float acc_n)
 {
@@ -332,10 +332,11 @@ static void send_state(int sock, const sockaddr_in &dst, float t, const Body &b,
       roll, pitch, yaw,
       b.omega[0], b.omega[1], b.omega[2],
       acc_u, acc_e, acc_n};
-  uint8_t frame[74];
+  // 此 UDP 夹具仅模拟局部运动，原点留零。真实 GNSS 双帧与校验由 check_s05.py 走固件验证。
+  uint8_t frame[98]{};
   frame[0] = 0xAA;
   std::memcpy(&frame[1], f, sizeof(f));
-  frame[73] = 0x55;
+  frame[97] = 0x55;
   sendto(sock, (const char *)frame, sizeof(frame), 0,
          (const sockaddr *)&dst, sizeof(dst));
 }

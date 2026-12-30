@@ -36,6 +36,8 @@
 #include "sensor_imu.h"
 #include "mag_reference.h" // 站点磁偏运行时副本（DBG magdec，2026-11-07）
 #include "MAVLink.h"
+#include "s05_link.h"
+#include "S05Protocol.h"
 #include "OnboardMavProtocol.h" // 机载链帧语义纯函数层（宿主测试共用同一份判定）
 #include "crash_log.h"      // HardFault 崩溃现场（RTC 备份寄存器）
 #include "param_store.h"  // 参数 Flash 持久化（bank2 扇区 0，2026-12-05） // RC=MAVLink 时的遥测下行（ELRS 翻译白名单消息）
@@ -63,23 +65,6 @@
 #else
 #define ONBOARD_LINK_UART Serial5
 #endif
-
-// ---- Serial5 上行帧（轨迹规划/观测回传）协议开关 ----
-// ★ 必须用 `#if` 不能用 `#ifdef`：`#define UPLINK_18FLOAT 0` 时 `#ifdef` 仍为真
-//   （AGENTS.md 踩坑记录「调试开关宏陷阱」）。
-//   1 = 74 B / 18 float：RL 定点着陆制导机（含姿态/角速度/加速度回显）；
-//   0 = 34 B / 8 float：旧 G1 轨迹接口，逐字节保持原行为。仅作回退用——
-//       新制导机固定按 73 B 载荷解析，34 B 分支不能驱动它。
-#ifndef UPLINK_18FLOAT
-#define UPLINK_18FLOAT 1
-#endif
-#if UPLINK_18FLOAT
-static constexpr int kPosVelFloatCount = 18;
-#else
-static constexpr int kPosVelFloatCount = 8;
-#endif
-// 帧长 = 1(帧头 0xAA) + N×4(float32 小端) + 1(帧尾 0x55)
-static constexpr int kPosVelFrameLen = 1 + kPosVelFloatCount * 4 + 1;
 
 // 调试用黑匣子强制记录超时（datalog 命令置位，DataLog 超时复位）
 static uint32_t s_dbgLogUntil = 0;
@@ -184,25 +169,16 @@ static constexpr char kFlashFields[] = BB_COMMON(BB_NAME) BB_EXTRA(BB_NAME);
 static_assert(sizeof(kFlashFields) - 2 <= W25N01GV_LOG_CHNAME_MAX, "NAND column names too long");
 const char *bbSegmentNames() { return kFlashFields + 1; } // 跳过前导逗号
 
-// 串口5发送缓冲区，用于发送给上位机进行轨迹规划的数据
-// 缓冲区大小由帧字段数派生：1(帧头) + kPosVelFloatCount×4 + 1(帧尾)
-//   UPLINK_18FLOAT=1 → 74 B；=0 → 34 B
-static uint8_t serial5Buffer[kPosVelFrameLen];
-
-// 高性能制导指令解析器状态枚举
-enum class PacketState : uint8_t
-{
-  WAIT_HEADER, // 等待帧头 (0xAA)
-  RX_PAYLOAD,  // 接收有效载荷 (12 Bytes)
-  WAIT_TAIL    // 等待帧尾 (0x55)
-};
+static bool s_dropOnboardBacklog=false;
 
 // 单次最大处理字节数，防止串口缓冲区积压时阻塞主循环过久
 static const uint8_t MAX_BYTES_PER_LOOP = 64;
 
 // 加速度安全阈值 (单位: m/s^2)，防止解析出错误的大数导致炸机
-static const float MAX_SAFE_ACCEL_XY = 10.0f;
-static const float MAX_SAFE_ACCEL_Z = 10.0f;
+static constexpr float MAX_SAFE_ACCEL_XY=s05::kMaxAcceleration;
+static constexpr float MAX_SAFE_ACCEL_Z=s05::kMaxAcceleration;
+static_assert(GUIDANCE_CMD_FRAME_LEN==s05::kInputBytes && GUIDANCE_CMD_HEADER==s05::kCommand &&
+              GUIDANCE_CMD_TAIL==s05::kEnd,"onboard command layout");
 
 // ---- 机载链路 MAVLink 解析器通道（2026-12-03）----
 // MAVLink 的解析器状态按 channel 独立保存（MAVLINK_COMM_NUM_BUFFERS=4）。
@@ -1798,25 +1774,6 @@ void handleDataLogging()
 }
 
 
-/**
- * @brief 上位机轨迹规划/观测数据发送（100Hz）：Serial5 74 字节帧（18×float32）
- *
- * 帧结构：`0xAA | 18×float32(本机小端) | 0x55`（总长 74 B），字段顺序固定：
- *  `[0] auto_flag`（已解锁且处于自动/制导意图 0/1）、`[1] fire_flag`（轨迹规划开始 0/1）、
- *  `[2] fc_time`（s）、`[3..5] p_n/p_e/p_u`（m，N/E/U，第 3 分量向上为正，相对起飞点）、
- *  `[6..8] v_n/v_e/v_u`（m/s，N/E/U，第 3 分量向上为正）、`[9..11] roll/pitch/yaw`（rad）、
- *  `[12..14] wx/wy/wz`（rad/s，机体系 FRD）、
- *  `[15..17] acc_u/acc_e/acc_n`（m/s²，U/E/N 顺序，净加速度不含 1g，指令无效时填 0）。
- * @note ① 位置/速度第 3 分量向上为正（`+estimated_height`/`+estimated_velocity`）；
- *           旧 34 B 分支是 NED 向下为正（带负号），两分支不可混用同一份字段表。
- *        ② 末三轴刻意按 U/E/N 排列，与 `handleGuidanceCommands` 下行 14 B 帧同序。
- *        ③ `auto_flag` 取"意图位"而非解析后的飞行模式：点火开关一开
- *           `trajectoryPlanningStarted` 即为真，避免 `determine_control_mode()` 的
- *           500 ms 超时把模式打回 MANUAL 后，本机不发 auto=1 → 制导机不发指令 →
- *           时间戳永不刷新 → 永久停在 MANUAL 的死锁。
- *        ④ `UPLINK_18FLOAT=0` 编译回 34 B/8 float 旧 G1 接口，字段与字节序逐字节不变。
- * @ref  PROTOCOL-001（Serial6 AnoCom，本帧为 Serial5 私有协议，不在其内）
- */
 // ========================================================================
 //  机载链路 MAVLink 扩展（2026-12-03）
 // ------------------------------------------------------------------------
@@ -2054,11 +2011,10 @@ static void onboardMavDetectModeDrop()
 /**
  * @brief 机载电脑下行（MAVLink 版，100Hz）：LOCAL_POSITION_NED + ATTITUDE
  *
- * @details 与私有 74 B 帧承载同样的量，但用两条标准消息：
+ * @details 位置与姿态通过两条标准消息发送：
  *          - LOCAL_POSITION_NED(32)：位置 N/E/D + 速度 N/E/D
  *          - ATTITUDE(30)：欧拉角 + 机体角速度
- *          900 Kbaud 下两条 40 B 帧 @100Hz = 8 KB/s，与私有帧 7.4 KB/s 相当，
- *          但每帧自带 CRC-16，串口误码可检出（私有帧没有校验）。
+ *          帧校验由标准 MAVLink 编码器处理。
  *
  * @note    MAVLink 的 z 轴是 NED 的下（Down），本机 estimated_height / 
  *          estimated_velocity 是 Up 正，所以取负。
@@ -2228,99 +2184,52 @@ static void handleGuidanceCommandsMavlink()
   }
 }
 
-/**
- * @brief 机载链路下行位置/速度帧（AnoCom float 帧，或按配置改发 MAVLink）
- * @note ① 协议选择由全局 `g_onboard_link_proto` 决定（DBG `onboard mavlink`
- *         切换）：0=AnoCom 定长 float 帧，1=MAVLink 标准消息。
- *       ② `auto_intent` 取"意图位"而非模式通道判决——模式通道无中值滤波，
- *         档位切换抖动会让制导机反复 _reset_guidance()。
- *       ③ 帧长受 UPLINK_18FLOAT 控制（18 字段/34B 旧帧），两种布局的 [0]
- *         语义不同：18 字段是意图位，34B 必须保持 trajectoryPlanningStarted。
- */
+/// 100 Hz。先发本拍状态，再发属于该状态的 GNSS 扩展。只读快照，不在此查询设备或等待 TX。
+static void sendS05State() {
+  auto &s=s05::session();
+  if (g_hil_mode || nav_data_source!=NavDataSource::INTERNAL || !nav_system_initialized || !is_origin_lla_set) return;
+  const bool active=s.tracking() && g_current_flight_mode==GUIDED;
+  const bool armed=g_is_unlocked && isLinkUp && !failsafe_in_flight && raw_rc_values[4]>1500;
+  s05::State sample{};
+  sample.ms=millis();
+  const auto arm=nav_ekf.gnss_lever_arm_body_m();
+  sample.armX=arm.x(); sample.armY=arm.y(); sample.armZ=arm.z();
+  sample.automatic=armed && s.canAuto && (active || g_current_flight_mode==AUTO_POSITION);
+  sample.fire=isLinkUp && raw_rc_values[5]>1500;
+  sample.north=relative_north; sample.east=relative_east; sample.up=-relative_down;
+  sample.vn=INS_GNSS_Packet.velocity_north; sample.ve=INS_GNSS_Packet.velocity_east;
+  sample.vu=-INS_GNSS_Packet.velocity_down;
+  sample.roll=AHRS_Packet.Roll; sample.pitch=AHRS_Packet.Pitch;
+  sample.yaw=AHRS_Packet.Heading;
+  // 原程序要求有符号航向。UniGNC 的航向可落入 [0,2π)，只在本帧副本转换。
+  if (sample.yaw>3.141592653589793f) sample.yaw-=6.283185307179586f;
+  sample.wx=IMU_Packet.gyroscope_x; sample.wy=IMU_Packet.gyroscope_y; sample.wz=IMU_Packet.gyroscope_z;
+  if (active) sample.acc={guidance_accel_U_cmd,guidance_accel_E_cmd,guidance_accel_N_cmd};
+  else if (g_nav_cmd_accel_valid) sample.acc={g_nav_cmd_accel_up_mps2,g_nav_cmd_accel_e_mps2,g_nav_cmd_accel_n_mps2};
+  sample.originLon=origin_lon_deg; sample.originLat=origin_lat_deg; sample.originAlt=origin_alt_m;
+  s05::StateFrame frame;
+  const bool due=s.navDue(sample.ms);
+  const int bytes=int(frame.size()+(due?s05::kNavBytes:0));
+  if (ONBOARD_LINK_UART.availableForWrite()<bytes || !s05::encodeState(sample,frame) ||
+      ONBOARD_LINK_UART.write(frame.data(),frame.size())!=frame.size()) {
+    ++s.txSkipped; ++g_posvel_tx_skipped;
+    return;
+  }
+  ++s.txStates;
+  if (!due) return;
+  const bool fresh=s.fresh(sample.ms,micros()) && s05::realOrigin();
+  s05::NavFrame nav;
+  s05::encodeNav(sample,s.epoch,s.echo,s.flags(fresh,armed,active,s05::leverApplied()),nav);
+  if (ONBOARD_LINK_UART.write(nav.data(),nav.size())==nav.size()) s.published(sample.ms,fresh);
+  else {++s.txSkipped; ++g_posvel_tx_skipped;}
+}
+
+/// UART5 只保留 S05 和标准 MAVLink。台架和未知配置均不向真实伴随机送数据。
 void sendPositionVelocityData()
 {
-  if (run_mode::bench()) return; // 台架禁止向伴随机发送仿真状态
-  // 机载电脑链路走 MAVLink 时改发标准消息（DBG `onboard mavlink` 切换）
-  if (g_onboard_link_proto == 1)
-  {
-    sendPositionVelocityDataMavlink();
-    return;
-  }
-
-  // auto_flag 取"意图位"（报告 §3.3）：模式通道无中值滤波，档位切换会抖，
-  // 用 raw_rc 判档会让制导机 _reset_guidance()；用同拍全局量最稳。
-  // 仅 18 字段分支使用；34 B 旧帧的 [0] 必须保持 trajectoryPlanningStarted 原义。
-#if UPLINK_18FLOAT
-  const bool auto_intent =
-      g_is_unlocked &&
-      (g_current_flight_mode == AUTO_POSITION ||
-       g_current_flight_mode == GUIDED ||
-       trajectoryPlanningStarted); // 请求 GUIDED 但被 500 ms 超时打回 MANUAL 的窗口
-#endif
-
-  // 1. 组帧：数组维度与下面的循环上界共用 kPosVelFloatCount，避免漏改一处
-  float data_to_send[kPosVelFloatCount] = {
-#if UPLINK_18FLOAT
-      auto_intent ? 1.0f : 0.0f,               // [0] 自动/制导意图标志
-      trajectoryPlanningStarted ? 1.0f : 0.0f, // [1] 点火/轨迹规划开始标志
-      millis() / 1000.0f,                      // [2] 本机时间 (秒)
-      relative_north,                          // [3] 相对北向位置 p_n (m)
-      relative_east,                           // [4] 相对东向位置 p_e (m)
-      estimated_height,                        // [5] 相对天向位置 p_u (m, Up+)
-      INS_GNSS_Packet.velocity_north,          // [6] 北向速度 v_n (m/s)
-      INS_GNSS_Packet.velocity_east,           // [7] 东向速度 v_e (m/s)
-      estimated_velocity,                      // [8] 天向速度 v_u (m/s, Up+)
-      AHRS_Packet.Roll,                        // [9] 滚转角 (rad)
-      AHRS_Packet.Pitch,                       // [10] 俯仰角 (rad)
-      AHRS_Packet.Heading,                     // [11] 航向角 (rad, [0,2π))
-      IMU_Packet.gyroscope_x,                  // [12] 机体 x 角速度 (rad/s)
-      IMU_Packet.gyroscope_y,                  // [13] 机体 y 角速度 (rad/s)
-      IMU_Packet.gyroscope_z,                  // [14] 机体 z 角速度 (rad/s)
-      g_nav_cmd_accel_valid ? g_nav_cmd_accel_up_mps2 : 0.0f, // [15] acc_u (m/s²)
-      g_nav_cmd_accel_valid ? g_nav_cmd_accel_e_mps2 : 0.0f,  // [16] acc_e (m/s²)
-      g_nav_cmd_accel_valid ? g_nav_cmd_accel_n_mps2 : 0.0f,  // [17] acc_n (m/s²)
-#else
-      static_cast<float>(trajectoryPlanningStarted), // [0] 点火/轨迹规划开始标志 (0或1)
-      millis() / 1000.0f,                            // [1] 时间 t (秒)
-      // 位置数据使用相对位置
-      relative_north,    // [2] 相对北向位置 rx
-      relative_east,     // [3] 相对东向位置 ry
-      -estimated_height, // [4] 相对地向位置 rz
-      // 速度 (NED系, 米/秒) - 来自DETA100 INS_GNSS_Packet
-      INS_GNSS_Packet.velocity_north, // [5] 北向速度 vx
-      INS_GNSS_Packet.velocity_east,  // [6] 东向速度 vy
-      -estimated_velocity             // [7] 地向速度 vz，使用气压计融合速度
-#endif
-  };
-
-  // 2. 构建帧头和帧尾（帧尾索引由字段数派生，不会写错位置）
-  serial5Buffer[0] = 0xAA;
-  serial5Buffer[1 + kPosVelFloatCount * 4] = 0x55;
-
-  // 3. 将每个float数据直接填充到缓冲区
-  //    字节序 = STM32 原生小端（memcpy 直拷内存字节）；早期 floatToBigEndianBytes
-  //    大端版本已废止，上位机（GCS/server 轨迹接口、Serial5 解析脚本）须按小端解码。
-  for (int i = 0; i < kPosVelFloatCount; i++)
-  {
-    // 数据从缓冲区的第1个字节开始存放 (索引1)，每个float占4字节
-    memcpy(&serial5Buffer[1 + i * 4], &data_to_send[i], sizeof(float));
-  }
-
-  // 4. 通过Serial5发送完整数据帧（18 字段 74 字节 / 8 字段 34 字节）
-  // 非阻塞保护：TX 缓冲不足时跳过本帧，避免阻塞控制环。
-  if (ONBOARD_LINK_UART.availableForWrite() < kPosVelFrameLen)
-  {
-    g_posvel_tx_skipped++;
-    return;
-  }
-  ONBOARD_LINK_UART.write(serial5Buffer, kPosVelFrameLen);
-
-  // 目标要求「读 Serial5 下行」：HIL 模式下同一帧再发一份到 Serial8。
-  // 上位机按 0xAA | N×float32 | 0x55 解析，与真实 Serial5 完全同格式。
-  if (g_hil_mode)
-  {
-    Serial8.write(serial5Buffer, kPosVelFrameLen);
-  }
+  if (run_mode::bench() || g_hil_mode) return;
+  if (s05::selected()) sendS05State();
+  else if (g_onboard_link_proto==1) sendPositionVelocityDataMavlink();
 }
 
 /**
@@ -2334,133 +2243,101 @@ void sendPositionVelocityData()
  * @note ① 单次最多消费 `MAX_BYTES_PER_LOOP`(64) 字节，防串口积压拖住主循环；
  *       ② 安全门：三个分量都要 `isfinite` 且 XY < 10 m/s²、Z < 10 m/s²，
  *          不合法整帧丢弃（不写全局、不刷新时间戳）；
- *       ③ 帧尾校验失败时若当前字节又是 0xAA 则原地重同步，否则回找帧头。
+ *       ③ 帧尾错误时若当前字节是帧头则重新同步。S05 的 0xAB 独立于 0xAA 看门狗。
  */
 void handleGuidanceCommands()
 {
   if (run_mode::bench()) return;
-  // --- 静态状态保持 (Static State Persistence) ---
-  // 机载电脑链路走 MAVLink 时改走 MAVLink 解包
-  if (g_onboard_link_proto == 1)
-  {
-    handleGuidanceCommandsMavlink();
+  if (s_dropOnboardBacklog) {
+    // 切换协议或串口积压时分拍清理。旧字节不能按刚收到的新请求计时。
+    for (unsigned i=0;i<MAX_BYTES_PER_LOOP && ONBOARD_LINK_UART.available();++i) ONBOARD_LINK_UART.read();
+    s_dropOnboardBacklog=ONBOARD_LINK_UART.available()!=0;
     return;
   }
-
-  static PacketState current_state = PacketState::WAIT_HEADER;
-  static uint8_t payload_buffer[GUIDANCE_CMD_PAYLOAD_LEN];
-  static uint8_t payload_index = 0;
-
-  // --- 临时变量 ---
-  uint8_t byte_in;
-  uint8_t processed_count = 0;
-
-  // 循环读取串口，直到缓冲区空或达到单次处理上限
-  while (ONBOARD_LINK_UART.available() && processed_count < MAX_BYTES_PER_LOOP)
-  {
-    byte_in = ONBOARD_LINK_UART.read(); // 读取一个字节
-    processed_count++;        // 计数器累加
-
-    switch (current_state)
-    {
-    // -----------------------------------------------------------
-    // 状态 1: 寻找帧头
-    // -----------------------------------------------------------
-    case PacketState::WAIT_HEADER:
-      if (byte_in == GUIDANCE_CMD_HEADER) // 0xAA
-      {
-        current_state = PacketState::RX_PAYLOAD;
-        payload_index = 0; // 重置载荷索引
-      }
-      break;
-
-    // -----------------------------------------------------------
-    // 状态 2: 接收数据载荷 (12 Bytes)
-    // -----------------------------------------------------------
-    case PacketState::RX_PAYLOAD:
-      payload_buffer[payload_index++] = byte_in;
-
-      // 如果收满了12个字节，切换状态去检查帧尾
-      if (payload_index >= GUIDANCE_CMD_PAYLOAD_LEN)
-      {
-        current_state = PacketState::WAIT_TAIL;
-      }
-      break;
-
-    // -----------------------------------------------------------
-    // 状态 3: 校验帧尾并解码
-    // -----------------------------------------------------------
-    case PacketState::WAIT_TAIL:
-      if (byte_in == GUIDANCE_CMD_TAIL) // 0x55 -> 校验成功
-      {
-        // --- 1. 零拷贝解析 (Zero-Copy Parsing) ---
-        // 变量名已修改：从 raw_throttle/tilt 更改为 raw_acc_*
-        // 对应关系：
-        // Packet Byte 0-3  -> Accel Up (原 throttle 位置)
-        // Packet Byte 4-7  -> Accel East (原 tilt_E 位置)
-        // Packet Byte 8-11 -> Accel North (原 tilt_N 位置)
-        float raw_acc_U, raw_acc_E, raw_acc_N;
-
-        // 使用 memcpy 防止内存对齐问题
-        memcpy(&raw_acc_U, &payload_buffer[0], sizeof(float));
-        memcpy(&raw_acc_E, &payload_buffer[4], sizeof(float));
-        memcpy(&raw_acc_N, &payload_buffer[8], sizeof(float));
-
-        // --- 2. 安全性检查 (Sanity Check) ---
-        // 更新了校验逻辑：
-        // 1. 检查 NaN/Inf
-        // 2. 检查数值范围是否符合 m/s^2 的物理直觉
-        //    旧逻辑的 -5.0~5.0 可能对垂直加速度不够用 (急升可能需要更大)
-        //    使用 fabsf 取绝对值进行判断更简洁
-        bool is_valid = isfinite(raw_acc_U) && isfinite(raw_acc_E) && isfinite(raw_acc_N) &&
-                        (fabsf(raw_acc_E) < MAX_SAFE_ACCEL_XY) &&
-                        (fabsf(raw_acc_N) < MAX_SAFE_ACCEL_XY) &&
-                        (fabsf(raw_acc_U) < MAX_SAFE_ACCEL_Z);
-
-        if (is_valid)
-        {
-          // --- 3. 更新全局原子变量 ---
-          guidance_accel_U_cmd = raw_acc_U;
-          guidance_accel_E_cmd = raw_acc_E;
-          guidance_accel_N_cmd = raw_acc_N;
-
-          new_guidance_command_received = true;
-          last_guidance_command_millis = millis();
-          g_guidance_rx_frames++;
-          g_guidance_rx_last_ms = last_guidance_command_millis;
-
-          // 诊断：需要观测指令逐帧值时用 DBG 命令读 guidance_accel_*_cmd，
-          // 不要在 500Hz 任务内打印（Serial8 阻塞会挤占控制环时间片）。
-        }
-        else
-        {
-          // 可以在这里添加错误计数或警告，说明接收到了非法的加速度值
-          g_guidance_rx_bad++;
-        }
-
-        // 成功接收一帧后，回到寻找下一帧头的状态
-        current_state = PacketState::WAIT_HEADER;
-      }
-      else
-      {
-        // --- 关键优化：快速重同步 (Fast Resync) ---
-        if (byte_in == GUIDANCE_CMD_HEADER)
-        {
-          current_state = PacketState::RX_PAYLOAD;
-          payload_index = 0;
-        }
-        else
-        {
-          current_state = PacketState::WAIT_HEADER;
-        }
-      }
-      break;
-
-    default:
-      current_state = PacketState::WAIT_HEADER;
-      break;
-    }
+  if (g_onboard_link_proto==1) {handleGuidanceCommandsMavlink();return;}
+  if (!s05::selected()) return;
+  auto &s=s05::session();
+  if (g_hil_mode || ONBOARD_LINK_UART.available()>MAX_BYTES_PER_LOOP) {
+    s.cancel(); s.rx.reset(); ++s.denied; s_dropOnboardBacklog=true;
+    return;
   }
+  for (unsigned i=0;i<MAX_BYTES_PER_LOOP && ONBOARD_LINK_UART.available();++i) {
+    const uint32_t now=millis();
+    s05::Accel sample;
+    const auto kind=s.rx.push(uint8_t(ONBOARD_LINK_UART.read()),now,sample);
+    if (kind==s05::Result::Pending) continue;
+    if (kind==s05::Result::Bad) {++g_guidance_rx_bad;continue;}
+    if (kind==s05::Result::Observation) {
+      s.echo=sample; ++s.observations;
+      continue; // 0xAB 只能回显。禁止写指令、误差补偿或看门狗。
+    }
+    if (!s.command(now,g_is_unlocked && s05::physicalReady() && raw_rc_values[5]>1500 &&
+                   s05::navigationReady() && s05::leverApplied(),GUIDANCE_CMD_TIMEOUT_MS)) continue;
+    guidance_accel_U_cmd=sample.up;
+    guidance_accel_E_cmd=sample.east;
+    guidance_accel_N_cmd=sample.north;
+    new_guidance_command_received=true;
+    last_guidance_command_millis=now;
+    ++g_guidance_rx_frames;
+    g_guidance_rx_last_ms=now;
+  }
+}
+
+// 调试口状态与健康报告共享名称。协议切换不沿用半包、对端时钟或旧指令。
+static const char *onboardName() {
+  return g_onboard_link_proto==s05::kProtocol ? "s05" : g_onboard_link_proto==1 ? "mavlink" : "invalid";
+}
+
+static void onboardStatus(Uart &serial) {
+  serial.print(F("[DBG] onboard: 当前="));serial.println(onboardName());
+  if (nav_system_initialized) {
+    const auto arm=nav_ekf.gnss_lever_arm_body_m();
+    serial.print(F("[DBG] GNSS lever FRD m="));serial.print(arm.x(),3);serial.print(',');
+    serial.print(arm.y(),3);serial.print(',');serial.println(arm.z(),3);
+  }
+  if (s05::selected()) {
+    const auto &s=s05::session();
+    serial.print(F("[DBG] S05 state="));serial.print(s.txStates);
+    serial.print(F(" nav="));serial.print(s.txNav);
+    serial.print(F(" txskip="));serial.print(s.txSkipped);
+    serial.print(F(" fix="));serial.print(s.epoch.fix);
+    serial.print(F(" rtk="));serial.print(s.fixed(millis()));
+    serial.print(F(" origin="));serial.print(s05::realOrigin());
+    serial.print(F(" lever="));serial.print(s05::leverApplied());
+    serial.print(F(" phase="));serial.print(uint8_t(s.phase));
+    serial.print(F(" obs="));serial.print(s.observations);
+    serial.print(F(" denied="));serial.print(s.denied);
+    serial.print(F(" timeout="));serial.print(s.timeouts);
+    serial.print(F(" epoch_bad="));serial.println(s.badEpochs);
+  }
+}
+
+static void selectOnboard(Uart &serial,const char *arg) {
+  while (*arg==' ') ++arg;
+  if (!*arg) {onboardStatus(serial);return;}
+  uint8_t target;
+  if (!strcmp(arg,"mavlink")) target=1;
+  else if (!strcmp(arg,"s05")) target=s05::kProtocol;
+  else {serial.println(F("[DBG] onboard: unknown protocol, use s05 or mavlink"));return;}
+  if (g_is_unlocked || failsafe_in_flight || g_hil_mode || run_mode::bench() || run_mode::flightHold() ||
+      (isLinkUp && (raw_rc_values[4]>1500 || raw_rc_values[5]>1500))
+#ifdef BFS_UNIFIED_RUN_MODE
+      || &serial!=&Serial8 || !isLinkUp || !run_mode::physical().ready(millis())
+#endif
+     ) {
+    serial.println(F("[DBG] onboard: denied, check USB, lock, switches and flight mode"));return;
+  }
+  if (target!=g_onboard_link_proto) {
+    s_dropOnboardBacklog=ONBOARD_LINK_UART.available()!=0;
+    mavlink_reset_channel_status(kOnboardMavChan);
+    s_onboard_peer_last_ms=0;
+    guidance_accel_U_cmd=guidance_accel_E_cmd=guidance_accel_N_cmd=0.f;
+    new_guidance_command_received=false;
+    last_guidance_command_millis=uint32_t(millis()-GUIDANCE_CMD_TIMEOUT_MS-1u);
+    g_onboard_link_proto=target;
+    s05::session()=s05::Session{};
+  }
+  onboardStatus(serial);
 }
 
 // 调试灯效由 100 Hz 状态灯任务推进，退出、超时和紧急状态统一接管并恢复驱动。
@@ -4449,7 +4326,7 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
 
         // 机载链路 MAVLink 模式（DBG `onboard mavlink` 打开后才有意义）
         serial.print(F("[DBG] onboard_mav proto="));
-        serial.print(g_onboard_link_proto == 1 ? F("mavlink") : F("private"));
+        serial.print(onboardName());
         serial.print(F(" tx="));
         serial.print(g_onboard_mav_tx_frames);
         serial.print(F(" txskip="));
@@ -5360,24 +5237,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         // 配置 watch 集合后 exit 恢复遥测，0xF2 值帧自动轮发（AnoVars）
         anoVarsDebugCommand(serial, line + 4);
       }
-      else if (strncmp(line, "onboard", 7) == 0) {
-    // ★ 2026-11-07 机载电脑（Serial5）链路协议切换：不重烧固件
-    //   private = 私有协议（74B/14B）；mavlink = MAVLink offboard
-    const char *oarg = line + 7;
-    while (*oarg == ' ') oarg++;
-    if (strncmp(oarg, "mavlink", 7) == 0) {
-      g_onboard_link_proto = 1;
-      serial.println(F("[DBG] onboard: MAVLink（LOCAL_POSITION_NED+ATTITUDE 下行 / SET_POSITION_TARGET_LOCAL_NED 上行）"));
-    } else if (strncmp(oarg, "private", 7) == 0) {
-      g_onboard_link_proto = 0;
-      serial.println(F("[DBG] onboard: 私有协议（74B 下行 / 14B 上行）"));
-    } else {
-      serial.print(F("[DBG] onboard: 当前="));
-      serial.println(g_onboard_link_proto == 1 ? F("mavlink") : F("private"));
-      serial.println(F("[DBG]   onboard private  - 私有协议（默认）"));
-      serial.println(F("[DBG]   onboard mavlink  - MAVLink offboard 通道"));
-    }
-  }
+      else if (!strncmp(line,"onboard",7) && (line[7]=='\0' || line[7]==' ')) {
+        selectOnboard(serial,line+7);
+      }
   else if (strncmp(line, "proto", 5) == 0) {
         // ★2026-08-10 遥测协议运行时切换（不重烧）：anocom=AnoCom（GCS 默认）/
         // mavlink=MAVLink v2（QGC/MP 可连）。上行解析随协议切换禁用。

@@ -173,7 +173,7 @@ DBG_POLICY = {
     'rcproto set': ('blocked', '—', '切换 CRSF/MAVLink RC 输入协议，交人工面板（不带参数只查询时可选）'),
     'param': ('blocked', '—', '天枢参数走专用 E2/0x02/0xE1 与保存工具，不直发 DBG param'),
     'proto': ('blocked', '—', '切换数传下行协议 AnoCom/MAVLink，交人工面板'),
-    'onboard': ('blocked', '—', '切换机载电脑链路协议 private/mavlink，交人工面板'),
+    'onboard': ('blocked', '—', '切换机载电脑链路协议 s05/mavlink，交人工面板'),
     'ubxcfg 非只读设置项': ('blocked', '—', '重配 GNSS 波特率/消息率/固化闪存会阻塞数秒，交人工面板'),
     'magdec 设置项': ('blocked', '—', '修改磁偏角交人工面板'),
     'flowdump': ('panel_action', 'flowdump 在调度器中独占 UART7 最长 2 秒，仅人工面板'),

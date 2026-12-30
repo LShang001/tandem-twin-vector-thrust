@@ -237,7 +237,7 @@ bash TandemVec_FCS/test_host/fw_sil/fullstack/build_and_run_telemetry.sh
 + `sensor_imu.cpp` + `sensor_peripheral.cpp` + 各驱动库，调用真实
 `sendPositionVelocityData()`，从串口桩捕获字节再解析回原值。
 
-实测（机载链路 74 字节帧：`0xAA | 18×float32 小端 | 0x55`）：
+实测 S05 状态帧为 98 字节，`0xAA | 18×float32 | 3×float64 | 0x55`，小端。末尾为原点经度、纬度和椭球高。首次另发 96 字节 GNSS 扩展，未定位时不置新鲜位。
 
 | 字段 | 注入值 | 帧内解析值 |
 |---|---|---|

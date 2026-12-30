@@ -40,7 +40,7 @@ DIAG_LEN = 40      # 垂直环诊断帧，同为 10 x float32
 ANO_FRAME_HEAD = 0xAB        # AnoCom 帧头
 ANO_FLEX_DATA_START = 0xF1   # 0xF1 执行器帧
 S5_FLOAT_COUNT = 18          # Serial5 下行 18 个 float
-S5_FRAME_LEN = 1 + S5_FLOAT_COUNT * 4 + 1   # 74
+S5_FRAME_LEN = 1 + S5_FLOAT_COUNT * 4 + 3 * 8 + 1   # 98
 
 # 与固件 hil_link.h 的 kDownLen 字段顺序严格一致
 DOWN_FIELDS = [
@@ -198,7 +198,7 @@ class F1Frame:
 
 @dataclass
 class S5Frame:
-    """Serial5 下行（74B = 0xAA | 18×float32 LE | 0x55）。
+    """Serial5 下行（98B = 0xAA | 18×float32 LE | 3×float64 LE | 0x55）。
 
     字段顺序按 communication.cpp 的注释表，位置固定：
       [0] auto_flag [1] fire_flag [2] fc_time
@@ -226,6 +226,9 @@ class S5Frame:
     acc_u: float = 0.0
     acc_e: float = 0.0
     acc_n: float = 0.0
+    origin_lon: float = 0.0
+    origin_lat: float = 0.0
+    origin_alt: float = 0.0
 
 
 def parse_f1(payload: bytes) -> F1Frame:
@@ -241,8 +244,10 @@ def parse_f1(payload: bytes) -> F1Frame:
 
 
 def parse_s5(frame: bytes) -> S5Frame:
-    """解析 74B 的 Serial5 下行帧。"""
-    vals = struct.unpack_from("<18f", frame, 1)
+    """解析 98B 的 Serial5 下行帧。"""
+    if len(frame) != S5_FRAME_LEN or frame[0] != 0xAA or frame[-1] != 0x55:
+        raise ValueError("S05 状态帧长度或定界错误")
+    vals = struct.unpack_from("<18f3d", frame, 1)
     return S5Frame(*vals)
 
 
@@ -282,7 +287,7 @@ class ParsedDown:
     diag: list = None      # DiagFrame（0x82 垂直环诊断）
     rc_diag: list = None   # 0x83 遥控注入诊断（与 0x82 同构，字段语义不同）
     f1: list = None        # F1Frame（AnoCom 0xF1 执行器帧）
-    s5: list = None        # S5Frame（Serial5 下行 74B）
+    s5: list = None        # S5Frame（Serial5 下行 98B）
 
     def __post_init__(self):
         self.hil = self.hil or []
@@ -300,7 +305,7 @@ class DownParser:
 
     串口字节流里混着 DBG 文本，靠帧头重同步：
         0xAA 0x55 -> HIL 自定义帧
-        0xAA 其他 -> Serial5 下行（74B）
+        0xAA 其他 -> Serial5 下行（98B）
         0xAB      -> AnoCom 帧（0xF1 起）
         其他      -> 丢掉继续找
     """
@@ -501,10 +506,11 @@ if __name__ == "__main__":
     assert abs(got2.f1[0].tvc_front_deg - 1.5) < 1e-6
     assert abs(got2.f1[0].mot_front_pct - 30.0) < 1e-6
 
-    # Serial5 下行：74B
-    s5 = bytes([0xAA]) + struct.pack("<18f", *[float(x) for x in range(18)]) + bytes([0x55])
+    # Serial5 下行：98B
+    s5 = bytes([0xAA]) + struct.pack("<18f3d", *[float(x) for x in range(18)], 112.9, 28.2, 50.67) + bytes([0x55])
     got3 = DownParser().feed(s5)
     assert len(got3.s5) == 1, f"Serial5 解析得到 {len(got3.s5)} 帧"
     assert abs(got3.s5[0].pos_n - 3.0) < 1e-6
     assert abs(got3.s5[0].acc_n - 17.0) < 1e-6
+    assert got3.s5[0].origin_alt == 50.67
     print(f"上行帧 {len(fr)} B / 下行帧 {len(frame)} B，CRC 与解析自测通过")
