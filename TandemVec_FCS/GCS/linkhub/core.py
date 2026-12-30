@@ -1187,25 +1187,14 @@ class LinkCore:
 
     # ---------- 校准（磁标定向导） ----------
     def calib_wizard(self) -> list[dict]:
-        from calibration import MAG_WIZARD
-        return MAG_WIZARD
+        from .mag_panel import ACTIONS
+        names = ('读取 RAM 与 Flash','判读本轮','三轴引导','自由采集','停止','拟合并应用',
+                 '保存到 Flash 并读回','从 Flash 恢复','写入 RAM 并读回','朝北复核','朝东复核')
+        return [dict(id=key,title=title) for key,title in zip(ACTIONS,names)]
 
-    def calib_step(self, step_id: str) -> dict:
-        """@brief 执行某一步校准：进 DBG、发命令、等固件回传"""
-        from calibration import MAG_WIZARD, assess_magcal
-        step = next((s for s in MAG_WIZARD if s['id'] == step_id), None)
-        if step is None:
-            raise RuntimeError(f'未知步骤 {step_id}')
-        if 'calib' not in self.modules:
-            raise RuntimeError('校准模块未启用')
-        with self._lock:
-            self._calib = {}
-            self._calib_assess = {}
-        if self._mode != 'dbg':
-            self.dbg_enter()
-            time.sleep(0.4)
-        self.dbg_cmd(step['cmd'])
-        return {'id': step_id, 'phase': 'sent', 'cmd': step['cmd']}
+    def calib_step(self, step_id: str, **kwargs) -> dict:
+        from .mag_panel import execute
+        return execute(self, step_id, **kwargs)
 
     def calib_state(self) -> dict:
         with self._lock:
@@ -1304,15 +1293,7 @@ class LinkCore:
             for line in text.split('\n'):
                 if line.strip():
                     self._dbg_lines.append(line.rstrip('\r'))
-        # 顺手喂给磁标定解析器：向导不需要用户自己在控制台里找数字
-        try:
-            from calibration import parse_magcal_line, assess_magcal
-            for line in text.split('\n'):
-                if parse_magcal_line(line, self._calib):
-                    with self._lock:
-                        self._calib_assess = assess_magcal(self._calib)
-        except Exception:
-            pass
+        # 校准向导由专用会话消费完整应答，通用控制台的历史行不能覆盖本轮状态。
 
     def dbg_lines(self, n: int = 200) -> list[str]:
         with self._lock:

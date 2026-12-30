@@ -189,6 +189,9 @@ class ReplayReq(BaseModel):
 
 class CalibStepReq(BaseModel):
     id: str
+    token: int | None = None
+    values: list | None = None
+    confirm: bool = False
 
 
 # ---------- 工具 ----------
@@ -1242,7 +1245,11 @@ def api_calib_step(req: CalibStepReq):
     if gate:
         return gate
     try:
-        return {'ok': True, **core.calib_step(req.id)}
+        with _link_lock:
+            gate = _linked()
+            if gate:
+                return gate
+            return {'ok': True, **core.calib_step(req.id, token=req.token, values=req.values, confirm=req.confirm)}
     except Exception as exc:
         return _err(str(exc))
 

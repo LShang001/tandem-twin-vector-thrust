@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import re
+import math
 from typing import Any
 
 # ---- 质量判据（工程经验值）----
@@ -52,6 +53,24 @@ def parse_magcal_line(line: str, state: dict[str, Any]) -> bool:
           这里按 "键 = 值" 的通用形式解析，不强绑定某几行——固件加字段时
           解析不会崩，只是多一个键。
     """
+    header = re.search(r'MagCal: chip=(\S+) collecting=(YES|NO) samples=(\d+) cal=(VALID|NONE)', line)
+    if header:
+        state.clear()
+        chip, collecting, count, valid = header.groups()
+        state.update(chip=chip, collecting=collecting == 'YES', samples=int(count), valid=valid == 'VALID')
+        return True
+    progress = re.search(r'guided: (.+?)\s+扇区=(\d+)/8\s+样本=(\d+)', line)
+    if progress:
+        state.update(guide=progress[1], sectors=int(progress[2]), samples=int(progress[3]))
+        return True
+    if re.search(r'(?:guided|MagCal) fit: (PASS|REJECTED)', line):
+        state.clear()
+        state['applied'] = 'PASS, applied' in line
+        return True
+    if 'last fit:' in line and (state.get('collecting') or state.get('guide')):
+        state['ignore_old'] = True
+    if state.get('ignore_old'):
+        return False
     m = re.match(r'\s*\[DBG\]\s+([A-Za-z][A-Za-z0-9 _()]*?)\s*=\s*([-+0-9.eE]+)\s*(\w*)', line)
     if not m:
         return False
@@ -59,6 +78,8 @@ def parse_magcal_line(line: str, state: dict[str, Any]) -> bool:
     try:
         val = float(m.group(2))
     except ValueError:
+        return False
+    if not math.isfinite(val):
         return False
     unit = m.group(3) or ''
     norm = {
@@ -108,7 +129,7 @@ def assess_magcal(state: dict[str, Any]) -> dict[str, Any]:
 
     r = state.get('residual_rms')
     if r is not None:
-        add('拟合残差', f'{r:.4f}', r <= MAX_RESIDUAL_RMS,
+        add('拟合残差', f'{r:.4f}', 0 <= r <= MAX_RESIDUAL_RMS,
             f'残差 {r:.4f}，拟合良好',
             f'残差 {r:.4f} > {MAX_RESIDUAL_RMS}，疑似磁干扰或样本分布太差')
 
@@ -121,7 +142,7 @@ def assess_magcal(state: dict[str, Any]) -> dict[str, Any]:
 
     c = state.get('coverage')
     if c is not None:
-        add('姿态覆盖', f'{c:.3f}', c >= MIN_COVERAGE,
+        add('姿态覆盖', f'{c:.3f}', MIN_COVERAGE <= c <= 1,
             f'覆盖率 {c:.3f}，三个方向都采到了',
             f'覆盖率 {c:.3f} < {MIN_COVERAGE}，只在一个方向采过，换个姿态再采')
 
@@ -133,6 +154,12 @@ def assess_magcal(state: dict[str, Any]) -> dict[str, Any]:
             f'总场 {f:.1f} uT 偏离参考 {FIELD_MAG_REF_UT}±{FIELD_MAG_TOL_UT} uT，'
             f'检查附近磁源或换地点重标')
 
+    for key, name in [('residual_rms', '拟合残差'), ('eig_ratio', '特征值比'),
+                      ('coverage', '姿态覆盖'), ('field_mag_ut', '总场强度')]:
+        if state.get(key) is None:
+            add(name, '--', False, '', f'缺少{name}，请重新读取完整结果')
+    if state.get('applied') is False or state.get('collecting') or state.get('guide'):
+        add('飞控确认', '--', False, '', '仍在采集或本轮拟合被拒，禁止保存')
     n_ok = sum(1 for ck in checks if ck['ok'])
     score = int(round(100.0 * n_ok / len(checks))) if checks else 0
     return {'ok': not issues and bool(checks), 'issues': issues,

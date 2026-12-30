@@ -1,0 +1,40 @@
+/* 磁校准面板按控件可用宽度重排，沿用工作台主题与字号。 */
+.mc-panel,.mc-confirm{--mc-line:color-mix(in srgb,var(--muted) 24%,transparent);--mc-tint:color-mix(in srgb,var(--cyan) 9%,transparent);--mc-ink:color-mix(in srgb,var(--cyan) 72%,var(--text));font-size:14px;color:var(--text);font-variant-numeric:tabular-nums}
+.mc-panel{container-type:inline-size;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:2px}
+.mc-panel [hidden]{display:none!important}
+.mc-panel header,.mc-panel footer,.mc-panel .mc-row,.mc-panel .mc-check{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:9px}
+.mc-panel small,.mc-panel em{display:block;font-size:12px;font-weight:500;color:var(--muted);font-style:normal}
+.mc-panel strong{font-size:19px;font-weight:650;letter-spacing:.03em}
+.mc-panel [role=status]{border-left:3px solid var(--mc-ink);padding:8px 12px;background:var(--mc-tint);line-height:1.55;border-radius:0 7px 7px 0}
+.mc-panel .warning,.mc-panel .changed td:nth-child(2){color:var(--warn,#e6a34e)}
+.mc-panel .mc-stats,.mc-panel .mc-poses,.mc-panel .mc-grid,.mc-panel nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.mc-stats>div,.mc-pose{border:1px solid var(--mc-line);border-radius:12px;padding:11px}
+.mc-stats b{display:block;font:600 clamp(16px,4cqi,23px)/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+.mc-stats em{display:inline;font-size:12px}
+.mc-panel nav{border-bottom:1px solid var(--mc-line);gap:0}
+.mc-panel nav button{background:none;box-shadow:none;border:none;color:var(--muted);border-radius:0;padding:8px 2px;font-weight:600}
+.mc-panel nav button[aria-pressed=true]{color:var(--mc-ink);box-shadow:inset 0 -2px var(--mc-ink)}
+.mc-panel button,.mc-confirm button{min-height:38px;cursor:pointer}
+.mc-panel button:disabled{opacity:.48;cursor:default}
+.mc-panel .mc-pose{text-align:center}
+.mc-panel .mc-pose.current{border-color:var(--mc-ink);background:var(--mc-tint)}
+.mc-panel svg{display:block;width:min(100%,114px);margin:0 auto 7px}
+.mc-panel circle{stroke:var(--mc-line);fill:none;stroke-width:7}
+.mc-panel circle.on{stroke:var(--mc-ink)}
+.mc-panel text{font-size:19px;font-weight:600;text-anchor:middle;fill:var(--text)}
+.mc-panel .mc-pose small{margin-top:4px}
+.mc-panel p,.mc-confirm p{color:var(--muted);line-height:1.65;margin:12px 0}
+.mc-panel .mc-row{justify-content:flex-start}
+.mc-panel footer,.mc-panel .mc-check{border-top:1px solid var(--mc-line);padding:12px 0}
+.mc-panel footer small{margin-top:3px}
+.mc-panel table,.mc-confirm table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px}
+.mc-panel :is(th,td),.mc-confirm :is(th,td){padding:7px 3px;text-align:right;border-bottom:1px solid var(--mc-line);overflow-wrap:anywhere}
+.mc-panel :is(th,td):first-child,.mc-confirm :is(th,td):first-child{text-align:left;width:21%}
+.mc-panel .mc-grid{margin:12px 0}
+.mc-panel input{display:block;min-width:0;width:100%;font:14px monospace;padding:8px 4px}
+.mc-confirm{position:fixed;inset:0;max-width:95vw;background:var(--panel,#172635);width:min(94vw,460px);max-height:90dvh;overflow:auto;padding:22px;border-radius:17px;border:1px solid var(--mc-line);margin:auto;box-shadow:0 16px 70px #0005}
+.mc-confirm::backdrop{background:#070f1ab0}
+.mc-confirm form>div{text-align:right;margin-top:16px}
+.mc-confirm label{display:flex;gap:8px;line-height:1.65;margin:16px 0;align-items:center}
+.mc-confirm input{width:19px;height:19px;flex:none}
+@container (max-width:440px){.mc-panel :is(.mc-poses,.mc-stats){gap:5px}.mc-panel .mc-stats>div,.mc-panel .mc-pose{padding:8px 3px}.mc-pose b,.mc-panel nav button{font-size:13px}.mc-panel button{min-height:42px}.mc-panel .mc-grid{grid-template-columns:minmax(0,1fr)}.mc-panel .mc-grid input{font-size:16px}.mc-panel table{font-size:12px}}

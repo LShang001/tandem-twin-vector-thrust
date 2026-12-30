@@ -120,7 +120,7 @@ export const DEFAULT_LAYOUTS = {
     ['funcs', 4, 2.1], ['map', 12, 2.65],
   ],
   params: [['params', 8, 5], ['link', 4, 2]],
-  calib: [['calib', 7, 3], ['device', 5, 1.5], ['imu', 5, 2.6]],
+  calib: [['calib', 8, 5.2], ['device', 4, 1.5], ['imu', 4, 3.7]],
   analysis: [['spectrum', 7, 3], ['step', 5, 3], ['stats', 12, 1.6]],
   record: [['record', 6, 3.4], ['trend', 6, 3.4], ['link', 6, 2]],
   diag: [['dbg', 7, 2.65], ['device', 5, 1.5], ['flash', 5, 1.8], ['hex', 7, 1.8]],
@@ -146,7 +146,7 @@ const PAD_PORTRAIT_LAYOUTS = {
   ],
   telemetry: [['trend', 12, 2.95], ['imu', 7, 2.55], ['velvec', 5, 2.55], ['funcs', 5, 2], ['rc', 7, 2]],
   params: [['params', 12, 4], ['link', 12, 1.8]],
-  calib: [['calib', 12, 3.4], ['device', 12, 1.8]],
+  calib: [['calib', 12, 6], ['device', 12, 1.8]],
   analysis: [['spectrum', 12, 2.8], ['step', 7, 2.3], ['stats', 5, 2.3]],
   record: [['record', 12, 2], ['trend', 12, 2.85], ['link', 12, 1.8]],
   diag: [['dbg', 12, 2.8], ['hex', 7, 2], ['device', 5, 2], ['flash', 12, 2]],
@@ -211,7 +211,9 @@ function naturalHeight(card, host) {
 }
 
 function fitHeight(card, host, viewportHeight) {
-  return Math.min(naturalHeight(card, host), Math.max(230, viewportHeight * 0.65));
+  // 校准步骤和底部保存状态应能一起看见，长参数表在卡片内滚动。
+  const portion = host.querySelector('.mc-panel') ? 0.97 : 0.65;
+  return Math.min(naturalHeight(card, host), Math.max(230, viewportHeight * portion));
 }
 
 function orderCards(container, items) {

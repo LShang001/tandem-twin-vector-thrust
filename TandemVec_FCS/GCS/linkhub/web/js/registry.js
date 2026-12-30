@@ -28,7 +28,7 @@ const defs = [
   { id: 'funcs', name: '帧类型分布', group: '监控', need: 'monitor', w: 3, h: 2, mod: './widgets/funcs.js' },
   { id: 'alarm', name: '报警', group: '监控', need: 'alarm', w: 3, h: 2, mod: './widgets/alarm.js' },
   { id: 'params', name: '参数读写', group: '配置', need: 'params', w: 12, h: 4, mod: './widgets/params.js' },
-  { id: 'calib', name: '磁标定向导', group: '配置', need: 'calib', w: 6, h: 3, mod: './widgets/calib.js' },
+  { id: 'calib', name: '磁标定向导', group: '配置', need: 'calib', w: 8, h: 5.2, mod: './widgets/calib.js' },
   { id: 'spectrum', name: '频谱分析', group: '分析', need: 'analysis', w: 6, h: 3, mod: './widgets/spectrum.js' },
   { id: 'step', name: '阶跃响应', group: '分析', need: 'analysis', w: 6, h: 3, mod: './widgets/step.js' },
   { id: 'stats', name: '选区统计', group: '分析', need: 'analysis', w: 6, h: 2, mod: './widgets/stats.js' },

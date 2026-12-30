@@ -6,6 +6,6 @@ import { renderWorkbench } from '../layout.js';
 export async function render(container) {
   return renderWorkbench(container, 'calib', {
     title: '传感器校准',
-    subtitle: '磁力计标定向导与判读。',
+    subtitle: '磁力计 · 三轴引导、质量判读与掉电保存',
   });
 }

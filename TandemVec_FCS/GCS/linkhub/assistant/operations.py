@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import math
 import re
-import struct
-import time
 import uuid
 
 from .registry import choice, number, string
@@ -350,43 +348,21 @@ def register(reg):
         return dict(cancelled=True, progress=dict(ctx.core.board_progress))
 
     @reg.tool('device','calib','执行磁标定向导步骤',
-              '在断动力上锁地面按校准向导执行一步：status 查状态、guided 开始两圈引导、assess 评估结果、save 保存磁标定到 Flash。需确认。',
+              '在断动力上锁地面按校准向导执行一步：status 查状态、guided 开始三轴引导、assess 评估结果、save 保存磁标定到 Flash。需确认。',
               action=choice('status','guided','assess','save'), required=['action'])
     def calibration_step(ctx,action):
-        import calibration
-        mapping = {'status':'status','guided':'guided','assess':'assess','save':'save'}
-        if 'calib' not in ctx.core.modules or 'diag' not in ctx.core.modules:
-            raise ValueError('需要启用固件诊断与校准模块')
-        _device(ctx,allow_silent=True)
-        if not ctx.confirm('执行磁标定向导步骤',
-                           dict(step=action,cmd=calibration.MAG_WIZARD[{'status':0,'guided':1,'assess':2,'save':3}[action]]['cmd'],
-                                hint=calibration.MAG_WIZARD[{'status':0,'guided':1,'assess':2,'save':3}[action]]['hint'],
-                                storage='写入 Flash' if action=='save' else 'RAM/只读'),
-                           hardware=True):
+        core = _device(ctx, allow_silent=True)
+        state = core.calib_state()['data']
+        if action in ('guided','save') and (state.get('version') != 2 or
+                (action == 'save' and not state.get('applied'))):
+            raise ValueError('请先读回本轮校准状态，只有固件拟合通过后才能申请保存')
+        detail = dict(step=action, storage='写入 Flash' if action=='save' else 'RAM/只读')
+        if action == 'save':
+            detail.update(ram=state['ram'], flash=state['flash'], quality=core.calib_state()['assess'])
+        if not ctx.confirm('执行磁标定向导步骤', detail, hardware=True):
             raise ValueError('未确认校准步骤')
-        from ..board_logs import session, drain_command
-        step = next(s for s in calibration.MAG_WIZARD if s['id'] == mapping[action])
-        with session(ctx.core) as port:
-            port.timeout = 6.0
-            enter = drain_command(port, 'DBG', timeout=2.5, quiet_s=0.2)
-            if b'Debug mode ON' not in enter:
-                raise ValueError('进入 DBG 未收到确认')
-            health = drain_command(port, 'health', timeout=3.0, quiet_s=0.25)
-            if b'unlock=0' not in health:
-                raise ValueError('飞控未确认上锁，拒绝校准')
-            text = drain_command(port, step['cmd'], timeout=6.0, quiet_s=0.5).decode('utf-8', 'replace')
-            state = {}
-            for line in text.splitlines():
-                calibration.parse_magcal_line(line, state)
-            assess = calibration.assess_magcal(state) if state else None
-            lines = [l[:260] for l in text.splitlines() if '[DBG]' in l and not re.search(r'lat=|lon=', l, re.I)][:28]
-        # 回写到 core 的评估缓存，让校准面板和 calibration 工具同步看到结果
-        if state:
-            with ctx.core._lock:
-                ctx.core._calib.update(state)
-                ctx.core._calib_assess = assess or {}
-        return dict(action=action, cmd=step['cmd'], lines=lines, parsed=state, assessment=assess,
-                    note='guided 启动后若固件仍在后台两圈引导，请缓慢转动机体并用 calibration 或校准面板查看进度')
+        _device(ctx, allow_silent=True)
+        return core.calib_step(action, token=state.get('token'), confirm=True)
 
     @reg.tool('device','calib','清空校准评估缓存','清空 LinkHub 内存中的磁标定解析缓存（不修改飞控 Flash 中的标定参数）。需确认。',
               required=[])
