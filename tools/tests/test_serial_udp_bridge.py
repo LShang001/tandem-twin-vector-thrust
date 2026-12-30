@@ -78,7 +78,11 @@ def test_serial_to_udp():
         fake.feed(b'\x01\x02\x03\x04')
         data, _ = sink.recvfrom(1024)
         assert data == b'\x01\x02\x03\x04'
-        assert br.stat_to_udp >= 4
+        # recvfrom 返回时发送线程可能还停在 sendto 内。等该线程退出后核对最终计数。
+        br._stop.set()
+        t.join(timeout=2)
+        assert not t.is_alive()
+        assert br.stat_to_udp == len(data)
     finally:
         br._stop.set()
         br.close()
