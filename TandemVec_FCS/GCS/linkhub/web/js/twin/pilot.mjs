@@ -166,7 +166,6 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
     const goal=$('pilotModeSelect').value;
     const isolated=boot?.isolated_auto && ((boot.mode==='flight'&&goal==='auto')||(boot.mode==='auto'&&goal==='flight'));
     $('pilotSwitch').disabled=unavailable || !boot || (!!boot.reason&&!isolated) || boot.mode===goal;
-    if(isolated&&!busy)message('无接收机 · 仅限隔离自动台架往返。返回后保持禁输出，等待实体遥控低档。');
     $('pilotStart').disabled=unavailable || !boot || boot.mode!==$('pilotModeSelect').value || boot.mode==='flight' || boot.output || !boot.consumed || !boot.fifo ||
       boot.armed || boot.failsafe || boot.stream || boot.busy || (boot.rc && !boot.low);
     $('pilotStart').textContent=boot?.mode==='auto'?'开始自动仿真':'开始仿真';
@@ -271,7 +270,17 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
   };
   $('pilotRefresh').onclick=$('pilotSite').onchange=list;
   $('pilotDevice').onchange=()=>{showBoot(null);buttons(!!session);message('请读取所选设备的当前模式');};
-  $('pilotModeSelect').onchange=()=>buttons(!!session);
+  function explainBoot(){
+    if(!boot)return;
+    const goal=$('pilotModeSelect').value;
+    if(boot.isolated_auto && goal!=='pilot'){
+      if(boot.mode==='auto' && goal==='auto')message('自动台架已就绪 · 无需遥控器。请选择场景，确认断动力后开始仿真。');
+      else message('无接收机 · 仅限本次启动未收到过实体帧时切换自动台架。返回后等待真实低档。');
+      return;
+    }
+    message(boot.reason || (boot.mode==='flight'?'已上锁 · 选定台架模式并确认复位后再开始。':'已上锁 · 启动请求已清除，可开始仿真。'));
+  }
+  $('pilotModeSelect').onchange=()=>{buttons(!!session);explainBoot();};
   async function checkBoot(request){
     if(!alive || starting || session) return;
     starting=true;showBoot(null);buttons(true);
@@ -280,7 +289,7 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
       const state=await api('boot',request);
       if(!alive) return;
       showBoot(state);
-      message(state.reason || (state.mode==='flight'?'已上锁 · 选定台架模式并确认复位后再开始。':'已上锁 · 启动请求已清除，可开始仿真。'));
+      explainBoot();
     }catch(e){if(alive)message(e.name==='TimeoutError'?'未确认结果，请重新读取模式。':e.message);}
     finally{starting=false;if(alive)buttons(!!session);}
   }
