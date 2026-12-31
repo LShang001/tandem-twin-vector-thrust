@@ -1,5 +1,6 @@
 /**
  * @file test_gs_pilot_plan.cpp
+ * @module 固件/地面站会话宿主回归
  * @brief GsPilotPlan.h 纯地面站控制计划宿主单测：租约超时、CH10 合成边沿、目标给定映射往返精度与保护门。
  */
 #include "GsPilotPlan.h"
