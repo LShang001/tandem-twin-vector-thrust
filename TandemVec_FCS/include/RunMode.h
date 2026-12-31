@@ -7,6 +7,11 @@
  */
 #pragma once
 #include <stdint.h>
+#ifdef BFS_GS_ONLY_MISSION_ARM
+#include "GsPilotPlan.h"
+extern uint32_t g_gs_tick_ms;      // 由 flight_control 每拍写入的当前 ms（避免本头依赖 Arduino millis）
+extern bool g_gs_armed_flag;       // 当前解锁状态缓存，供输出许可判空中保持
+#endif
 
 #if defined(BFS_MISSION_HIL_ONLY) || defined(BFS_PILOT_HIL_ONLY)
 #error "Retired HIL build switches. Use CoaxialVTVL_ICM45686_Unified and select the next boot mode."
@@ -125,7 +130,15 @@ inline BootLatch &boot() { static BootLatch state;return state; }
 inline PhysicalRc &physical() { static PhysicalRc state;return state; }
 inline Ticket &ticket() { static Ticket state;return state; }
 inline RunMode current() { return boot().current(); }
-inline bool outputs() { return boot().outputs(); }
+inline bool outputs() {
+  if (boot().outputs()) return true;
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  // 纯地面站飞行会话获得输出许可（仅限 Flight 非台架模式）；原 BootLatch 逻辑不改动
+  return current()==RunMode::Flight && bfs::gspilot::Session::instance().outputPermit(g_gs_tick_ms,g_gs_armed_flag);
+#else
+  return false;
+#endif
+}
 inline bool bench() { return current()!=RunMode::Flight; }
 inline bool pilot() { return current()==RunMode::Pilot; }
 inline bool automatic() { return current()==RunMode::Automatic; }

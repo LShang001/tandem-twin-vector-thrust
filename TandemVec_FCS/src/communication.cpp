@@ -23,6 +23,10 @@
  *          src/ano_vars.cpp、src/mavlink_bridge.cpp、test_host/test_anocom_packing.cpp
  */
 #include "communication.h"
+#ifdef BFS_GS_ONLY_MISSION_ARM
+#include "ArmGatePlan.h"
+#include "GsPilotPlan.h"   // 0xC4 地面站控制上行 / 0xC5 状态回执
+#endif
 #include "DbgEntryScanPlan.h"   // AnoCom 残帧自愈与 DBG 文本扫描仲裁
 #include "FlyingRcIna226.h"
 #include "rc_receiver.h"
@@ -126,6 +130,33 @@ static AnoComProtocol *s_ano_port = &AnoCom;
 static bool s_mav_active = true;
 #else
 static bool s_mav_active = false;
+#endif
+#ifdef BFS_GS_ONLY_MISSION_ARM
+static bool s_uart8_mav = false;              // UART8（Serial8）MAVLink 模式：与 UART8 AnoCom 严格二选一读取
+static uint32_t g_gs_uart8_switch_ms = 0;     // 延时切换截止时刻（先让协议切换回执完整发出）
+static uint8_t g_gs_uart8_switch_to = 255;    // 255=无挂起切换；0=AnoCom；1=MAVLink
+void gsScheduleUart8ProtoSwitch(uint8_t target) {
+  g_gs_uart8_switch_to = target ? 1 : 0;
+  g_gs_uart8_switch_ms = millis() + 100;
+}
+
+static void applyPendingUart8Switch() {
+  if (g_gs_uart8_switch_to == 255) return;
+  if ((int32_t)(millis() - g_gs_uart8_switch_ms) < 0) return;
+  const uint8_t to = g_gs_uart8_switch_to;
+  g_gs_uart8_switch_to = 255;
+  while (Serial8.available()) Serial8.read();
+  mavlink_reset_channel_status(MAVLINK_COMM_0);
+  if (to == 1) {
+    s_mav_active = false;
+    s_uart8_mav = true;
+    mavlinkBridgeSetUart(&Serial8);
+  } else {
+    s_uart8_mav = false;
+    mavlinkBridgeSetUart(nullptr);
+    AnoComUsb.rxReset();
+  }
+}
 #endif
 
 // MAVLink 遥测发送（定义在 handleMavlink 处，handleAnoCom 的 proto 切换先调用）
@@ -477,6 +508,38 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
   if (s_ano_port!=&AnoCom && (run_mode::bench() || g_hil_mode)) return;
   // 手册 §6 的 GPS 航点库只存 RAM，不经任何自动激活路径。
   const uint8_t dst=s_ano_port->rxSource()==0xFE ? 0xFE : ANO_GND_STATION_ADDR;
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  // 地面站全权限控制帧（目标姿态/速度/位置/高度、会话授权、软件解锁与推进）：独立序号回执，不干扰 0xF6 任务帧
+  if (funcCode==bfs::gspilot::kFuncReq) {
+    if (anoReplyTxFree()<bfs::gspilot::kRespBytes+16) return;
+    if (len==bfs::gspilot::kReqBytes && data[0]==bfs::gspilot::kVersion &&
+        data[1]==bfs::gspilot::kCmdProtoSwitch) {
+      if (g_is_unlocked || failsafe_in_flight || !std::isfinite(bfs::gspilot::rdF32(data+4))) return;
+      uint8_t preply[bfs::gspilot::kRespBytes] = {0};
+      preply[0] = bfs::gspilot::kVersion;
+      preply[1] = bfs::gspilot::kCmdProtoSwitch;
+      bfs::gspilot::wrLe16(preply+2, bfs::gspilot::rdLe16(data+2));
+      preply[4] = bfs::gspilot::kOk;
+      preply[5] = bfs::gspilot::Session::instance().sessionActive(millis()) ? 1 : 0;
+      s_ano_port->sendData(dst, bfs::gspilot::kFuncResp, preply, bfs::gspilot::kRespBytes);
+      gsScheduleUart8ProtoSwitch(bfs::gspilot::rdF32(data+4) > 0.5f ? 1 : 0);
+      return;
+    }
+    bfs::gspilot::Env genv;
+    genv.on_ground = !bfs::arming::isAirborneAtArmRequest(
+        estimated_height, static_cast<float>(INS_GNSS_Packet.velocity_down));
+    genv.nav_ready_arm = bfs::arming::navReadyForGroundArm(
+        g_ekf_converged, indoorBaroRelativeArmReady(), nav_system_initialized);
+    genv.armed = g_is_unlocked;
+    genv.cur_u = estimated_height;
+    genv.fc_mode = static_cast<uint8_t>(g_current_flight_mode);
+    uint8_t greply[bfs::gspilot::kRespBytes];
+    if (bfs::gspilot::Session::instance().handle(millis(), data, len, genv, greply)) {
+      s_ano_port->sendData(dst, bfs::gspilot::kFuncResp, greply, bfs::gspilot::kRespBytes);
+    }
+    return;
+  }
+#endif
   if (funcCode==0x60 || funcCode==0x61) {
     if (anoReplyTxFree()<32) return;
     auto &db=mission::archive();
@@ -495,7 +558,13 @@ static void onAnoRxFrame(uint8_t funcCode, uint8_t *data, uint16_t len,
     uint8_t reply[mission::kReplyBytes];
     if (anoReplyTxFree()>=mission::kReplyBytes+8) {
       const uint8_t bytes=mission::exchange(mission::controller(),millis(),data,len,reply);
-      if (bytes) s_ano_port->sendData(dst,mission::kResponse,reply,bytes);
+      if (bytes) {
+        s_ano_port->sendData(dst,mission::kResponse,reply,bytes);
+#ifdef BFS_GS_ONLY_MISSION_ARM
+        // 已通过校验的任务心跳/摇杆帧同样给 GCS 会话续租：页面关闭停发心跳后 350ms 会话自动超时
+        bfs::gspilot::Session::instance().refreshLink(millis());
+#endif
+      }
     }
     return;
   }
@@ -655,6 +724,9 @@ void handleDebugTask()
  */
 void handleAnoCom()
 {
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  applyPendingUart8Switch();
+#endif
   if (run_mode::pilot()) {
   // 真遥控台架不接受 UART6 控制或 USB 参数帧。断开注入后的残余二进制同样不能触发调参。
   for (unsigned i=0;i<512 && Serial6.available();++i) Serial6.read();
@@ -751,13 +823,25 @@ void handleAnoCom()
   bool usbScan=true;
 #ifdef BFS_ANOCOM_ON_USB
   static uint32_t usbSince=0;
-  const auto usbPlan=bfs::comm::arbitrateAnoRxStall(s_dbg_mode || g_hil_mode, false,
-      !run_mode::bench() && !s_mav_active && AnoComUsb.rxStalled(), millis(), usbSince);
+  const auto usbPlan=bfs::comm::arbitrateAnoRxStall(s_dbg_mode || g_hil_mode
+#ifdef BFS_GS_ONLY_MISSION_ARM
+                                                    || s_uart8_mav
+#endif
+                                                    , false,
+      !run_mode::bench() && !s_mav_active
+#ifdef BFS_GS_ONLY_MISSION_ARM
+      && !s_uart8_mav
+#endif
+      && AnoComUsb.rxStalled(), millis(), usbSince);
   if (usbPlan.reset_rx) AnoComUsb.rxReset();
   usbSince=usbPlan.next_stall_since_ms;
   usbScan=usbPlan.run_dbg_scan;
 #endif
-  if (usbScan && !s_dbg_mode && !g_hil_mode) {
+  if (usbScan && !s_dbg_mode && !g_hil_mode
+#ifdef BFS_GS_ONLY_MISSION_ARM
+      && !s_uart8_mav
+#endif
+      ) {
     while (Serial8.available() && !s_dbg_mode) {
       const int c = Serial8.peek();
       // AnoCom 帧头：停止消费，整帧留给 AnoComUsb.receiveData() 解析
@@ -799,7 +883,11 @@ void handleAnoCom()
   // MAVLink v2 模式：遥测下行 + 上行命令（QGC/MP 可连，参数读写/命令/STATUSTEXT
   // 双向——2026-08-10 双向扩展）。AnoCom 上行帧解析/参数链路随之停用。
   // 切换不重烧。
-  if (s_mav_active) {
+  if (s_mav_active
+#ifdef BFS_GS_ONLY_MISSION_ARM
+      && !s_uart8_mav
+#endif
+      ) {
     // 上行：逐字节喂 mavlink_parse_char（MAVLINK_COMM_0 静态零初始化即用）
     // 同时识别 DBG 转义序列：MAVLink 模式无 AnoCom DBG 扫描，若不识别，
     // 只能物理复位才能切回 AnoCom。转义字节不喂 MAVLink。
@@ -876,7 +964,11 @@ void handleAnoCom()
   //   它和上面的 DBG 扫描器、handleImuTask 的 hil_link::poll 是同一个口上的
   //   三个消费者，谁也拿不到完整数据；任务按注册顺序执行，所以丢帧取决于
   //   哪一拍先到期——表现为随机的注入丢失，而不是稳定失败。
-  if (!g_hil_mode && !run_mode::bench())
+  if (!g_hil_mode && !run_mode::bench()
+#ifdef BFS_GS_ONLY_MISSION_ARM
+      && !s_uart8_mav
+#endif
+      )
   {
     static bool usb_rx_callback_registered = false;
     if (!usb_rx_callback_registered)
@@ -888,6 +980,62 @@ void handleAnoCom()
     AnoComUsb.receiveData();
     s_ano_port = &AnoCom;
   }
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  // UART8 MAVLink 模式：Serial8 单一读取者改为 MAVLink 解析，并停发一切 AnoCom 下行
+  if (s_uart8_mav && !g_hil_mode) {
+    static uint32_t lastUsbMavByte = 0;
+    static uint8_t uesc_idx = 0;
+    static uint8_t uesc_buf[4] = {0};
+    static const char uEsc[4] = {'D', 'B', 'G', '\n'};
+    unsigned budget = 0;
+    while (Serial8.available() && budget++ < 512) {
+      const uint8_t c = (uint8_t)Serial8.read();
+      const uint32_t rxTime = millis();
+      if (rxTime - lastUsbMavByte > 120u) {
+        mavlink_reset_channel_status(MAVLINK_COMM_0);
+        uesc_idx = 0;
+      }
+      lastUsbMavByte = rxTime;
+      auto feedMav = [](uint8_t b) {
+        mavlink_message_t m;
+        mavlink_status_t st;
+        if (mavlink_parse_char(MAVLINK_COMM_0, b, &m, &st) == MAVLINK_FRAMING_OK) {
+          mavlinkHandleRx(m);
+        }
+      };
+      const auto ps = mavlink_get_channel_status(MAVLINK_COMM_0)->parse_state;
+      if (ps != MAVLINK_PARSE_STATE_IDLE && ps != MAVLINK_PARSE_STATE_UNINIT) {
+        feedMav(c);
+        continue;
+      }
+      if (uesc_idx > 0 || c == (uint8_t)uEsc[0]) {
+        if (c == (uint8_t)uEsc[uesc_idx]) {
+          uesc_buf[uesc_idx++] = c;
+          if (uesc_idx == 4) {
+            uesc_idx = 0;
+            if (!g_is_unlocked) {
+              s_uart8_mav = false;
+              mavlinkBridgeSetUart(nullptr);
+              s_mav_active = false;
+              s_dbg_mode = true;
+              s_dbg_port = &Serial8;
+              s_dbg_last_activity_ms = 0;
+              Serial8.println(F("[DBG] Debug mode ON (from UART8 MAVLink). Type 'help'."));
+              return;
+            }
+          }
+          continue;
+        }
+        for (uint8_t i = 0; i < uesc_idx; ++i) feedMav(uesc_buf[i]);
+        uesc_idx = 0;
+        if (c == (uint8_t)uEsc[0]) { uesc_buf[uesc_idx++] = c; continue; }
+      }
+      feedMav(c);
+    }
+    mavlinkSendTelemetry();
+    return;
+  }
+#endif
 #endif
   // （AnoCom 半帧自愈已前移到 handleAnoCom 的 DBG 扫描之前，由 DbgEntryScanPlan.h 统一仲裁）
 
@@ -993,7 +1141,11 @@ void handleAnoCom()
   // 串口 8（USB）与串口 6（数传）共享同一拍采集值与多速率分频，各自独立组包和背压计数。
   // USB 遥测在 DBG（本函数前段已返回）、Flash 导出、HIL、台架 bench/pilot 或 MAVLink 模式下暂停。
   const uint8_t tele_targets = (s_usbTeleEnabled && !g_hil_mode && !run_mode::bench() &&
-                                !run_mode::pilot() && !s_mav_active && !flashExportPending()) ? 2U : 1U;
+                                !run_mode::pilot() && !s_mav_active
+#ifdef BFS_GS_ONLY_MISSION_ARM
+                                && !s_uart8_mav
+#endif
+                                && !flashExportPending()) ? 2U : 1U;
 #else
   const uint8_t tele_targets = 1U;
 #endif
@@ -2576,11 +2728,20 @@ void handleFlashService()
  * @ref  docs/mavlink-ref/（各消息字段与枚举）；AGENTS.md 踩坑记录（MAVLink 切换）
  */
 // MAVLink逐帧非阻塞写：缓冲不足丢弃本帧，绝不阻塞200Hz主循环。
+static Uart &mavOutRef()
+{
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  return s_uart8_mav ? Serial8 : Serial6;
+#else
+  return Serial6;
+#endif
+}
+
 static void mavWriteNonBlocking(const uint8_t *buf, uint16_t len)
 {
-  if (Serial6.availableForWrite() >= static_cast<int>(len) + 4)
+  if (mavOutRef().availableForWrite() >= static_cast<int>(len) + 4)
   {
-    Serial6.write(buf, len);
+    mavOutRef().write(buf, len);
   }
   else
   {
@@ -2601,7 +2762,7 @@ static void mavlinkSendTelemetry()
   // ★ 2026-08-10 全面审查修复：TX 余量门控（与 AnoCom/mavSend 策略一致）——
   //   原实现 11 处直写无保护，QGC 侧拥塞时 Serial6.write 阻塞主循环
   // ★ 2026-09-01 修复：门限按最坏并发组（≈164B）定 200B，避免多帧同拍中途阻塞 200Hz 任务
-  if (Serial6.availableForWrite() < 200) return;
+  if (mavOutRef().availableForWrite() < 200) return;
 
   mavlink_message_t msg;
   uint8_t buf[MAVLINK_MAX_PACKET_LEN];
@@ -2613,6 +2774,13 @@ static void mavlinkSendTelemetry()
   {
     ControlMode mode = getControlMode((float)raw_rc_values[6]);
     bool armed = (raw_rc_values[4] > 1500);
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    if (s_uart8_mav) {
+      // UART8 MAVLink：如实上报飞控实际解锁与模式（GCS 软件解锁时 CH5 物理值仍为 0）
+      mode = static_cast<ControlMode>(g_current_flight_mode);
+      armed = g_is_unlocked;
+    }
+#endif
 
     uint8_t base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | MAV_MODE_FLAG_STABILIZE_ENABLED;
     if (armed)
@@ -5337,9 +5505,15 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         while (*arg == ' ') arg++;
         if (strncmp(arg, "mavlink", 7) == 0) {
           s_mav_active = true;
+#ifdef BFS_GS_ONLY_MISSION_ARM
+          if (&serial == &Serial8) { s_mav_active = false; gsScheduleUart8ProtoSwitch(1); }
+#endif
           serial.println(F("[DBG] proto: MAVLink v2 (QGC/MP 可连；AnoCom 遥测暂停)"));
         } else if (strncmp(arg, "anocom", 6) == 0) {
           s_mav_active = false;
+#ifdef BFS_GS_ONLY_MISSION_ARM
+          if (&serial == &Serial8) { gsScheduleUart8ProtoSwitch(0); }
+#endif
           serial.println(F("[DBG] proto: AnoCom（GCS 遥测恢复）"));
         } else {
           serial.print(F("[DBG] proto: 当前="));

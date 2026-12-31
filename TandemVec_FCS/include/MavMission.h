@@ -59,7 +59,9 @@ struct MavService {
     case MAVLINK_MSG_ID_TUNNEL: {
       mavlink_tunnel_t v;
       mavlink_msg_tunnel_decode(&src,&v);
-      if (v.target_system!=1 || v.target_component!=1 || v.payload_type!=kControlPayload ||
+      // 只消费任务载荷，其他 TUNNEL 留给各自的协议处理器。
+      if (v.payload_type!=kControlPayload) return false;
+      if (v.target_system!=1 || v.target_component!=1 ||
           v.payload_length>128 || v.payload_length<16 || s==0 || c==0) return true;
       auto &ctl=controller();
       if (v.payload[1]!=Query && ctl.ticket && ctl.ticket==ownerTicket && (s!=ownerSys || c!=ownerComp)) return true;

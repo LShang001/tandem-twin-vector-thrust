@@ -42,6 +42,12 @@
 #ifdef BFS_LINKHUB_MISSION
 #include "FlightMission.h"
 #include "hil_link.h"
+#ifdef BFS_GS_ONLY_MISSION_ARM
+#include "GsPilotPlan.h"   // 纯地面站（手机经 LinkHub）会话、软件解锁与目标给定判据
+static float g_gs_mode_ch5_us = -1.0f;  // 本拍 GCS 模式下 getControlMode 使用的等价 CH5（默认 -1 沿用物理）
+uint32_t g_gs_tick_ms = 0;              // RunMode.h 读取的 GCS 时钟（每拍刷新）
+bool g_gs_armed_flag = false;           // RunMode.h 读取的解锁缓存
+#endif
 #include "MissionWire.h"
 #include "rc_receiver.h"
 #endif
@@ -244,6 +250,21 @@ void process_control_inputs(ControlInputs_t &inputs)
   // 使用 7 点中值滤波去除机械开关抖动
   // 失控保护(failsafe_in_flight)绕过解锁通道阈值判定，避免断链时 1500中值导致的空中锁定
   inputs.is_unlocked = failsafe_in_flight || (isLinkUp && (unlockMedian.filter(static_cast<float>(raw_rc_values[4])) > 1500.0f));
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  // 地面站软件解锁请求：与物理 CH5 取或，但紧接下方原 ArmGatePlan 地面 EKF/导航门依旧检查（绝不绕过）。
+  // 地面链路断链超过 350 ms 时 updateLease 清 arm_req，inputs.is_unlocked 自然回到物理通道值（无 RC 即 false）。
+  {
+    auto &gs = bfs::gspilot::Session::instance();
+    g_gs_tick_ms = millis();
+    const bool on_gnd = !bfs::arming::isAirborneAtArmRequest(
+        estimated_height, static_cast<float>(INS_GNSS_Packet.velocity_down));
+    gs.updateLease(millis(), on_gnd);
+    if (gs.armWanted(millis(), on_gnd)) {
+      inputs.is_unlocked = true;
+    }
+    g_gs_armed_flag = inputs.is_unlocked;
+  }
+#endif
 
   // 解锁门（★ 2026-12-05 改为地面/空中分开处理，判据收在 ArmGatePlan.h）：
   //   地面：每次「锁定→解锁」都检查 EKF 收敛与导航就绪；
@@ -530,7 +551,11 @@ inputs.is_manual_tvc = isLinkUp && (raw_rc_values[7] > 1750);
  */
 ControlMode determine_control_mode(const ControlInputs_t &inputs)
 {
-  ControlMode mode = getControlMode(inputs.mode_channel_val); // getControlMode内部已处理未解锁情况
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  ControlMode mode = getControlMode(inputs.mode_channel_val, g_gs_mode_ch5_us);
+#else
+  ControlMode mode = getControlMode(inputs.mode_channel_val);
+#endif
 
 #ifdef BFS_UNIFIED_RUN_MODE
   if (s05::selected()) {
@@ -919,6 +944,11 @@ void compute_thrust_control(const ControlInputs_t &inputs, ControlMode mode, Con
 #ifdef BFS_LINKHUB_MISSION
         if (mission::controller().active()) target_altitude = mission::controller().target.u;
 #endif
+#ifdef BFS_GS_ONLY_MISSION_ARM
+        if (bfs::gspilot::Session::instance().overrideAlt(millis())) {
+          target_altitude = bfs::gspilot::Session::instance().targetAlt();
+        }
+#endif
         float altitude_error = target_altitude - current_altitude_for_control;
 #ifdef BFS_LONG_GNSS_OUTAGE_DESCENT
 #ifndef BFS_LONG_GNSS_OUTAGE_DESCENT_AGE_S
@@ -1257,6 +1287,9 @@ void handlePositionControl(float roll_rc_raw, float pitch_rc_raw)
 {
   // --- 1. 模式检查与初始化 ---
   ControlMode currentMode = getControlMode(raw_rc_values[6]);
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  if (g_gs_mode_ch5_us >= 0.f) currentMode = static_cast<ControlMode>(g_current_flight_mode);
+#endif
   if (currentMode != AUTO_POSITION && currentMode != AUTO_ALTITUDE)
   {
     // 退出位置控制：加速度指令失效，导航层退回方向门控（2026-11-01）。
@@ -1401,6 +1434,12 @@ void handlePositionControl(float roll_rc_raw, float pitch_rc_raw)
       if (mission::controller().active()) {
         targetNorth = mission::controller().target.n;
         targetEast = mission::controller().target.e;
+      }
+#endif
+#ifdef BFS_GS_ONLY_MISSION_ARM
+      if (bfs::gspilot::Session::instance().overridePos(millis())) {
+        targetNorth = bfs::gspilot::Session::instance().posNorth();
+        targetEast = bfs::gspilot::Session::instance().posEast();
       }
 #endif
       float northError = targetNorth - currentNorth;
@@ -3466,6 +3505,30 @@ void runGNCExecutive()
   // 步骤 1: 处理遥控输入、开关状态，并处理解锁时的原点设置
   process_control_inputs(controller_inputs);
 
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  // 地面站直接目标给定/任务悬停模式：仅在本会话在线且飞控已通过原解锁门解锁时合成虚拟杆与模式开关，
+  // 不修改全局 raw_rc_values（遥测 0x40 仍如实上报真实 RC 通道）；未武装或未开会话完全走原控制链。
+  g_gs_mode_ch5_us = -1.0f;
+  {
+    auto &gs = bfs::gspilot::Session::instance();
+    const uint32_t gs_now = millis();
+    if (controller_inputs.is_unlocked && !run_mode::bench() && !g_hil_mode && gs.igniteWanted(gs_now)) {
+      controller_inputs.is_ignition_enabled = true;
+    }
+    if (gs.sessionActive(gs_now) && controller_inputs.is_unlocked) {
+      const bfs::gspilot::Sticks vs = gs.sticks(gs_now, static_cast<float>(AHRS_Packet.Heading));
+      controller_inputs.roll_raw = vs.roll_us;
+      controller_inputs.pitch_raw = vs.pitch_us;
+      controller_inputs.throttle_raw = vs.throttle_us;
+      controller_inputs.yaw_raw = vs.yaw_us;
+      controller_inputs.mode_channel_val = gs.modeChannelUs();
+      controller_inputs.attitude_mode = ATTITUDE_MODE;
+      controller_inputs.is_manual_tvc = false;
+      g_gs_mode_ch5_us = 1700.0f;
+    }
+  }
+#endif
+
 #ifdef BFS_SINGLE_EDF_BENCH_AUTONOMY
   // ★ 台架专用旁路（编译期开关，默认不编译）：遥控器 CH5–CH8 全部无效（<900，
   //   典型是 CRSF 未配置通道时的 999）时，把输入强制成"已解锁 + 自动舵"，
@@ -3522,14 +3585,33 @@ void runGNCExecutive()
       {origin_lat_rad,origin_lon_rad,origin_alt_m,external},
       g_is_unlocked && nav_system_initialized && nav_has_real_gnss_anchor && is_origin_lla_set &&
           !nav_initialized_with_fake_origin && (!external || deta100_online));
-  task.update(millis(), {
+  const uint32_t task_now = millis();
+#ifdef BFS_GS_ONLY_MISSION_ARM
+  auto &gsSes = bfs::gspilot::Session::instance();
+  const bool gsSesOn = gsSes.sessionActive(task_now);
+  const bool gsAirborne = bfs::arming::isAirborneAtArmRequest(
+      estimated_height, static_cast<float>(INS_GNSS_Packet.velocity_down));
+  const uint16_t permCh10 = gsSesOn ? gsSes.ch10Permission(task_now) : raw_rc_values[9];
+  const bool gsPilotOk = gsSesOn && gsSes.armWanted(task_now, !gsAirborne) &&
+      gsSes.igniteWanted(task_now) && allowedSource && g_is_unlocked &&
+      taskPermission && !controller_inputs.is_manual_tvc && !failsafe_in_flight;
+  const bool sticksCtr = (centered(raw_rc_values[0]) && centered(raw_rc_values[1]) &&
+                          centered(raw_rc_values[2]) && centered(raw_rc_values[3])) ||
+                         (gsSesOn && !isLinkUp);
+#else
+  const uint16_t permCh10 = raw_rc_values[9];
+  const bool gsPilotOk = false;
+  const bool sticksCtr = centered(raw_rc_values[0]) && centered(raw_rc_values[1]) &&
+                         centered(raw_rc_values[2]) && centered(raw_rc_values[3]);
+#endif
+  task.update(task_now, {
       {relative_north, relative_east, height},
       {float(INS_GNSS_Packet.velocity_north), float(INS_GNSS_Packet.velocity_east),
        float(InsVerticalVelocityUpFromNedDown(INS_GNSS_Packet.velocity_down))},
-      raw_rc_values[9],
-      isLinkUp && !failsafe_in_flight && allowedSource && g_is_unlocked && taskPermission &&
-          raw_rc_values[4]>1500 && raw_rc_values[5]>1500 && !controller_inputs.is_manual_tvc,
-      centered(raw_rc_values[0]) && centered(raw_rc_values[1]) && centered(raw_rc_values[2]) && centered(raw_rc_values[3]),
+      permCh10,
+      (isLinkUp && !failsafe_in_flight && allowedSource && g_is_unlocked && taskPermission &&
+          raw_rc_values[4]>1500 && raw_rc_values[5]>1500 && !controller_inputs.is_manual_tvc) || gsPilotOk,
+      sticksCtr,
       current_mode==AUTO_POSITION && controller_inputs.attitude_mode==ATTITUDE_MODE,
       nav_system_initialized && is_origin_lla_set && !nav_initialized_with_fake_origin &&
           !g_nav_tilt_hard && !g_pos_hold_degraded && !g_pos_hold_reanchor && g_heading_hold_allowed &&

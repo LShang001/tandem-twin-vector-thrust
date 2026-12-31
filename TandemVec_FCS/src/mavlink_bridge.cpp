@@ -25,6 +25,15 @@
 #include "MavMission.h"
 #endif
 #include "ano_params.h"
+#ifdef BFS_GS_ONLY_MISSION_ARM
+#include "param_store.h"
+#include "ArmGatePlan.h"
+#include "GsPilotPlan.h"
+#include "QuaternionMath.h"
+#include "ins_altitude_reference.h"
+#include "navigation_task.h"
+#include "sensor_imu.h"
+#endif
 #include "state_data.h"   // g_is_unlocked / failsafe_in_flight（重启互锁）
 #include <cstring>
 #include <cmath>
@@ -124,6 +133,9 @@ uint32_t mavlinkTxByteCount() { return s_mav_tx_bytes; }
  *       ② Serial6 可用空间不足 len+4 时整帧丢弃（不阻塞写），计数仍会增加
  *         ——DBG `proto` 的 tx 帧数反映"尝试发送"而非"对端收到"。
  */
+static Uart *s_mav_reply_uart = nullptr;  // nullptr=默认 Serial6；机载 UART8 MAVLink 模式指向 Serial8
+void mavlinkBridgeSetUart(Uart *u) { s_mav_reply_uart = u; }
+
 static void mavSend(const mavlink_message_t &msg)
 {
     if (!mavIntervalOk(msg.msgid))
@@ -133,9 +145,10 @@ static void mavSend(const mavlink_message_t &msg)
     uint8_t buf[MAVLINK_MAX_PACKET_LEN];
     uint16_t len = mavlink_msg_to_send_buffer(buf, &msg);
     extern Uart Serial6;
-    if (Serial6.availableForWrite() >= len + 4)
+    Uart *out_port = s_mav_reply_uart ? s_mav_reply_uart : &Serial6;
+    if (out_port->availableForWrite() >= len + 4)
     {
-        Serial6.write(buf, len);
+        out_port->write(buf, len);
         // 只有真正写进数传口才计数——用于验证「MAVLink 确实在发」，
         // 不依赖是否接了数传（TX 计数与对端是否在线无关）。
         s_mav_tx_frames++;
@@ -288,17 +301,92 @@ static void mavHandleCommand(const mavlink_command_long_t &cmd)
         }
         break;
 
-    case MAV_CMD_COMPONENT_ARM_DISARM:  // 400 —— 安全红线：拒绝
-        mavlinkSendStatustext(MAV_SEVERITY_WARNING,
+    case MAV_CMD_COMPONENT_ARM_DISARM:  // 400 —— 默认拒绝；BFS_GS_ONLY_MISSION_ARM 下走带安全门的会话解锁
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    {
+        auto &gs = bfs::gspilot::Session::instance();
+        bfs::gspilot::Env genv;
+        genv.on_ground = !bfs::arming::isAirborneAtArmRequest(
+            estimated_height, static_cast<float>(INS_GNSS_Packet.velocity_down));
+        genv.nav_ready_arm = bfs::arming::navReadyForGroundArm(
+            g_ekf_converged, indoorBaroRelativeArmReady(), nav_system_initialized);
+        genv.armed = g_is_unlocked;
+        genv.cur_u = estimated_height;
+        genv.fc_mode = static_cast<uint8_t>(g_current_flight_mode);
+        // 若尚未开启会话，普通 ARM 指令自动开启会话租约（不伪造 CH10 边沿，直接会话授权由 TUNNEL 开启）
+        if (!gs.sessionActive(millis())) gs.startSession(millis());
+        gs.refreshLink(millis());
+        const uint8_t rr = gs.armRequest(millis(), cmd.param1 > 0.5f, genv);
+        if (rr == bfs::gspilot::kOk) {
+            mavSendCommandAck(cmd.command, MAV_RESULT_ACCEPTED);
+        } else {
+            mavlinkSendStatustext(MAV_SEVERITY_WARNING, "GS arm refused (nav/env/lease)");
+            mavSendCommandAck(cmd.command, MAV_RESULT_DENIED);
+        }
+        break;
+    }
+#else
+    mavlinkSendStatustext(MAV_SEVERITY_WARNING,
                           "Arm via RC CH5 only (MAVLink arm denied)");
-        mavSendCommandAck(cmd.command, MAV_RESULT_UNSUPPORTED);
-        break;
+    mavSendCommandAck(cmd.command, MAV_RESULT_UNSUPPORTED);
+    break;
+#endif
 
-    case MAV_CMD_DO_SET_MODE:  // 176 —— 模式由 RC 每帧判定，拒绝
-        mavlinkSendStatustext(MAV_SEVERITY_WARNING,
-                          "Mode via RC CH6 only (MAVLink mode denied)");
-        mavSendCommandAck(cmd.command, MAV_RESULT_UNSUPPORTED);
+    case MAV_CMD_DO_SET_MODE:  // 176
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    {
+        auto &gs = bfs::gspilot::Session::instance();
+        const int cm = static_cast<int>(cmd.param2 + (cmd.param2 >= 0 ? 0.5f : -0.5f));
+        // ArduCopter custom_mode 映射：0 STABILIZE(手动) / 2 ALT_HOLD(定高) / 5 LOITER(定点) / 4 GUIDED
+        int8_t req_mode = -1;
+        if (cm == 0) req_mode = 0;
+        else if (cm == 2) req_mode = 1;
+        else if (cm == 5 || cm == 4) req_mode = 2;
+        if (req_mode < 0 || !gs.sessionActive(millis())) {
+            if (!gs.sessionActive(millis())) gs.startSession(millis());
+            if (req_mode < 0) {
+                mavSendCommandAck(cmd.command, MAV_RESULT_UNSUPPORTED);
+                break;
+            }
+        }
+        gs.refreshLink(millis());
+        gs.fc_mode_req = req_mode;
+        gs.sp_valid = false;
+        mavSendCommandAck(cmd.command, MAV_RESULT_ACCEPTED);
         break;
+    }
+#else
+    mavlinkSendStatustext(MAV_SEVERITY_WARNING,
+                          "Mode via RC CH6 only (MAVLink mode denied)");
+    mavSendCommandAck(cmd.command, MAV_RESULT_UNSUPPORTED);
+    break;
+#endif
+
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    case MAV_CMD_PREFLIGHT_STORAGE:
+    {
+        if (g_is_unlocked || failsafe_in_flight || g_hil_mode || run_mode::bench()) {
+            mavlinkSendStatustext(MAV_SEVERITY_WARNING, "Param save denied: armed");
+            mavSendCommandAck(cmd.command, MAV_RESULT_DENIED);
+            break;
+        }
+        if (cmd.param1 == 1.f) {
+            static float save_vals[paramstore::kMaxParams];
+            const uint16_t n = anoParamCount();
+            for (uint16_t i = 0; i < n && i < paramstore::kMaxParams; ++i) {
+                if (!anoParamReadFloat(i, &save_vals[i])) {
+                    mavSendCommandAck(cmd.command, MAV_RESULT_FAILED);
+                    return;
+                }
+            }
+            const bool ok = (n > 0 && n <= paramstore::kMaxParams) && paramstore::storeSave(save_vals, n);
+            mavSendCommandAck(cmd.command, ok ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED);
+        } else {
+            mavSendCommandAck(cmd.command, MAV_RESULT_UNSUPPORTED);
+        }
+        break;
+    }
+#endif
 
     case MAV_CMD_SET_MESSAGE_INTERVAL:         // 511：地面站设置消息频率
     {
@@ -356,6 +444,7 @@ static void mavHandleCommandLong(const mavlink_message_t &msg)
 {
     mavlink_command_long_t cmd;
     mavlink_msg_command_long_decode(&msg, &cmd);
+    if ((cmd.target_system && cmd.target_system!=1) || (cmd.target_component && cmd.target_component!=1)) return;
     mavHandleCommand(cmd);
 }
 
@@ -370,6 +459,7 @@ static void mavHandleCommandInt(const mavlink_message_t &msg)
 {
     mavlink_command_int_t ci;
     mavlink_msg_command_int_decode(&msg, &ci);
+    if ((ci.target_system && ci.target_system!=1) || (ci.target_component && ci.target_component!=1)) return;
     // 现有命令只使用 param1/param2/command；转换为统一结构处理。
     mavlink_command_long_t cmd{};
     cmd.command = ci.command;
@@ -476,6 +566,7 @@ void mavlinkHandleRx(const mavlink_message_t &msg)
     {
         mavlink_param_set_t set;
         mavlink_msg_param_set_decode(&msg, &set);
+        if (set.target_system!=1 || set.target_component>1) break;
         int16_t id = mavParamIdFromMavName(set.param_id);  // 短名反向映射
         // 与 AnoCom 0xE1 / DBG param set 同口径：解锁或失控保护空中保持解锁时拒绝改写参数。
         // 地面站远程解锁本就是红线，飞行中通过 UDP 转发 MAVLink PARAM_SET 同样不可放行。
@@ -521,6 +612,120 @@ void mavlinkHandleRx(const mavlink_message_t &msg)
     case MAVLINK_MSG_ID_MISSION_CLEAR_ALL:      // 45
         mavSendMissionAck(msg, MAV_MISSION_UNSUPPORTED);
         break;
+
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    case MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED:  // 位置或速度给定
+    {
+        mavlink_set_position_target_local_ned_t sp;
+        mavlink_msg_set_position_target_local_ned_decode(&msg, &sp);
+        if (sp.target_system!=1 || sp.target_component>1 || sp.coordinate_frame!=MAV_FRAME_LOCAL_NED) break;
+        auto &gs = bfs::gspilot::Session::instance();
+        bfs::gspilot::Env genv;
+        genv.on_ground = !bfs::arming::isAirborneAtArmRequest(
+            estimated_height, static_cast<float>(INS_GNSS_Packet.velocity_down));
+        genv.nav_ready_arm = true;
+        genv.armed = g_is_unlocked;
+        genv.cur_n = relative_north;
+        genv.cur_e = relative_east;
+        genv.cur_u = estimated_height;
+        genv.fc_mode = static_cast<uint8_t>(g_current_flight_mode);
+        const uint8_t rr = gs.applyMavLocalPosVel(
+            millis(), sp.type_mask, sp.x, sp.y, sp.z, sp.vx, sp.vy, sp.vz,
+            sp.yaw, sp.yaw_rate, genv, static_cast<float>(AHRS_Packet.Heading));
+        if (rr == bfs::gspilot::kOk) {
+            if (!gs.sessionActive(millis())) gs.startSession(millis());
+            gs.refreshLink(millis());
+        }
+    }
+    break;
+#endif
+
+    case MAVLINK_MSG_ID_SET_ATTITUDE_TARGET:  // 82：四元数目标姿态 + 机体偏航角速度
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    {
+        mavlink_set_attitude_target_t att;
+        mavlink_msg_set_attitude_target_decode(&msg, &att);
+        if (att.target_system!=1 || att.target_component>1 ||
+            (!(att.type_mask & 4U) && !std::isfinite(att.body_yaw_rate))) break;
+        // type_mask: bit2(4)=忽略 yaw rate，bit7(128)=忽略姿态四元数（pymavlink 常量已核对）
+        if (!(att.type_mask & 128U)) {
+            float qn = std::sqrt(att.q[0]*att.q[0] + att.q[1]*att.q[1] + att.q[2]*att.q[2] + att.q[3]*att.q[3]);
+            if (qn > 1e-6f && std::isfinite(qn)) {
+                Quaternion q;
+                q.w = att.q[0] / qn; q.x = att.q[1] / qn; q.y = att.q[2] / qn; q.z = att.q[3] / qn;
+                float rr_rad = 0.f, pp_rad = 0.f, yy_rad = 0.f;
+                quaternionToEuler(q, rr_rad, pp_rad, yy_rad);
+                const float yaw_dps = (att.type_mask & 4U) ? 0.f : (att.body_yaw_rate * 57.2957795f);
+                auto &gs = bfs::gspilot::Session::instance();
+                gs.applyAttitude(millis(), rr_rad * 57.2957795f, pp_rad * 57.2957795f, yaw_dps);
+                if (!gs.sessionActive(millis())) gs.startSession(millis());
+                gs.refreshLink(millis());
+            }
+        }
+    }
+    break;
+#endif
+
+    case MAVLINK_MSG_ID_TUNNEL:  // 385：0x4743 承载 GCS 会话/推进/协议切换扩展帧（与 0xC4 同一份 20B/32B 编解码）
+#ifdef BFS_GS_ONLY_MISSION_ARM
+    {
+        mavlink_tunnel_t tun;
+        mavlink_msg_tunnel_decode(&msg, &tun);
+        if (tun.target_system!=1 || tun.target_component!=1 || !msg.sysid || !msg.compid ||
+            tun.payload_type != 0x4743 || tun.payload_length != bfs::gspilot::kReqBytes ||
+            tun.payload[0]!=bfs::gspilot::kVersion) break;
+        auto &gs = bfs::gspilot::Session::instance();
+        if (tun.payload[1] == bfs::gspilot::kCmdProtoSwitch) {
+            // 传输层协议切换：回 TUNNEL 确认后再延时切换 UART8
+            if (g_is_unlocked || failsafe_in_flight || !std::isfinite(bfs::gspilot::rdF32(tun.payload+4))) break;
+            // MAVLink 生成的打包函数固定复制整个 payload 数组。
+            uint8_t rep[sizeof(tun.payload)]{};
+            rep[0] = bfs::gspilot::kVersion;
+            rep[1] = tun.payload[1];
+            bfs::gspilot::wrLe16(rep + 2, bfs::gspilot::rdLe16(tun.payload + 2));
+            rep[4] = bfs::gspilot::kOk;
+            rep[5] = gs.sessionActive(millis()) ? 0x01 : 0x00;
+            mavlink_message_t tm;
+            uint8_t target_sys = msg.sysid ? msg.sysid : 255;
+            uint8_t target_comp = msg.compid ? msg.compid : 190;
+            mavlink_msg_tunnel_pack(1, MAV_COMP_ID_AUTOPILOT1, &tm, target_sys, target_comp,
+                                    0x4743, bfs::gspilot::kRespBytes, rep);
+            if (mavIntervalOk(tm.msgid)) {
+                uint8_t raw[MAVLINK_MAX_PACKET_LEN];
+                uint16_t rl = mavlink_msg_to_send_buffer(raw, &tm);
+                extern Uart Serial6;
+                Uart *op = s_mav_reply_uart ? s_mav_reply_uart : (&Serial6);
+                if (op->availableForWrite() >= rl + 4) { op->write(raw, rl); }
+            }
+            gsScheduleUart8ProtoSwitch(bfs::gspilot::rdF32(tun.payload + 4) > 0.5f ? 1 : 0);
+            break;
+        }
+        bfs::gspilot::Env genv;
+        genv.on_ground = !bfs::arming::isAirborneAtArmRequest(
+            estimated_height, static_cast<float>(INS_GNSS_Packet.velocity_down));
+        genv.nav_ready_arm = bfs::arming::navReadyForGroundArm(
+            g_ekf_converged, indoorBaroRelativeArmReady(), nav_system_initialized);
+        genv.armed = g_is_unlocked;
+        genv.cur_n = relative_north;
+        genv.cur_e = relative_east;
+        genv.cur_u = estimated_height;
+        genv.fc_mode = static_cast<uint8_t>(g_current_flight_mode);
+        uint8_t rep[sizeof(tun.payload)]{};
+        if (gs.handle(millis(), tun.payload, bfs::gspilot::kReqBytes, genv, rep)) {
+            mavlink_message_t tm;
+            mavlink_msg_tunnel_pack(1, MAV_COMP_ID_AUTOPILOT1, &tm,
+                                    msg.sysid ? msg.sysid : 255, msg.compid ? msg.compid : 190,
+                                    0x4743, bfs::gspilot::kRespBytes, rep);
+            // TUNNEL 回执不受遥测调频间隔限制：直接经 mavSend 之外的可靠出口写（借用非调频分支）
+            uint8_t raw[MAVLINK_MAX_PACKET_LEN];
+            uint16_t rl = mavlink_msg_to_send_buffer(raw, &tm);
+            Uart *op = s_mav_reply_uart ? s_mav_reply_uart : nullptr;
+            if (op == nullptr) { extern Uart Serial6; op = &Serial6; }
+            if (op->availableForWrite() >= rl + 4) { op->write(raw, rl); }
+        }
+    }
+    break;
+#endif
 
     default:
         break;  // HEARTBEAT 等忽略（遥测下行持续应答 QGC 的存在性）

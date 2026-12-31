@@ -33,3 +33,10 @@ void mavlinkBridgeTick();
 
 // STATUSTEXT 入队（severity 见 MAV_SEVERITY 枚举；文本 ≤50B 截断）
 void mavlinkSendStatustext(uint8_t severity, const char *text);
+
+class Uart;
+// 地面站双协议运行时路由：nullptr 表示恢复默认 Serial6 出口
+void mavlinkBridgeSetUart(Uart *u);
+#ifdef BFS_GS_ONLY_MISSION_ARM
+void gsScheduleUart8ProtoSwitch(uint8_t target);  // target: 0=AnoCom, 1=MAVLink（延时 100ms 切换确保回执发出）
+#endif

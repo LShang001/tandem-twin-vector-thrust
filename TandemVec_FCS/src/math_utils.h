@@ -220,10 +220,11 @@ inline float getServoAngle(int servoPin)
  * @param mode_channel_val 模式通道的 PWM 值 (988-2012)
  * @return ControlMode 当前飞行模式枚举值
  */
-inline ControlMode getControlMode(float mode_channel_val)
+inline ControlMode getControlMode(float mode_channel_val, float ch5_pwm = -1.0f)
 {
   // 安全联锁：未解锁时强制手动模式
-  if (raw_rc_values[4] < 1500)
+  const float ch5_val = (ch5_pwm >= 0.0f) ? ch5_pwm : static_cast<float>(raw_rc_values[4]);  // ch5_pwm<0 沿用物理 CH5
+  if (ch5_val < 1500)
   {
     return MANUAL;
   }

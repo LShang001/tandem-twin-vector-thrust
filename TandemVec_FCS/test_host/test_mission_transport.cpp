@@ -17,6 +17,11 @@ static void sendReply(const mavlink_message_t &m){reply=m;++sent;}
 int main(){
   MavService svc;
   mavlink_message_t m;
+  uint8_t extension[128]{};
+  mavlink_msg_tunnel_pack(255,190,&m,1,1,0x4743,20,extension);
+  assert(!svc.handle(m,sendReply,9,true) && !sent);
+  mavlink_msg_tunnel_pack(255,190,&m,2,1,kControlPayload,20,extension);
+  assert(svc.handle(m,sendReply,9,true) && !sent);
   mavlink_msg_mission_count_pack(255,190,&m,2,1,2,0,0);
   assert(svc.handle(m,sendReply,10,true)&&!sent);
   mavlink_msg_mission_count_pack(255,190,&m,1,1,129,0,0);
