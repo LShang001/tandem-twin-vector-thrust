@@ -2492,17 +2492,26 @@ void handleNavigationSystem()
 #else
   const bool hacc_gate_for_nav = false;
 #endif
-  const bool gnss_full_quality_for_nav = gnss_quality_ok && !hacc_gate_for_nav;
+  const bool full_quality = gnss_quality_ok && !hacc_gate_for_nav;
   // 首次真实重锚必须使用高精度解；低精度/野值帧不能把 EKF 从假原点锚到错误位置。
   const bool gnss_quality_for_reanchor =
-      gnss_full_quality_for_nav &&
+      full_quality &&
       gnss_epoch.horz_acc_m > 0.0f &&
       gnss_epoch.horz_acc_m <= GNSS_INIT_MAX_H_ACC_M &&
       (gnss_epoch.vert_acc_m <= 0.0f ||
        gnss_epoch.vert_acc_m <= GNSS_INIT_MAX_V_ACC_M) &&
       (gnss_epoch.spd_acc_mps <= 0.0f ||
        gnss_epoch.spd_acc_mps <= GNSS_INIT_MAX_S_ACC_MPS);
-  const bool gnss_downgrade_quality_for_nav = has_gnss_epoch && lever_ready && !gnss_full_quality_for_nav && gnssEpochQualifiesForDowngrade(gnss_epoch);
+  const bool first_anchor_ready = InsGnssShouldReanchor(
+      has_gnss_epoch, gnss_quality_for_reanchor, gnss_time_mapping_valid,
+      gnss_measurement_age_s, GNSS_FIRST_REANCHOR_MAX_AGE_S,
+      nav_initialized_with_fake_origin, nav_has_real_gnss_anchor);
+  // 初始化仍按原逻辑选择真/假原点。假原点已建立后，仅首个合格历元能切换基准。
+  const bool origin_allows_update = !nav_system_initialized || InsGnssOriginAllowsUpdate(
+      nav_initialized_with_fake_origin, g_is_unlocked, first_anchor_ready);
+  const bool gnss_full_quality_for_nav = full_quality && origin_allows_update;
+  const bool gnss_downgrade_quality_for_nav = origin_allows_update && has_gnss_epoch &&
+      lever_ready && !full_quality && gnssEpochQualifiesForDowngrade(gnss_epoch);
   bool gnss_instant_valid_for_nav = gnss_full_quality_for_nav;
 
   // 慢漂移/欺骗一致性：只在完整质量 epoch 上做窗口检验；Suspect 时把
@@ -3810,16 +3819,7 @@ void handleNavigationSystem()
 
       // 带fake origin且已解锁：无GNSS姿态模式，首次GNSS不硬重锚（会重置位置/
       // 速度）；等上锁后再锚定。位置保持功能在无GNSS时不可用。
-      const bool defer_reanchor_while_armed =
-          g_is_unlocked && nav_initialized_with_fake_origin;
-      if (!defer_reanchor_while_armed &&
-          InsGnssShouldReanchor(has_gnss_epoch,
-                                gnss_quality_for_reanchor,
-                                gnss_time_mapping_valid,
-                                gnss_measurement_age_s,
-                                GNSS_FIRST_REANCHOR_MAX_AGE_S,
-                                nav_initialized_with_fake_origin,
-                                nav_has_real_gnss_anchor))
+      if (first_anchor_ready && !g_is_unlocked)
       {
         // 无 GNSS 时使用假原点启动后，首次真实 GNSS 与假原点可能相差很远。
         // 此时不能走普通残差门控，应直接把位置/速度重锚定到真实 GNSS，姿态和 IMU 零偏保持连续。

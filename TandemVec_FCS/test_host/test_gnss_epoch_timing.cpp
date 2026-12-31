@@ -66,6 +66,14 @@ int main()
   require(!InsGnssShouldReanchor(true, true, true, 0.05f,
                                 kMaxReanchorAgeS, true, true));
 
+  // 弱定位、过期定位与飞行中的假原点不能进入内部重捕获路径。
+  require(!InsGnssOriginAllowsUpdate(true, false, false));
+  require(!InsGnssOriginAllowsUpdate(true, true, true));
+  require(!InsGnssOriginAllowsUpdate(true, true, false));
+  require(InsGnssOriginAllowsUpdate(true, false, true));
+  require(InsGnssOriginAllowsUpdate(false, false, false));
+  require(InsGnssOriginAllowsUpdate(false, true, false));
+
   constexpr uint32_t kWeekMs = 604800000U;
   constexpr uint32_t kBaseDelayUs = 15000U;
 

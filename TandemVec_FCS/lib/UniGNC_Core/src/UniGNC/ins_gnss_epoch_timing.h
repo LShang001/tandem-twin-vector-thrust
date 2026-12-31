@@ -47,6 +47,13 @@ inline bool InsGnssShouldReanchor(const bool has_epoch,
          initialized_with_fake_origin && !has_real_anchor;
 }
 
+// 假原点下，在首个可信历元接管前，不把绝对位置交给常规或降级更新。
+// 两条路径都能进入 EKF 内部的连续拒绝重置，单纯放大位置方差无法隔离基准。
+inline bool InsGnssOriginAllowsUpdate(bool fake_origin, bool armed, bool first_anchor_ready)
+{
+  return !fake_origin || (!armed && first_anchor_ready);
+}
+
 inline int32_t InsGnssTowDeltaMs(const uint32_t epoch_tow_ms,
                                 const uint32_t reference_tow_ms)
 {
