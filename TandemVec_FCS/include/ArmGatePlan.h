@@ -11,9 +11,7 @@
  *          本模块把判据收敛成单一事实源：只在「地面 + 锁定→解锁沿」要求检查。
  * @frame  N/A（纯标量判据，不涉坐标系）
  * @units   m（相对起飞点高度，向上为正）、m/s（NED 垂速，向下为正）
- * @note   空中判据刻意取宽松（宁可判成空中）：空中分支只放行不拦截，
- *         误判成空中只是少查一次；误判成地面却会把空中解锁拦掉，后果是坠机。
- *         地面静止时高度与垂速都在零附近，0.5 m / 0.5 m/s 足以区分。
+ * @note   高度漂移不能证明本次启动曾经飞行。仅已经实际解锁的航段保留原空中恢复特例。
  * @test   test_host/test_arm_gate.cpp
  * @see    flight_control.cpp 步骤 2 解锁开关段
  */
@@ -21,6 +19,7 @@
 #define TANDEMVEC_ARM_GATE_PLAN_H
 
 #include <cmath>
+#include <stdint.h>
 
 namespace bfs {
 namespace arming {
@@ -34,7 +33,7 @@ constexpr float kInAirSpeedMps = 0.5f;
  * @brief 按高度与垂速判定当前是否在空中
  * @param[in] height_up_m  相对起飞点高度，向上为正 [m]
  * @param[in] vel_down_mps NED 垂速，向下为正 [m/s]
- * @return true = 在空中（解锁请求一律放行）
+ * @return true = 存在空中风险，禁止将此结果单独作为解锁放行依据
  * @note 非有限输入判为**在空中**：解算异常时优先保证能解锁，
  *       而不是把一个可能正在飞行的状态锁死。
  */
@@ -48,11 +47,28 @@ inline bool isAirborneAtArmRequest(float height_up_m, float vel_down_mps)
            std::fabs(vel_down_mps) > kInAirSpeedMps;
 }
 
+/** 只记录已通过所有解锁门的上一拍。冷启动、台架结束均无空中恢复资格。
+ *  上锁后连续静止且低垂速满 3 s 清除资格；短时误锁不等待静止确认。 */
+struct RecoveryHistory {
+    bool admitted = false;
+    bool settling = false;
+    uint32_t since = 0;
+    void observe(bool armed, bool stationary, float down, uint32_t now) {
+        if (armed) admitted = true;
+        if (armed || !admitted || !stationary || !std::isfinite(down) || std::fabs(down) > kInAirSpeedMps) {
+            settling = false;
+            return;
+        }
+        if (!settling) { settling = true; since = now; }
+        if (now - since >= 3000U) { admitted = false; settling = false; }
+    }
+};
+
 /**
  * @brief 本次解锁请求是否需要校验导航就绪
  *
- * 只有同时满足三条才检查：当前处于锁定、请求解锁、且在地面。
- * 其余情况（已解锁、请求仍是锁、在空中）一律不检查。
+ * 首次解锁和已静置上锁后的新请求必查。只有有历史且存在空中风险的恢复请求可免查。
+ * @param[in] recoveryEligible 当前航段曾实际解锁且未确认静置上锁
  *
  * @param[in] currently_unlocked 固件当前解锁状态
  * @param[in] requested_unlocked 本次从通道解析出的解锁请求
@@ -63,13 +79,14 @@ inline bool isAirborneAtArmRequest(float height_up_m, float vel_down_mps)
 inline bool armGateRequiresNavReady(bool currently_unlocked,
                                     bool requested_unlocked,
                                     float height_up_m,
-                                    float vel_down_mps)
+                                    float vel_down_mps,
+                                    bool recoveryEligible)
 {
     if (currently_unlocked || !requested_unlocked)
     {
         return false;
     }
-    return !isAirborneAtArmRequest(height_up_m, vel_down_mps);
+    return !recoveryEligible || !isAirborneAtArmRequest(height_up_m, vel_down_mps);
 }
 
 /**

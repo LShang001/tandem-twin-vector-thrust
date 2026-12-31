@@ -268,22 +268,26 @@ void process_control_inputs(ControlInputs_t &inputs)
 
   // 解锁门（★ 2026-12-05 改为地面/空中分开处理，判据收在 ArmGatePlan.h）：
   //   地面：每次「锁定→解锁」都检查 EKF 收敛与导航就绪；
-  //   空中：一律放行，保证空中误上锁后能立刻解锁恢复控制。
+  //   空中恢复：仅已实际解锁的航段允许立即恢复。首次解锁不能仅凭估计高度漂移免查。
   //
   //   为什么不能统一检查：g_ekf_converged 的判据含 speed < 0.5 m/s
   //   （见 navigation_task.cpp updateEkfConvergence），飞行中恒为 false。
   //   若空中也检查，误 disarm 之后就再也解不开，等于空中永久上锁坠落。
   //   原实现用「同一上电周期只查一次」规避这点，代价是落地后重新解锁也不查。
+  static bfs::arming::RecoveryHistory recovery;
+  if (run_mode::bench() && !g_hil_mode) recovery = {};
+  const float armDown = static_cast<float>(INS_GNSS_Packet.velocity_down);
+  recovery.observe(g_is_unlocked, g_nav_static_frames > 0 && nav_system_initialized, armDown, millis());
   if (bfs::arming::armGateRequiresNavReady(
           g_is_unlocked, inputs.is_unlocked, estimated_height,
-          static_cast<float>(INS_GNSS_Packet.velocity_down)))
+          armDown, recovery.admitted))
   {
     // 通用路径仍为 EKF 已收敛 + 导航系统已初始化；室内假原点下三维位置 σ 含不可观的
     // 水平位置 σ，允许改用室内气压相对收敛判据（垂向 σ/速度 σ/倾角 σ/地面速度/3s 保持全保留，
     // 且要求气压新鲜有效，纯函数 navReadyForGroundArm 在 ArmGatePlan.h，宿主单测覆盖）。
     const bool nav_ready = bfs::arming::navReadyForGroundArm(
         g_ekf_converged, indoorBaroRelativeArmReady(), nav_system_initialized);
-    if (!nav_ready)
+    if (!nav_ready || !std::isfinite(estimated_height) || !std::isfinite(armDown))
     {
       inputs.is_unlocked = false;
     }
