@@ -110,7 +110,7 @@ AST 比对确认无行为变化</p>
 </tr>
 <tr>
 <td>渲染</td>
-<td><code>blender-test/**</code></td>
+<td><code>assets/blender-render/**</code></td>
 <td style="text-align: right;">2</td>
 <td style="text-align: right;">1 126</td>
 <td>2/2</td>
@@ -577,8 +577,8 @@ ZUPT/重力、标量航向分别实现；门限常量与固件逐个核对</td>
 </tr>
 </tbody>
 </table>
-<h3 id="23-脚本与工具scriptstoolsblender-testpy-web-lab">2.3
-脚本与工具（<code>scripts</code>、<code>tools</code>、<code>blender-test</code>、<code>py-web-lab</code>）</h3>
+<h3 id="23-脚本与工具scriptstoolsassetsblender-renderpy-web-lab">2.3
+脚本与工具（<code>scripts</code>、<code>tools</code>、<code>assets/blender-render</code>、<code>py-web-lab</code>）</h3>
 <table>
 <thead>
 <tr>
@@ -680,7 +680,7 @@ ZUPT/重力、标量航向分别实现；门限常量与固件逐个核对</td>
 <td>渲染≠物理</td>
 <td>渲染力臂 ±1.78 m ≠ 物理 0.315 m</td>
 <td>MOD-002 §6</td>
-<td><code>browser/aircraft-view.mjs</code>、<code>blender-test/anim.py</code></td>
+<td><code>browser/aircraft-view.mjs</code>、<code>assets/blender-render/anim.py</code></td>
 <td>一致</td>
 <td>两处 L0 均写明"示意性非尺度模型"，禁止据图估算物理量</td>
 </tr>
@@ -1050,7 +1050,7 @@ string（<code>r"$\,$"</code>）；本轮未改（避免行为/输出文本变�
 </tr>
 <tr>
 <td><strong>P2-5</strong></td>
-<td><code>blender-test/anim.py</code></td>
+<td><code>assets/blender-render/anim.py</code></td>
 <td>宏 <code>bpy</code> 依赖，无法在 CPython 下
 import（无离线校验路径）</td>
 <td>渲染脚本只能人工跑</td>
@@ -1276,5 +1276,5 @@ m（无水平位置环，符合 P1-5）</td>
 只改分析工具与文档，不动 <code>aircraft-model.json</code> /
 <code>vTrim</code> / <code>dMax</code>。</p>
 </blockquote>
-<footer class="provenance">源文件 <code>docs/04-数学建模/代码理论核查/ANALYSIS-代码理论核查.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-04 01:45</footer></article></body>
+<footer class="provenance">源文件 <code>docs/04-数学建模/代码理论核查/ANALYSIS-代码理论核查.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2027-01-01 02:18</footer></article></body>
 </html>

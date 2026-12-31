@@ -72,7 +72,7 @@ INCLUDE_PREFIXES = (
     "TandemVec_FCS/analyze_ano.js",
     "scripts/",
     "tools/",
-    "blender-test/",
+    "assets/blender-render/",
 )
 
 # 区域划分（供 --area 使用），按前缀归属；一个文件可命中多个区域
@@ -140,7 +140,7 @@ AREAS = {
         "simulations/py-web-lab/",
         "TandemVec-EKF-Report/sim/",
         "scripts/",
-        "blender-test/",
+        "assets/blender-render/",
         "tools/",
     ),
 }

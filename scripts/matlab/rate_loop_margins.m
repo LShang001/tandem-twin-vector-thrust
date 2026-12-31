@@ -3,7 +3,7 @@
 % 比较 fixed / detune70 / lead / AAF 的增益、相位与附加延迟裕度。
 % 注意：这是 L1 线性近似，不含位置环、磁融合和真实振动；不能当实机结论。
 %
-% 运行：matlab -batch "run('matlab/analysis/rate_loop_margins.m')"
+% 运行：matlab -batch "run('scripts/matlab/rate_loop_margins.m')"
 % 输出：sim-data/matlab-2026-10-25/rate_loop_margins.json / .png
 
 clear; clc;

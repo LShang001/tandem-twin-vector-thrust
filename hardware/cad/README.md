@@ -15,9 +15,9 @@
 
 | 原仓库路径 | Release 资产名 | 大小（MiB） | 完整 SHA-256 |
 |---|---|---:|---|
-| `CAD设计/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc` | `coaxial_vtvl_optflow_base_smoothed_20261224.sc` | 118.10 | `df64bd92ffd7a2ddf18b1ea823e22caa0194fc953d22fb9882d871cd90eee6af` |
-| `CAD设计/电动共轴双桨VTVL飞行器.step` | `coaxial_vtvl_20261221.step` | 70.41 | `feb6e7d75244d4f172a2be9aa7edaa80362cd50b65ea8da8219678eabbdad30e` |
-| `CAD设计/电动共轴双桨VTVL飞行器_全修复_20261224.sc` | `coaxial_vtvl_full_repair_20261224.sc` | 53.42 | `b8b5e6ca83014742f215ed1500610826615d5f020c0bfb6920206ab443c18993` |
+| `hardware/cad/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc` | `coaxial_vtvl_optflow_base_smoothed_20261224.sc` | 118.10 | `df64bd92ffd7a2ddf18b1ea823e22caa0194fc953d22fb9882d871cd90eee6af` |
+| `hardware/cad/电动共轴双桨VTVL飞行器.step` | `coaxial_vtvl_20261221.step` | 70.41 | `feb6e7d75244d4f172a2be9aa7edaa80362cd50b65ea8da8219678eabbdad30e` |
+| `hardware/cad/电动共轴双桨VTVL飞行器_全修复_20261224.sc` | `coaxial_vtvl_full_repair_20261224.sc` | 53.42 | `b8b5e6ca83014742f215ed1500610826615d5f020c0bfb6920206ab443c18993` |
 
 ## 3. 检查图像
 

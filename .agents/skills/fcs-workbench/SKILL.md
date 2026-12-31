@@ -135,7 +135,7 @@ tools/tvc-cli.cmd --port COM10 param set rc_rate 0.6
 tools/tvc-cli.cmd --port COM10 param set rc_expo[0] 0.3      # roll 中心更细腻
 tools/tvc-cli.cmd --port COM10 param set rc_super[0] 0.8     # roll 边缘更暴力
 tools/tvc-cli.cmd --port COM10 --json param verify rc_super[2] 0.55
-# 曲线图对照：项目根 rc-curve.png（默认参数渲染）
+# 曲线图对照：assets/figures/rc-curve.png（默认参数渲染）
 ```
 
 - 满杆角速度 = rc_rate×200/(1−super)：默认 333/222°/s；rc_rate=1.0 时 667°/s（触 600 限幅兜底）

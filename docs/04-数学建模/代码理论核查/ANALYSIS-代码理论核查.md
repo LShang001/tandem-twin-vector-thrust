@@ -16,7 +16,7 @@
 | EKF 研究仿真 | `TandemVec-EKF-Report/sim/**` | 20 | 5 099 | 20/20 | ~90 | ekf_core/hifi_core/opt_ekf 为理论关键文件 |
 | 脚本 | `scripts/**` | 11 | 1 751 | 11/11 | ~50 | MPC/自适应/辨识/配平 |
 | 工具 | `tools/sync-params.py`、`tools/build-standalone.py` | 2 | 301 | 2/2 | 8 | `build-docs.py`/`check-links.py`/`check-code-comments.py` 由 Lead 负责 |
-| 渲染 | `blender-test/**` | 2 | 1 126 | 2/2 | 4 | 渲染层，`@theory N/A` |
+| 渲染 | `assets/blender-render/**` | 2 | 1 126 | 2/2 | 4 | 渲染层，`@theory N/A` |
 
 合计：**80 文件**（检查器口径，含 Lead 负责的 3 个 `tools/` 文件）/ 约 14.6 k 行；本轮实改 **73 文件**（64 `.py` + 9 `.mjs`）。L0 覆盖率 80/80，理论关键文件 6/6 均有 `@ref REF-/MOD-/CTL-/THY-`。
 
@@ -77,7 +77,7 @@
 | A-38 | pos-hold 体轴映射 | 北=pitch(y)、东=roll(z)（悬停构型） | 验收报告 §2b、AGENTS 2026-10-21 | `hifi/run_scenes_opt.SceneRunner` | 一致 | `rotvec=[0, sp·aN/g, sr·aE/g]` 后 `Q_HOVER⊗Exp(rotvec)`；注释明写"旧实现把东向塞进 x(偏航) 导致位置保持无效" |
 | A-39 | 姿态/航向工具 | `ZYX` 欧拉↔四元数、`wrap_pi` | MOD-002 §4.1 | `quat_to_euler/quat_from_yp/wrap_pi`（ekf_core、hifi_core、opt_ekf） | 一致 | `pitch=−asin(C20)` 与固件 `quat2angle` 同式；`wrap_pi` 用 fmod 后再折回 (−π,π] |
 
-### 2.3 脚本与工具（`scripts`、`tools`、`blender-test`、`py-web-lab`）
+### 2.3 脚本与工具（`scripts`、`tools`、`assets/blender-render`、`py-web-lab`）
 
 | ID | 模块/符号 | 理论要素 | 文献出处 | 代码位置（符号名） | 结论 | 证据 |
 |----|-----------|----------|----------|--------------------|------|------|
@@ -89,7 +89,7 @@
 | A-45 | 单文件构建 | ESM→tiny-AMD 依赖闭包内联，file:// 可直开 | N/A（构建工具） | `tools/build-standalone.build_bundle/build_html` | 一致 | 不支持的语法形式直接报错，不静默降级 |
 | A-46 | 实验台控制律 | SAS 逐位对齐 `control.mjs`；INDI/LQR/ADRC 移植 | MOD-001 §8、`ch10/ch14/ch16` | `server/controllers.py` | 一致（1 项回归失败见 P1-4） | 交叉验证门槛 <1e-6；`tests/test_algorithms.py` 5/6 通过 |
 | A-47 | 子步/帧步长 | 帧 delta≤0.05 s、子步≤0.004 s（红线） | 行为保持红线清单 | `server/sim.py`、`core.rk4_step` | 一致 | `n=max(1,ceil(dt/maxStep))`；`simulate.py/controllers.py` 默认 dt=0.004 |
-| A-48 | 渲染≠物理 | 渲染力臂 ±1.78 m ≠ 物理 0.315 m | MOD-002 §6 | `browser/aircraft-view.mjs`、`blender-test/anim.py` | 一致 | 两处 L0 均写明"示意性非尺度模型"，禁止据图估算物理量 |
+| A-48 | 渲染≠物理 | 渲染力臂 ±1.78 m ≠ 物理 0.315 m | MOD-002 §6 | `browser/aircraft-view.mjs`、`assets/blender-render/anim.py` | 一致 | 两处 L0 均写明"示意性非尺度模型"，禁止据图估算物理量 |
 
 ---
 
@@ -153,7 +153,7 @@
 | **P2-2** | `trim_analysis.linearize_at_trim()` docstring | 原注释称 A(12×12)，实际 13×13、状态 0–12 | 读者对照易错 | 已在本轮 L0 更正并写明状态编号 |
 | **P2-3** | `hifi_core.imu_measure()` / `opt_ekf` 注释 | 悬挂 `# 0.005` 等实现细节无单位说明 | 可维护性 | 已补 `@units` |
 | **P2-4** | 各文件原 docstring 缺失/无 `@file` | 79 文件无 L0（本轮前 85 error） | 门禁不通过、可读性差 | 本轮补齐（见 §5） |
-| **P2-5** | `blender-test/anim.py` | 宏 `bpy` 依赖，无法在 CPython 下 import（无离线校验路径） | 渲染脚本只能人工跑 | L0 已注明"不能在 CPython import" |
+| **P2-5** | `assets/blender-render/anim.py` | 宏 `bpy` 依赖，无法在 CPython 下 import（无离线校验路径） | 渲染脚本只能人工跑 | L0 已注明"不能在 CPython import" |
 | **P2-6** | `py-web-lab/tests/check_*.py`、`pw_verify.py` | 硬编码本机 Playwright Chromium 绝对路径 + 8090 端口 | 换机/CI 直接失败 | 建议抽 `EXE` 到环境变量或 `--exe` 参数 |
 
 ---

@@ -4,8 +4,8 @@
 blobs/
 
 # ---- 大型二进制资产（不纳入Git版本控制）----
-视频/
-零件打印/
+/assets/videos/
+/hardware/printing/
 *.mp4
 *.stl
 *.STEP
@@ -110,8 +110,8 @@ TandemVec_FCS/GCS/build/
 tools/hil/plant_dll.dll
 tools/hil/*.exe
 
-# ---- 超大型 CAD 归档模型（已上传 GitHub Release cad-models-2026-12-24，校验清单见 CAD设计/SHA256SUMS.json）----
-CAD设计/电动共轴双桨VTVL飞行器.step
-CAD设计/电动共轴双桨VTVL飞行器_全修复_20261224.sc
-CAD设计/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc
-CAD设计/光流计底座平滑试验_20261224/光流计底座平滑试验副本.sc
+# ---- 超大型 CAD 归档模型（已上传 GitHub Release cad-models-2026-12-24，校验清单见 hardware/cad/SHA256SUMS.json）----
+hardware/cad/电动共轴双桨VTVL飞行器.step
+hardware/cad/电动共轴双桨VTVL飞行器_全修复_20261224.sc
+hardware/cad/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc
+hardware/cad/光流计底座平滑试验_20261224/光流计底座平滑试验副本.sc

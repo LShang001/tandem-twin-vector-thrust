@@ -4,123 +4,123 @@
   "release_url": "https://github.com/LShang001/tandem-twin-vector-thrust/releases/tag/cad-models-2026-12-24",
   "in_git": [
     {
-      "path": "CAD设计/光流计底座平滑试验_20261224/00_before_86_closeup_65kfaces.png",
+      "path": "hardware/cad/光流计底座平滑试验_20261224/00_before_86_closeup_65kfaces.png",
       "bytes": 704754,
       "sha256": "db814ba6cc8c8dcb88d5c882c7cb0bc3e287d8bd03454bd53d39a7533be2978d"
     },
     {
-      "path": "CAD设计/光流计底座平滑试验_20261224/01_after_86_closeup_147kfaces.png",
+      "path": "hardware/cad/光流计底座平滑试验_20261224/01_after_86_closeup_147kfaces.png",
       "bytes": 669914,
       "sha256": "19991832691c8178aa1e5ed4f445abe8907122ede22c52e6fb86b43c086e683c"
     },
     {
-      "path": "CAD设计/光流计底座平滑试验_20261224/02_before_after_86_comparison.png",
+      "path": "hardware/cad/光流计底座平滑试验_20261224/02_before_after_86_comparison.png",
       "bytes": 281674,
       "sha256": "8cf18d7b4e93cd0c2c2a03532dc7c9b6af4331892772a0dcb0b6a05e3bcdf0d6"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/01_overall_iso.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/01_overall_iso.png",
       "bytes": 3678655,
       "sha256": "c619da9a0160cbec33c2f3d5432067386ce79b8e8a1ed57fa6d1779b96775adc"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/02_front.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/02_front.png",
       "bytes": 90281,
       "sha256": "18b03bd123b24649637f6beb6dae78a546111ac00e977bb01b919da50a377c4c"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/03_right.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/03_right.png",
       "bytes": 82871,
       "sha256": "a30cfd3ded9d0bf5e62c137ded5b982b295d57671339acfddd2ca05e94360783"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/04_back.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/04_back.png",
       "bytes": 91215,
       "sha256": "9164bae3f3d987e37b37660472fc563c25feb1cf50cd794c1e8e927980d160c2"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/05_top.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/05_top.png",
       "bytes": 1152877,
       "sha256": "4269a24582cdd82317b87a1ef6ec4320370aa35cf42aaabba61332cc8bb58089"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/06_bottom.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/06_bottom.png",
       "bytes": 1148475,
       "sha256": "8459dab79935c57596d754f40d2ccb5ec77eb357be5b82ce6b8b4845e3369827"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/07_close_motorbase_gear.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/07_close_motorbase_gear.png",
       "bytes": 452239,
       "sha256": "271944445b808b40e37ba4b6df101a85513b6ebab8f432d444f903f0fcd08e60"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/08_close_flow_mount.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/08_close_flow_mount.png",
       "bytes": 704754,
       "sha256": "db814ba6cc8c8dcb88d5c882c7cb0bc3e287d8bd03454bd53d39a7533be2978d"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/09_close_pcb_parts.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/09_close_pcb_parts.png",
       "bytes": 1164046,
       "sha256": "512eafbf63920ac43e672e6c13d0af697252cd33d46db86a9bbfcf7601fd46ac"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/10_close_leg_mount.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/10_close_leg_mount.png",
       "bytes": 254983,
       "sha256": "34b334f0f35cb67486eec47e6b1ffa29e9bd9ac4f327de2972b9c10e9a45fa5c"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/11_close_motorbase_alt.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/11_close_motorbase_alt.png",
       "bytes": 369323,
       "sha256": "b2e9bcf3a9bfec1f8297fa6f4c6f72c456ea36a59986ed6a0b2c7cd5f235e9b1"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/12_repaired_highlight_iso.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/12_repaired_highlight_iso.png",
       "bytes": 3678383,
       "sha256": "ac802888e534275b8615b8de7e819a1ed30d41410619a40fde064c53cbaed8b1"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/13_repaired_highlight_closer.png",
+      "path": "hardware/cad/全修复_外观检查_20261224/13_repaired_highlight_closer.png",
       "bytes": 234716,
       "sha256": "c07bd20310fc34b7d4cbb326207569ee267dba885f1ad9691039923d68461af3"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/14_gui_overview.webp",
+      "path": "hardware/cad/全修复_外观检查_20261224/14_gui_overview.webp",
       "bytes": 339260,
       "sha256": "0d6bbde36699f5b8a14a73c598cbd210afa733550bc3d120e9af2a06b47ed26f"
     },
     {
-      "path": "CAD设计/全修复_外观检查_20261224/15_gui_bottom_closeup.webp",
+      "path": "hardware/cad/全修复_外观检查_20261224/15_gui_bottom_closeup.webp",
       "bytes": 369522,
       "sha256": "885f06013fc5ec3af34774bfb1e3031595ca6bb45d7a2ef496bc8449c163af8f"
     },
     {
-      "path": "CAD设计/电动共轴双桨VTVL飞行器.sc",
+      "path": "hardware/cad/电动共轴双桨VTVL飞行器.sc",
       "bytes": 36972768,
       "sha256": "1eacf7689bd8ebb40123c09fd6c382d02843eb9dd16e6402c5cf85d8512d2dc1"
     },
     {
-      "path": "CAD设计/电动共轴双桨VTVL飞行器_修复候选_20261224.sc",
+      "path": "hardware/cad/电动共轴双桨VTVL飞行器_修复候选_20261224.sc",
       "bytes": 37931974,
       "sha256": "cc2ba3842c86092280c55921d7abc097610815b0b73b21bf960f02006c11de42"
     }
   ],
   "in_release_assets": [
     {
-      "repo_path": "CAD设计/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc",
+      "repo_path": "hardware/cad/光流计底座平滑试验_20261224/光流计底座平滑试验结果.sc",
       "release_asset": "coaxial_vtvl_optflow_base_smoothed_20261224.sc",
       "url": "https://github.com/LShang001/tandem-twin-vector-thrust/releases/download/cad-models-2026-12-24/coaxial_vtvl_optflow_base_smoothed_20261224.sc",
       "bytes": 123837481,
       "sha256": "df64bd92ffd7a2ddf18b1ea823e22caa0194fc953d22fb9882d871cd90eee6af"
     },
     {
-      "repo_path": "CAD设计/电动共轴双桨VTVL飞行器.step",
+      "repo_path": "hardware/cad/电动共轴双桨VTVL飞行器.step",
       "release_asset": "coaxial_vtvl_20261221.step",
       "url": "https://github.com/LShang001/tandem-twin-vector-thrust/releases/download/cad-models-2026-12-24/coaxial_vtvl_20261221.step",
       "bytes": 73825699,
       "sha256": "feb6e7d75244d4f172a2be9aa7edaa80362cd50b65ea8da8219678eabbdad30e"
     },
     {
-      "repo_path": "CAD设计/电动共轴双桨VTVL飞行器_全修复_20261224.sc",
+      "repo_path": "hardware/cad/电动共轴双桨VTVL飞行器_全修复_20261224.sc",
       "release_asset": "coaxial_vtvl_full_repair_20261224.sc",
       "url": "https://github.com/LShang001/tandem-twin-vector-thrust/releases/download/cad-models-2026-12-24/coaxial_vtvl_full_repair_20261224.sc",
       "bytes": 56012795,
@@ -128,6 +128,6 @@
     }
   ],
   "equivalent_local_copies": {
-    "CAD设计/光流计底座平滑试验_20261224/光流计底座平滑试验副本.sc": "CAD设计/电动共轴双桨VTVL飞行器_全修复_20261224.sc"
+    "hardware/cad/光流计底座平滑试验_20261224/光流计底座平滑试验副本.sc": "hardware/cad/电动共轴双桨VTVL飞行器_全修复_20261224.sc"
   }
 }
