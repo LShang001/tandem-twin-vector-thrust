@@ -16,19 +16,19 @@ py -3.12 tools/rsi.py --history
 
 ```json
 {
-  "scope": ["src/sample.py"],
-  "metric": "cost", "direction": "min", "threshold": 0.03,
-  "guards": {"mismatches":"equal", "peak_bytes":"min"},
+  "scope": ["TandemVec_FCS/GCS/server/spectrum.py"],
+  "metric": "peak_bytes", "direction": "min", "threshold": 0.03,
+  "guards": {"mismatches":"equal"},
   "seeds": [17, 31, 43], "holdout": [73, 89],
-  "command": ["{python}", "tools/measure_sample.py", "{seed}"],
-  "checks": [["{python}", "-m", "unittest", "tests.test_sample"]],
-  "variants": [{"problem":"重复遍历", "hypothesis":"单次统计减少分配", "edits":[
-    {"path":"src/sample.py", "old":"sum(list(values))", "new":"sum(values)"}
+  "command": ["{python}", "tools/rsi_lab/bench.py", "spectrum", "{seed}"],
+  "checks": [["{python}", "-m", "pytest", "TandemVec_FCS/GCS/tests/test_spectrum.py", "-q"]],
+  "variants": [{"problem":"采样间隔计算需要临时列表", "hypothesis":"对照两种初始化方式，峰值未降低则拒绝", "edits":[
+    {"path":"TandemVec_FCS/GCS/server/spectrum.py", "old":"diffs = []", "new":"diffs = list()"}
   ]}]
 }
 ```
 
-每次测量输出唯一一行 `RSI_RESULT {"valid":true,"workload":"case-17","metrics":{"cost":100,"mismatches":0,"peak_bytes":300}}`。约束属于该实验，成本单位、正确性、负载标识、跳过项和复现实验的种子由测量者定义。外部回归命令必须在缺项时返回非零。内置 `verify` 以快档失败项数为主指标，保留各组通过和跳过数。副本缺少本地依赖时，跳过项不可作为全量通过的证据。
+每次测量输出唯一一行 `RSI_RESULT {"valid":true,"workload":"fs-17-12017","metrics":{"mismatches":0,"peak_bytes":300}}`。约束属于该实验，成本单位、正确性、负载标识、跳过项和复现实验的种子由测量者定义。外部回归命令必须在缺项时返回非零。内置 `verify` 以快档失败项数为主指标，保留各组通过和跳过数。副本缺少本地依赖时，跳过项不可作为全量通过的证据。
 
 运行 `py -3.12 tools/rsi.py 目标 --spec tmp/spec.json`。`variants` 各自基于同一初始版本。可替换为 `--agent`，值为本地提案程序的 JSON 参数数组，使用绝对路径。程序在单独的临时目录启动，从标准输入读取 UTF-8 JSON，包含当前胜者源码、目标、测量、历史与返回格式。标准输出只写一个同上格式的提案对象或 `null`。禁止在提案中夹带命令。编辑权限、判据与门禁固定在宿主。真实调参、刷机、产品发布需要另外的审批与独立验证。
 
