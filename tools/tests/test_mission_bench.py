@@ -19,6 +19,27 @@ ROOT=Path(__file__).resolve().parents[2]
 
 
 class BenchContracts(unittest.TestCase):
+    def test_short_mode_query_retries_only_incomplete_readback(self):
+        from unittest.mock import patch
+        from tools.hil import pilot_bench as pilot
+        status = (b'[DBG] RUNMODE v=1 mode=auto output=0 armed=0 failsafe=0 stream=0 rc=0 low=0 '
+                  b'busy=0 consumed=1 fifo=1 hold=0 pwm_calls=0 ignition_high=0\r\n')
+        broken = status.replace(b'armed=0', b'armed=[LOOP]')
+        port = object()
+        with patch.object(pilot, 'query', side_effect=[broken, status]) as query:
+            self.assertEqual(pilot.monitor_mode(port)['mode'], 'auto')
+            self.assertEqual([x.args[1] for x in query.call_args_list], [b'runmode'] * 2)
+        with patch.object(pilot, 'query', return_value=broken) as query:
+            with self.assertRaises(RuntimeError):
+                pilot.monitor_mode(port)
+            self.assertEqual(query.call_count, 3)
+        for field in (b'output', b'pwm_calls', b'ignition_high'):
+            violation = status.replace(field+b'=0', field+b'=1')
+            with patch.object(pilot, 'query', side_effect=[violation, status]) as query:
+                with self.assertRaises(pilot.OutputViolation):
+                    pilot.monitor_mode(port)
+                query.assert_called_once()
+
     def test_imu_packets_and_clock(self):
         class Dummy:
             control=[50,50,0,0]

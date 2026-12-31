@@ -267,6 +267,10 @@ def query(port, command, seconds=.18):
     return read_for(port, seconds)
 
 
+class OutputViolation(RuntimeError):
+    """台架输出保护异常，必须立即中止。"""
+
+
 def parse_mode(data):
     found = re.findall(rb'\[DBG\] RUNMODE v=1 ([^\r\n]+)', data)
     if len(found) != 1:
@@ -280,8 +284,21 @@ def parse_mode(data):
         raise RuntimeError('启动状态不完整或不兼容')
     result = {k:(v if k=='mode' else int(v)) for k,v in values.items()}
     if result['mode']!='flight' and any(result[k] for k in ('output','pwm_calls','ignition_high')):
-        raise RuntimeError('台架的物理输出保护未通过，禁止注入')
+        raise OutputViolation('台架的物理输出保护未通过，禁止注入')
     return result
+
+
+def monitor_mode(port):
+    """长 health 回包可能被其他日志打断，独立读取短状态行。仅重试查询，不重发动作。"""
+    for _ in range(3):
+        data = query(port, b'runmode', .12)
+        try:
+            return parse_mode(data)
+        except OutputViolation:
+            raise
+        except (ValueError, RuntimeError):
+            continue
+    raise RuntimeError('未收到完整的台架模式回读，禁止继续')
 
 
 def boot_reject(state, target=None):
@@ -382,14 +399,14 @@ def open_pilot(device, serial, *, mode='pilot', monitor=False):
         query(port, b'\nDBG')
         health = query(port, b'health', .27)
         identity = MARKER if mode=='pilot' else AUTO_MARKER
-        if identity not in health:
+        if not all(k in health for k in (identity, b'veh=CoaxialVTVL ', b'unlock=0 ', b'imu state=0 ')):
             # DBG 扫描只能从完整换行开始，遇残帧只重试只读身份查询，不重发进入命令。
             query(port, b'\nDBG', .2)
             health = query(port, b'health', .3)
         if not all(k in health for k in (identity, b'veh=CoaxialVTVL ', b'unlock=0 ', b'imu state=0 ')):
             raise RuntimeError('未确认共轴机型、上锁或传感器，请读取并切换启动模式')
         if monitor:
-            state = parse_mode(health)
+            state = monitor_mode(port)
             if (state['mode']!=mode or state['output'] or state['armed'] or state['failsafe'] or state['busy'] or state['stream'] or
                     not state['consumed'] or not state['fifo']):
                 raise RuntimeError('台架模式、禁输出或回读状态不符，请检查后重新训练')
@@ -420,11 +437,13 @@ def close_pilot(port, mode='pilot', *, monitor=False):
         result = query(port, b'\nhil off', .23)
         query(port, b'\nDBG', .12)
         health = query(port, b'health', .24)
-        query(port, b'exit', .09)
+        try:
+            state = monitor_mode(port) if monitor else None
+        finally:
+            query(port, b'exit', .09)
         if (MARKER if mode=='pilot' else AUTO_MARKER) not in health or b'unlock=0 ' not in health:
             raise RuntimeError('未收到专用镜像上锁回读，请检查 USB 并保持动力断开')
         if monitor:
-            state = parse_mode(health)
             if state['mode']!=mode or state['stream'] or state['armed'] or not state['consumed']:
                 raise RuntimeError('未确认台架停止注入、输出禁用和上锁，请保持隔离')
         return ('auto' if b'HIL OFF (text' in result else 'pilot' if b'HIL OFF PILOT LOCKED' in result else
