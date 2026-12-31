@@ -54,13 +54,19 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.select('deepseek',delete=True)
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows 用户凭据')
     def test_saved_key_protected_and_reopened(self):
         cfg = self.store.save(dict(provider='custom',baseUrl='https://example.org',model='a',
                                    key='example-persist-key',auth='key',remember=True))
         self.assertNotIn('example-persist-key',self.store.path.read_text())
         self.assertNotIn('sealed',json.dumps(cfg))
+        self.assertTrue(self.store.public()['canSaveKey'])
+        if os.name != 'nt':
+            self.assertEqual(os.stat(self.store.key_path).st_mode & 0o777, 0o600)
         self.assertEqual(Providers(self.store.path.parent).runtime()['key'],'example-persist-key')
+        self.store.save(dict(id=cfg['active'],provider='custom',baseUrl='https://example.org',model='a',
+                             auth='key',key='session-only-key'))
+        if os.name != 'nt':
+            self.assertNotIn('example-persist-key', self.store.key_path.read_text(encoding='utf8'))
 
     def test_local_and_remote_endpoints(self):
         for url in ('http://example.org','https://user@example.com','http://localhost.invalid',

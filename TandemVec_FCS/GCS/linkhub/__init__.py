@@ -8,5 +8,5 @@
 @units N/A
 @brief   包入口；版本号与公开接口在这里集中声明。
 """
-__version__ = '0.7.1'
+__version__ = '1.0.0'
 __all__ = ['core', 'discovery', 'server', 'cli']

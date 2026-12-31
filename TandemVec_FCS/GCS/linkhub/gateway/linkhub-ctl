@@ -101,7 +101,19 @@ UNIT
       if fuser "$dev" >/dev/null 2>&1;then echo "$dev 已占用，不抢占";exit 1;fi
       args=(--port "$dev")
     fi
-    exec "$python" -u -m linkhub.server --gateway --gateway-serial "$sn" "${args[@]}" --profile full --host 0.0.0.0 --http-port "$port" --no-broadcast;;
+    mod_args=()
+    while IFS= read -r item; do [[ -n $item ]] && mod_args+=("$item"); done < <("$python" - "$config/state/UniGNC/linkhub/config.json" <<'PY'
+import json,sys
+try: cfg=json.load(open(sys.argv[1]))
+except Exception: cfg={}
+mods=cfg.get('modules')
+if isinstance(mods,list) and mods:
+    print('--modules');print(','.join(mods))
+else:
+    print('--profile');print('ultimate')
+PY
+    )
+    exec "$python" -u -m linkhub.server --gateway --gateway-serial "$sn" "${args[@]}" "${mod_args[@]}" --host 0.0.0.0 --http-port "$port";;
   use-mirror)
     [[ ${2:-} =~ ^[0-9]{4,5}$ && $2 -ge 1024 && $2 -le 65535 ]] || exit 2
     echo "$2" > "$config/mirror";echo '下次启动仅接收本机 UDP 镜像';;
@@ -129,6 +141,21 @@ PY
     [[ -n $key ]] || exit 1
     printf '%s' "$key" > "$config/deepseek.new";mv -f "$config/deepseek.new" "$config/deepseek";unset key
     echo '已保存到本账户私有文件，下次服务启动生效。请在地面上锁后重启。';;
+  set-access)
+    [[ ${2:-} == open || ${2:-} == paired ]] || { echo '用法: linkhub-ctl set-access open|paired';exit 2; }
+    "$python" - "$config/state/UniGNC/linkhub/config.json" "$2" <<'PY'
+import json,sys,os,tempfile
+path=sys.argv[1]; mode=sys.argv[2]
+cfg=json.load(open(path,encoding='utf-8')) if os.path.exists(path) else {}
+cfg['access_mode']=mode
+if mode=='open': cfg['write_protect']=False
+d=os.path.dirname(path);os.makedirs(d,exist_ok=True)
+fd,tmp=tempfile.mkstemp(dir=d)
+with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(cfg,f,ensure_ascii=False,indent=2)
+os.chmod(tmp,0o600);os.replace(tmp,path)
+print('access_mode 已保存为 '+mode+'，重启服务后生效；运行中也可用 POST /api/config 热切换。')
+PY
+    ;;
   logs) journalctl --user -u "$service" -n 60 --no-pager;;
   rollback)
     if systemctl --user is-active --quiet "$service";then echo '请先在地面上锁并停止网关';exit 1;fi
@@ -146,5 +173,5 @@ print('SIL',twin_sil.sil_status()); assert len(twin_sil.sil_status()['vehicles']
 print('规划',twin_planner.plan_status());print('台架',pilot.WORKER.is_file(),ctypes.CDLL(str(pilot.PLANT)).coax_step is not None);print('天枢',bool(command()))
 PY
     resolve_usb "$(cat "$config/serial")";;
-  *) echo 'linkhub-ctl install [USB序列号] | doctor | use-mirror 19003 | use-usb | start | status | pair | model-key | logs | stop | restart | enable | disable | rollback | offline | setup-python';;
+  *) echo 'linkhub-ctl install [USB序列号] | doctor | use-mirror 19003 | use-usb | set-access open|paired | start | status | pair | model-key | logs | stop | restart | enable | disable | rollback | offline | setup-python';;
 esac

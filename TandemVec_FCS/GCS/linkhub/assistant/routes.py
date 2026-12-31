@@ -25,7 +25,7 @@ def install(host):
     def check(request:Request):
         if not local.enabled():
             raise HTTPException(403,'请在设置中启用天枢智能助手')
-        if host._is_loopback(request):
+        if host._is_loopback(request) or getattr(host,'_open_access',lambda:False)():
             return local
         if not getattr(request.state,'paired',False):
             raise HTTPException(403,'请先配对')

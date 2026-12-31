@@ -53,7 +53,8 @@ import anocom  # noqa: E402
 import params as pm  # noqa: E402
 
 from . import __version__ as APP_VERSION  # noqa: E402
-from .core import LinkCore  # noqa: E402
+from .core import LinkCore, parse_unicast_targets  # noqa: E402
+from .gcs_control import GcsLink  # noqa: E402
 from . import discovery  # noqa: E402
 from . import maps  # noqa: E402
 from . import twin, mission, mission_plan  # noqa: E402
@@ -79,7 +80,7 @@ else:
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
 core: LinkCore | None = None
-runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}, 'server': None}
+runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}, 'server': None, 'access_mode': 'paired'}
 LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
 # Windows 下子进程不弹控制台窗口（Tauri 壳以无控制台方式拉起服务）
 NO_WINDOW = 0x08000000 if sys.platform == 'win32' else 0
@@ -88,6 +89,9 @@ NO_WINDOW = 0x08000000 if sys.platform == 'win32' else 0
 # ---------- 配置 ----------
 _config_lock = threading.RLock()
 _link_lock = threading.Lock()
+# 任务/虚拟摇杆接口专用串行锁：不与参数扫描等慢操作的 _link_lock 互斥
+_mission_api_lock = threading.RLock()
+gcs_link = GcsLink()
 from . import param_ops as PO  # noqa: E402
 from . import param_ops as PO  # noqa: E402
 from . import param_ops as PO  # noqa: E402
@@ -203,8 +207,6 @@ def _need(mod: str):
     """@brief 模块门禁：没开就 403，并告诉用户去哪里开"""
     if core is None:
         return _err('LinkHub 未初始化', 503)
-    if mod == 'params' and core.protocol == 'mavlink':
-        return _err('当前串口使用 MAVLink，请通过 MAVLink 地面站读写参数', 409)
     if mod not in (_display() if mod in ('monitor', 'record', 'alarm', 'analysis') else core).modules:
         info = M.MODULES.get(mod, {})
         return _err(f"模块「{info.get('name', mod)}」未启用（设置 → 功能模块里打开）", 403)
@@ -350,6 +352,7 @@ def api_status():
     st = link.status()
     st['version'] = APP_VERSION
     st['gateway'] = runtime.get('gateway', False)
+    st['access_mode'] = runtime.get('access_mode', 'paired')
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
     st['record'] = link.record_state()
     st['replay'] = link.replay_state()
@@ -464,6 +467,11 @@ def _is_loopback(request: Request) -> bool:
     return host in LOOPBACK_HOSTS
 
 
+def _open_access() -> bool:
+    """@brief 开放全权限模式：显式 access_mode=open 时放开局域网写保护、来源与操控接口限制。"""
+    return runtime.get('access_mode') == 'open'
+
+
 @app.get('/api/config')
 def api_config_get():
     return {'ok': True, 'config': _public_config(load_config()), 'path': str(_config_path())}
@@ -473,9 +481,18 @@ def api_config_get():
 async def api_config_set(cfg: dict, request: Request):
     if maps.CREDENTIAL_SECTION in cfg:
         return _err('请通过地图面板保存地图服务配置', 400)
-    if runtime.get('gateway') and cfg.get('write_protect') is False:
-        return _err('机载网关强制开启局域网写保护',403)
-    if not _is_loopback(request) and any(k in cfg for k in _LOCAL_ONLY_KEYS):
+    open_now = _open_access() or cfg.get('access_mode') == 'open'
+    if 'access_mode' in cfg and cfg['access_mode'] not in ('paired', 'open'):
+        return _err('access_mode 须为 paired 或 open', 400)
+    if 'udp_unicast_targets' in cfg:
+        try:
+            targets = parse_unicast_targets(cfg['udp_unicast_targets'])
+        except (TypeError, ValueError) as exc:
+            return _err(str(exc), 400)
+        cfg = dict(cfg, udp_unicast_targets=[f'{ip}:{port}' for ip, port in targets])
+    if runtime.get('gateway') and cfg.get('write_protect') is False and not open_now:
+        return _err('机载网关配对模式下强制开启局域网写保护（可切换 access_mode=open 开放全权限）',403)
+    if not _is_loopback(request) and not open_now and any(k in cfg for k in _LOCAL_ONLY_KEYS):
         return _err('配对码与写保护开关只能在本机修改', 403)
     if 'pairing_code' in cfg:
         code = cfg['pairing_code']
@@ -484,6 +501,12 @@ async def api_config_set(cfg: dict, request: Request):
     merged = update_config(cfg)
     if merged is None:
         return _err('配置保存失败', 500)
+    if 'access_mode' in merged:
+        runtime['access_mode'] = merged['access_mode']
+        if core is not None:
+            core.open_uplink = _open_access()
+    if core is not None and 'udp_unicast_targets' in merged:
+        core.udp_unicast = parse_unicast_targets(merged['udp_unicast_targets'])
     return {'ok': True, 'config': _public_config(merged), 'path': str(_config_path())}
 
 
@@ -515,13 +538,16 @@ def _connect_link(req: ConnectReq):
             udp_cmd=old.udp_cmd if old else cfg.get('udp_cmd', 19000),
             enable_broadcast=old.enable_broadcast if old else True,
             agg_ms=old.agg_ms if old else 10.0,
-            poll_ms=old.poll_ms if old else 1.0, protocol=protocol)
+            poll_ms=old.poll_ms if old else 1.0, protocol=protocol,
+            udp_unicast=(list(old.udp_unicast) if old else cfg.get('udp_unicast_targets')),
+            open_uplink=_open_access())
         new_core.gateway = runtime.get('gateway',False)
         new_core.gateway_serial = runtime.get('gateway_serial')
         if new_core.gateway:
-            if req.baud!=4000000 or protocol!='anocom' or not any(
+            allowed_protos = ('anocom', 'mavlink') if _open_access() else ('anocom',)
+            if req.baud!=4000000 or protocol not in allowed_protos or not any(
                     d['port']==req.port and d['serial']==new_core.gateway_serial for d in pilot.devices('local')):
-                return _err('机载网关仅允许已绑定的 UART8 · AnoCom · 4000000',409)
+                return _err('机载网关配对模式仅允许 UART8 AnoCom · 4000000（开放模式可切 MAVLink）',409)
         if old and old.mirror:
             if old.record_state()['on'] or old.replay_state()['on'] or mission_station.sid:
                 return _err('请先结束录放与虚拟任务',409)
@@ -532,13 +558,26 @@ def _connect_link(req: ConnectReq):
                 require_free(req.port)
             except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
                 return _err(f'原服务仍持有 UART8，继续保留只读镜像。{exc}',409)
+        proto_switched = bool(old and protocol != old.protocol)
+        if old and proto_switched:
+            if old.gateway and old_running and not old.mirror and not old._known_disarmed():
+                return _err('切换 UART8 协议需要新鲜的上锁遥测', 409)
+            # 通知固件延时切换 UART8 串口协议（回执发出后 100ms 生效），再释放旧串口句柄
+            try:
+                gcs_link.switch_serial_protocol(old, protocol)
+            except Exception as exc:
+                if old.gateway and old_running and not old.mirror:
+                    return _err(f'飞控未确认切换，保留原链路。{exc}', 504)
+                logging.getLogger(__name__).warning('通知固件切换协议未获确认（继续重连）: %s', exc)
         if old:
             mods = sorted(old.modules)
             old.stop()
             stopped_old = True
             new_core.set_modules(mods)
         else:
-            new_core.set_modules(M.profile_modules('full'))
+            new_core.set_modules(M.profile_modules('ultimate' if _open_access() else 'full'))
+        if proto_switched:
+            time.sleep(0.35)
         new_core.start()
     except Exception as exc:
         if new_core is not None:
@@ -950,7 +989,7 @@ def api_record_replay(req: ReplayReq):
             return gate
         p = Path(req.file)
         path = p if p.is_absolute() else OUTPUT_DIR / p.name
-        if runtime.get('gateway') and path.resolve().parent != OUTPUT_DIR.resolve():
+        if runtime.get('gateway') and path.resolve().parent != OUTPUT_DIR.resolve() and not _open_access():
             return _err('网关只回放已导入的记录',403)
         try:
             return {'ok': True, **core.replay_start(str(path), req.speed)}
@@ -1302,6 +1341,8 @@ def _pairing_code() -> str | None:
 
 
 def _write_guard(request: Request):
+    if _open_access():
+        return None
     cfg = load_config()
     if cfg.get('write_protect', True) is False and not runtime.get('gateway'):
         return None
@@ -1388,7 +1429,7 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 @app.middleware('http')
 async def _security(request: Request, call_next):
     """@brief Host 校验、写请求同源校验与配对码写保护；HTML 响应加 CSP"""
-    if runtime.get('gateway') and not _gateway_client(request.client):
+    if runtime.get('gateway') and not _gateway_client(request.client) and not _open_access():
         return _err('机载服务仅面向本机和私有网络',403)
     if not _host_allowed(request.headers.get('host', '')):
         return JSONResponse({'ok': False, 'error': 'Host 不被允许'}, status_code=421)
@@ -1398,9 +1439,11 @@ async def _security(request: Request, call_next):
         if path != '/api/link/connect' and path.startswith(('/api/link/', '/api/pilot/', '/api/flash/', '/api/dbg/', '/api/params/',
                             '/api/calib/', '/api/mission/archive', '/api/mission/dispatch', '/api/raw', '/api/send')):
             return _err('仅镜像同机遥测，串口仍由原服务持有',409)
-    if runtime.get('gateway') and not _is_loopback(request) and path in ('/api/raw','/api/send'):
+    if runtime.get('gateway') and not _is_loopback(request) and path in ('/api/raw','/api/send') and not _open_access():
         return _err('机载网关只允许使用结构化命令面板',403)
-    if not _is_loopback(request) and path.startswith(('/api/agent/', '/api/pilot/', '/api/twin/sil', '/api/twin/plan', '/api/mission/archive')):
+    if _open_access():
+        request.state.paired = True
+    elif not _is_loopback(request) and path.startswith(('/api/agent/', '/api/pilot/', '/api/twin/sil', '/api/twin/plan', '/api/mission/archive')):
         if path.startswith('/api/pilot/') and not runtime.get('gateway'):
             return _err('地面站的 HIL 入口只在本机开放',403)
         if not _origin_allowed(request):
@@ -1437,13 +1480,13 @@ async def _security(request: Request, call_next):
 @app.get('/api/pairing')
 def api_pairing(request: Request):
     """@brief 配对码与写保护开关：仅回环可看，避免局域网读走写权限"""
-    if not _is_loopback(request):
+    if not _is_loopback(request) and not _open_access():
         return _err('配对码仅本机可看', 403)
     code = _pairing_code()
     if code is None:
         return _err('配对码保存失败', 500)
     return {'ok': True, 'code': code,
-            'enabled': runtime.get('gateway',False) or load_config().get('write_protect', True)}
+            'enabled': False if _open_access() else (runtime.get('gateway',False) or load_config().get('write_protect', True))}
 
 
 # ---------- 布局跨设备同步 ----------
@@ -1546,7 +1589,7 @@ def api_mission_plan(spec: dict):
 
 @app.post('/api/mission/dispatch')
 def api_mission_dispatch(request: Request, body: dict):
-    if not _is_loopback(request) or set(body)!={'grant'}:
+    if (not _is_loopback(request) and not _open_access()) or set(body)!={'grant'}:
         return _err('天枢只能在本机交接经确认的任务',403)
     with _link_lock:
         if pilot.monitor or pilot.switching:
@@ -1572,7 +1615,7 @@ def api_mission_dispatch(request: Request, body: dict):
 
 @app.post('/api/mission/archive')
 def api_mission_archive(request: Request, body: dict):
-    if not _is_loopback(request) and not runtime.get('gateway'):
+    if not _is_loopback(request) and not runtime.get('gateway') and not _open_access():
         return _err('航线库需要本机或已配对的机载网关',403)
     with _link_lock:
         gate=_need('monitor') or _linked()
@@ -1593,7 +1636,7 @@ def api_mission_archive(request: Request, body: dict):
 
 @app.post('/api/mission/control')
 def api_mission_control(request: Request, body: dict):
-    if not _is_loopback(request):
+    if not _is_loopback(request) and not _open_access():
         # 飞行会话即使在普通写保护关闭时也必须配对。无配对码时只由本机生成。
         code=load_config().get('pairing_code','')
         given=request.headers.get('x-linkhub-code','')
@@ -1602,7 +1645,7 @@ def api_mission_control(request: Request, body: dict):
     if set(body) - {'action', 'sid', 'data'} or type(body.get('action')) is not str:
         return _err('任务请求格式错误')
     action = body['action']
-    with _link_lock:
+    with _mission_api_lock:
         if action=='connect' and core and core.mirror:
             return _err('镜像模式仅支持虚拟飞行',409)
         if action != 'close':
@@ -1635,18 +1678,19 @@ def api_raw(req: RawReq):
         data = bytes.fromhex(req.hex.replace(' ', ''))
     except ValueError:
         return _err('hex 格式错误')
-    if b'runmode' in data.lower():
-        return _err('启动模式仅可从本机专用面板选择', 403)
-    if core.protocol=='mavlink':
-        from .mission_transport import reserved_mav
-        if reserved_mav(data):
+    if not _open_access():
+        if b'runmode' in data.lower():
+            return _err('启动模式仅可从本机专用面板选择', 403)
+        if core.protocol=='mavlink':
+            from .mission_transport import reserved_mav
+            if reserved_mav(data):
+                return _err('任务帧不能从原始接口发送', 403)
+        if core.protocol == 'anocom' and anocom.reserved_mission_bytes(data):
             return _err('任务帧不能从原始接口发送', 403)
-    if core.protocol == 'anocom' and anocom.reserved_mission_bytes(data):
-        return _err('任务帧不能从原始接口发送', 403)
-    frames, _ = anocom.extract_frames(data)
-    if any(_is_param_mutation_frame(f.func, f.payload) for f in frames) and not core._known_disarmed():
-        if core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
-            return _err('飞控当前已解锁，禁止通过原始帧写入或恢复参数', 409)
+        frames, _ = anocom.extract_frames(data)
+        if any(_is_param_mutation_frame(f.func, f.payload) for f in frames) and not core._known_disarmed():
+            if core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
+                return _err('飞控当前已解锁，禁止通过原始帧写入或恢复参数', 409)
     return {'ok': True, 'sent': core.send_raw(data)}
 
 
@@ -1661,10 +1705,11 @@ def api_send(req: SendReq):
         payload = bytes.fromhex(req.payload_hex.replace(' ', '')) if req.payload_hex else b''
     except ValueError:
         return _err('payload_hex 格式错误')
-    if req.func in (anocom.FUNC_MISSION, anocom.FUNC_MISSION_STATUS, 0x61):
-        return _err('任务帧仅限本机任务面板', 403)
-    if _is_param_mutation_frame(req.func, payload) and core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
-        return _err('飞控当前已解锁，禁止写入或恢复参数', 409)
+    if not _open_access():
+        if req.func in (anocom.FUNC_MISSION, anocom.FUNC_MISSION_STATUS, 0x61):
+            return _err('任务帧仅限本机任务面板', 403)
+        if _is_param_mutation_frame(req.func, payload) and core._latest.get(int(anocom.FUNC_FLIGHT_MODE), {}).get('unlocked') is True:
+            return _err('飞控当前已解锁，禁止写入或恢复参数', 409)
     if req.func == anocom.FUNC_PARAM_WRITE_READ:
         try:
             p = payload
@@ -1679,6 +1724,46 @@ def api_send(req: SendReq):
             return _err(str(exc), exc.status)
     frame = core.send_func(req.func, payload)
     return {'ok': True, 'frame': frame.hex(' ')}
+
+
+class GcsCmdReq(BaseModel):
+    cmd: str | int
+    a: float = 0.0
+    b: float = 0.0
+    c: float = 0.0
+    d: float = 0.0
+
+
+@app.get('/api/gcs/status')
+def api_gcs_status():
+    """@brief 地面站全权限控制面板状态（最近 GCS 回执、协议与连接状态）。"""
+    return {
+        'ok': True,
+        'protocol': core.protocol if core else None,
+        'connected': bool(core and core.running),
+        'port': core.port if core else '',
+        'last': gcs_link.last_reply,
+    }
+
+
+@app.post('/api/gcs/cmd')
+def api_gcs_cmd(req: GcsCmdReq):
+    """@brief 发送地面站会话/解锁/推进/目标给定指令（AnoCom 0xC4 或 MAVLink TUNNEL 0x4743）。
+
+    权限走统一 _security / _write_guard：open 模式免配对码，paired 模式按原配对契约保护。
+    """
+    gate = _need('monitor') or _linked()
+    if gate:
+        return gate
+    try:
+        out = gcs_link.execute(core, req.cmd, req.a, req.b, req.c, req.d)
+        return {'ok': True, **out, 'command_ok': out.get('ok_cmd', False)}
+    except ValueError as exc:
+        return _err(str(exc), 400)
+    except TimeoutError as exc:
+        return _err(str(exc), 504)
+    except Exception as exc:
+        return _err(str(exc), 409)
 
 
 # ---------- 地图源与同源瓦片 ----------
@@ -1699,7 +1784,7 @@ def api_maps(request: Request):
 @app.post('/api/maps/credentials')
 def api_map_credentials(req: MapCredentialReq, request: Request):
     """@brief 在本机写入或清除地图源凭据。"""
-    if not _is_loopback(request):
+    if not _is_loopback(request) and not _open_access():
         return _err('地图服务配置只能在 LinkHub 所在电脑修改', 403)
     if os.getenv(maps.CREDENTIALS[req.provider][1], '').strip():
         return _err('该地图服务由环境变量配置', 409)
@@ -2134,6 +2219,10 @@ def build_parser(description: str = 'UniGNC LinkHub（AnoCom / MAVLink 链路中
     ap.add_argument('--udp-assistant', type=int, default=None, help='覆盖本机匿名助手端口')
     ap.add_argument('--udp-broadcast', type=int, default=None, help='覆盖局域网广播端口')
     ap.add_argument('--udp-cmd', type=int, default=None, help='覆盖回程命令端口')
+    ap.add_argument('--udp-unicast', default=None,
+                    help='定向单播 UDP 转发目标列表（逗号分隔 ip:port），覆盖配置 udp_unicast_targets')
+    ap.add_argument('--access-mode', choices=['paired', 'open'], default=None,
+                    help='访问权限模式：paired=默认配对安全模式 / open=开放全部读写与操控权限（仅限可信网络）')
     ap.add_argument('--profile', default=None,
                     choices=list(M.PROFILES.keys()),
                     help='运行模式：relay-only=纯中转 / monitor=地面站监控 / full=全功能')
@@ -2175,6 +2264,12 @@ def bootstrap(args, *, log=print) -> dict:
         args.baud,args.protocol=4000000,'anocom'
         args.no_broadcast=True
     cfg = load_config()
+    mode = args.access_mode or cfg.get('access_mode') or 'paired'
+    if mode not in ('paired', 'open'):
+        raise ValueError(f'不支持的 access_mode: {mode}')
+    runtime['access_mode'] = mode
+    unicast_raw = args.udp_unicast.split(',') if args.udp_unicast else cfg.get('udp_unicast_targets', [])
+    unicast_targets = parse_unicast_targets(unicast_raw)
     if args.baud is None:
         args.baud = int(cfg.get('baud') or 921600)
     ports = resolve_ports(args, cfg)
@@ -2194,7 +2289,8 @@ def bootstrap(args, *, log=print) -> dict:
         udp_local=ports['udp_local'], udp_assistant=ports['udp_assistant'],
         udp_broadcast=ports['udp_broadcast'], udp_cmd=ports['udp_cmd'],
         enable_broadcast=not args.no_broadcast,
-        agg_ms=args.agg_ms, poll_ms=args.poll_ms, protocol=protocol)
+        agg_ms=args.agg_ms, poll_ms=args.poll_ms, protocol=protocol,
+        udp_unicast=unicast_targets, open_uplink=_open_access())
 
     core.gateway = runtime['gateway']
     if mirror:
@@ -2233,6 +2329,8 @@ def bootstrap(args, *, log=print) -> dict:
                               ports['udp_broadcast'], ports['udp_assistant']],
                  'udp_local': ports['udp_local'], 'udp_assistant': ports['udp_assistant'],
                  'udp_broadcast': ports['udp_broadcast'], 'udp_cmd': ports['udp_cmd'],
+                 'udp_unicast_targets': [f'{ip}:{port}' for ip, port in core.udp_unicast],
+                 'access_mode': runtime['access_mode'],
                  'modules': mod_result['modules'], 'profile': args.profile or ''})
 
     log(f"LinkHub {APP_VERSION} | 串口 {port or '未连接'}@{args.baud} | "

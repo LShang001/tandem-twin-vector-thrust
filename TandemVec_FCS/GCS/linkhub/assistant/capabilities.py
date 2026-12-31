@@ -29,6 +29,8 @@ POLICY_LABEL = {
 
 HTTP_POLICY = {
     '/api/mission/plan': ('internal', '局部任务面板的离线路线校验与绕行'),
+    '/api/gcs/status': ('panel_action', '地面站全权限控制面板状态查询'),
+    '/api/gcs/cmd': ('blocked', '地面站实时目标给定与解锁下发，模型不经此路由直控执行器'),
     '/api/mission/control': ('blocked', '任务页前台独占操作，模型不能控制摇杆、解锁或续租'),
     '/api/mission/dispatch': ('pi_confirmed', 'fly_waypoints，绑定目标设备与固定航线的一次性确认'),
     '/api/mission/archive': ('panel_action', '任务页地面上锁读写航点库，不自动启动'),

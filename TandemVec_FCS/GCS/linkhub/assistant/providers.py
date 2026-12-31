@@ -1,7 +1,7 @@
 """@file providers.py
 @module LinkHub/天枢 供应商
 @brief 多供应商配置、模型发现及仅供本机进程使用的密钥。
-@details 官方环境变量仅对固定地址生效。Windows 用当前用户 DPAPI，其他系统仅在内存保留手填密钥。
+@details 官方环境变量仅对固定地址生效。Windows 用当前用户 DPAPI，Linux/macOS 用 0600 私有密钥文件（不写入 providers.json）。
 @frame N/A @units 超时 s、上下文与生成上限 tokens
 """
 from __future__ import annotations
@@ -139,8 +139,25 @@ def discover(config):
 class Providers:
     def __init__(self, directory):
         self.path = Path(directory) / 'providers.json'
+        self.key_path = Path(directory) / 'keys.json'
         self.lock = threading.RLock()
         self.keys = {}
+
+    def _read_posix_keys(self) -> dict:
+        """读取 POSIX 0600 私有密钥库；文件不存在或损坏时返回空表。"""
+        try:
+            data = json.loads(self.key_path.read_text(encoding='utf8'))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_posix_keys(self, keys: dict) -> None:
+        """原子写入私有密钥库并收紧为仅当前用户可读写（0600）。"""
+        atomic_json(self.key_path, keys)
+        try:
+            os.chmod(self.key_path, 0o600)
+        except OSError:
+            pass
 
     def _read(self):
         if not self.path.exists():
@@ -157,8 +174,10 @@ class Providers:
             if not variable or cfg['baseUrl'] != address:
                 raise ValueError('内置凭据仅可用于官方 API 基址')
             return os.environ.get(variable, '').strip()
-        if method == 'saved' and os.name == 'nt':
-            return _protect(base64.b64decode(cfg['sealed']), decrypt=True).decode('utf8')
+        if method == 'saved':
+            if os.name == 'nt':
+                return _protect(base64.b64decode(cfg['sealed']), decrypt=True).decode('utf8')
+            return str(self._read_posix_keys().get(cfg['id'], '')).strip()
         return self.keys.get(cfg['id'], '') if method == 'session' else ''
 
     def public(self):
@@ -174,7 +193,7 @@ class Providers:
             presets = [dict(provider=k, name=p[0], api=p[1], baseUrl=p[2], env=p[3], model=p[4])
                        for k,p in PRESETS.items()]
             return dict(active=data['active'], profiles=profiles, presets=presets, apis=APIS,
-                        thinking=LEVELS, canSaveKey=os.name == 'nt')
+                        thinking=LEVELS, canSaveKey=True)
 
     def save(self, body):
         with self.lock:
@@ -218,6 +237,7 @@ class Providers:
                 if budgets:
                     cfg['thinkingBudgets'] = budgets
             method = body.get('auth', 'keep' if old else 'env' if env else 'none' if local else 'key')
+            posix_key = None
             key = None
             if method == 'keep':
                 if not old or (old['provider'],old['baseUrl'],old['api']) != (provider,url,api):
@@ -233,9 +253,12 @@ class Providers:
                 key = body.get('key')
                 if not isinstance(key,str) or not re.fullmatch(r'[!-~]{1,2048}',key):
                     raise ValueError('请填写有效的 API 密钥')
-                if os.name == 'nt' and body.get('remember') is True:
+                if body.get('remember') is True:
                     cfg['auth'] = 'saved'
-                    cfg['sealed'] = base64.b64encode(_protect(key.encode())).decode('ascii')
+                    if os.name == 'nt':
+                        cfg['sealed'] = base64.b64encode(_protect(key.encode())).decode('ascii')
+                    else:
+                        posix_key = key
                 else:
                     cfg['auth'] = 'session'
             else:
@@ -247,6 +270,14 @@ class Providers:
                 self.keys.pop(pid,None)
             if cfg['auth'] == 'session' and key:
                 self.keys[pid] = key
+            if os.name != 'nt' and method != 'keep':
+                pkeys = self._read_posix_keys()
+                if posix_key is not None:
+                    pkeys[pid] = posix_key
+                    self._write_posix_keys(pkeys)
+                elif cfg['auth'] != 'saved' and pid in pkeys:
+                    pkeys.pop(pid, None)
+                    self._write_posix_keys(pkeys)
             return self.public()
 
     def select(self, pid, delete=False):
@@ -265,6 +296,11 @@ class Providers:
             atomic_json(self.path, data)
             if delete:
                 self.keys.pop(pid,None)
+                if os.name != 'nt':
+                    pkeys = self._read_posix_keys()
+                    if pid in pkeys:
+                        pkeys.pop(pid, None)
+                        self._write_posix_keys(pkeys)
             return self.public()
 
     def runtime(self, pid=None):

@@ -14,6 +14,7 @@ export default {
       analysis: '监控与记录', alarm: '监控与记录', params: '设备维护', diag: '设备维护', calib: '设备维护' };
     let plugs = [];
     let pair = null;
+    let accessMode = 'paired';
     let pairError = '';      // 局域网来源读配对码会被拒（仅本机可看），显示原因而不是一直「读取中」
     let pluginValues = {};   // 已保存的插件设置：{插件ID: {键: 值}}，表单按它回填
     let alive = true;
@@ -26,6 +27,10 @@ export default {
     const loadPair = async () => {
       try { pair = await ctx.api('/api/pairing'); pairError = ''; }
       catch (e) { pair = null; pairError = e.status === 403 ? '仅本机可查看配对码' : e.message; }
+      try {
+        const cfg = (await ctx.api('/api/config')).config || {};
+        accessMode = cfg.access_mode === 'open' ? 'open' : 'paired';
+      } catch (_) { accessMode = 'paired'; }
     };
     const settingValue = (pid, key, schema) => {
       const saved = pluginValues?.[pid]?.[key];
@@ -97,7 +102,16 @@ export default {
             </div>`).join('')}
         </div>
         </section><section data-pane="access"><div class="hint" style="margin:12px 0 8px">
-          局域网写操作和天枢需要配对。调试默认码仅适用于可信网络，正式使用前请在服务主机修改。
+          配对模式保护局域网写入；开放模式面向可信内网/外场直连手机调参。开放模式不提供口令，切勿映射公网。
+        </div>
+        <div class="mod on">
+          <label class="kv"><span>访问权限模式（access_mode）</span>
+            <select data-accmode style="max-width:230px">
+              <option value="paired" ${accessMode === 'paired' ? 'selected' : ''}>paired · 配对安全模式（默认）</option>
+              <option value="open" ${accessMode === 'open' ? 'selected' : ''}>open · 开放全权限（免配对码）</option>
+            </select>
+          </label>
+          <p>切换立即生效并保存到配置：open 模式下局域网无需配对码即可读写参数、发帧、操控任务与天枢全工具；paired 恢复原有安全契约。</p>
         </div>
         <div class="mod on">
           <div class="mh">
@@ -171,6 +185,14 @@ export default {
         return;
       }
       const pr = ev.target.closest('input[data-protect]');
+      const am = ev.target.closest('select[data-accmode]');
+      if (am) {
+        ctx.api('/api/config', { method: 'POST', body: { access_mode: am.value } })
+          .then(() => { accessMode = am.value; ctx.toast(am.value === 'open' ? '已切到开放全权限模式（免配对码）' : '已恢复配对安全模式'); })
+          .catch((e) => ctx.toast(e.message, 'err'))
+          .then(loadPair).then(rerender);
+        return;
+      }
       if (pr) {
         ctx.api('/api/config', { method: 'POST', body: { write_protect: pr.checked } })
           .then(() => ctx.toast(pr.checked ? '已开启非回环写保护' : '已关闭写保护（局域网可写）'))

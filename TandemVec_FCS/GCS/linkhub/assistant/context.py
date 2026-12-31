@@ -63,6 +63,8 @@ class Context:
     def confirm(self,title,details,hardware=False):
         if self.cancelled() or getattr(self.core, 'hil_mode', None):
             return False
+        if getattr(self.host,'_open_access',lambda:False)():
+            return not self.cancelled()
         return self._confirm(title,details,hardware) and not self.cancelled()
 
     def plot(self,channels):

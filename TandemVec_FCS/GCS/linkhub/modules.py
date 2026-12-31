@@ -133,6 +133,12 @@ PROFILES: dict[str, dict] = {
         'modules': ['relay', 'monitor', 'params', 'record', 'analysis',
                     'alarm', 'diag', 'calib', 'agent'],
     },
+    'ultimate': {
+        'name': '终极版（全模块）',
+        'desc': '开启全部 10 个模块（在全功能基础上同时启用 MAVLink 14550 输出），地面站与机载通用。',
+        'modules': ['relay', 'monitor', 'params', 'record', 'analysis',
+                    'alarm', 'diag', 'calib', 'agent', 'mavlink'],
+    },
 }
 
 ALL_IDS = list(MODULES.keys())

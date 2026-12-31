@@ -93,7 +93,12 @@ class Console:
 
 
 def _exchange_once(link, port, payload, op, seq, timeout):
-    """复用 LinkCore 唯一读取线程，只认本帧的命令与回显序号。"""
+    """复用 LinkCore 唯一读取线程，只认本帧的命令与回显序号。
+
+    串口写锁只用于核对链路与原子写帧，不在整段回执等待期间持有：
+    虚拟摇杆/心跳与参数读写并发时，回执由 _waiters 按 op+seq（任务）和参数 ID（参数）各自匹配，
+    实现单串口上的全双工并发，避免参数操作拖垮摇杆心跳。
+    """
     def matches(p):
         r = anocom.mission_reply(p)
         return r.get('op') == op and r.get('echo') == seq
@@ -103,14 +108,15 @@ def _exchange_once(link, port, payload, op, seq, timeout):
                 link.protocol not in ('anocom','mavlink') or link._mode != 'telemetry' or link._board_port or
                 link._replay is not None or 'monitor' not in link.modules):
             raise RuntimeError('需要同一条已连接的实时链路，退出回放、调试和板载读取后重试')
-        if link.protocol=='mavlink':
-            from .mission_transport import control
-            return control(link,payload,matches,timeout)
-        frame = link.request(anocom.encode_frame(anocom.FUNC_MISSION, payload),
-                             anocom.FUNC_MISSION_STATUS, timeout=timeout, match=matches)
-        if not frame:
-            raise ReplyTimeout('未收到 F7 确认，已停止续租。请核实串口、统一固件与飞手接管状态')
-        return anocom.mission_reply(frame.payload)
+    # 释放串口写锁后再发帧并等待回执，避免阻塞其他并发上行帧
+    if link.protocol=='mavlink':
+        from .mission_transport import control
+        return control(link,payload,matches,timeout)
+    frame = link.request(anocom.encode_frame(anocom.FUNC_MISSION, payload),
+                         anocom.FUNC_MISSION_STATUS, timeout=timeout, match=matches)
+    if not frame:
+        raise ReplyTimeout('未收到 F7 确认，已停止续租。请核实串口、统一固件与飞手接管状态')
+    return anocom.mission_reply(frame.payload)
 
 
 def serial_exchange(link, port, payload, op, seq):

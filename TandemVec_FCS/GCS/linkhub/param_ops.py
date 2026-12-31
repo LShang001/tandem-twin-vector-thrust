@@ -72,6 +72,8 @@ def ensure_disarmed_via_dbg(core, session_factory=None, cache_s=2.0):
     if cache and cache[0] == id(core._ser) and now - cache[1] < cache_s:
         return True
 
+    if getattr(core, 'protocol', 'anocom') == 'mavlink':
+        raise ParamError('MAVLink 上锁确认需要新鲜的飞控心跳', 409, code='not_disarmed')
     from .board_logs import session, drain_command
     opener = session_factory if session_factory is not None else session
     with opener(core) as port:
@@ -175,8 +177,131 @@ def values_close(actual, expected, is_float):
     return abs(actual - target) <= max(1e-6, abs(target) * 1e-5)
 
 
+def _mav_codec(core):
+    from .mavlink_input import mavlink2 as m2
+    if m2 is None:
+        raise ParamError('MAVLink 参数功能需要 pymavlink', 503)
+    key = '_param_mav_encoder'
+    enc = getattr(core, key, None)
+    if enc is None:
+        enc = m2.MAVLink(None, srcSystem=255, srcComponent=190)
+        setattr(core, key, enc)
+    return enc
+
+
+def _mav_pack_param(core, msg) -> bytes:
+    enc = _mav_codec(core)
+    raw = bytes(msg.pack(enc))
+    enc.seq = (enc.seq + 1) & 255
+    return raw
+
+
+def _mav_name16(name: str) -> bytes:
+    # 与固件 mavParamIdOfName 保持一致，避免 out_min 和 out_max 被截为同一名称。
+    loop, dot, field = name.partition('.')
+    short = {'out_min': 'omin', 'out_max': 'omax', 'int_limit': 'ilim',
+             'threshold': 'thr', 'enabled': 'en'}
+    if dot:
+        name = loop[:12] + dot + short.get(field, field)
+    elif name == 'inertia_comp_mask':
+        name = 'inertia_mask'
+    return name[:15].encode('ascii').ljust(16, bytes(1))
+
+
+def _mav_match_param_value(m, pid: int, name: str) -> bool:
+    if m.get_type() != 'PARAM_VALUE':
+        return False
+    if (m.get_srcSystem(), m.get_srcComponent()) != (1, 1) or m.param_index != pid:
+        return False
+    raw = m.param_id if isinstance(m.param_id, bytes) else m.param_id.encode('utf-8')
+    return raw.rstrip(bytes(1)) == _mav_name16(name).rstrip(bytes(1))
+
+
+def _mav_read_one(core, pid: int, timeout: float = 0.8):
+    from .mavlink_input import mavlink2 as m2
+    name, _meta, _isf = param_meta(core, pid)
+    msg = m2.MAVLink_param_request_read_message(
+        target_system=1, target_component=1, param_id=_mav_name16(name), param_index=pid)
+    raw = _mav_pack_param(core, msg)
+    rx = core.mavlink_request(raw, lambda m: _mav_match_param_value(m, pid, name), timeout=timeout)
+    if rx is None:
+        return None
+    val = float(rx.param_value)
+    return val if math.isfinite(val) else None
+
+
+def _mav_scan(core, start: int, end: int, batch: int) -> list:
+    names = pm.expected_names()
+    items = []
+    for pid in range(start, end):
+        val = _mav_read_one(core, pid, timeout=0.6)
+        if val is None or not math.isfinite(val):
+            continue
+        name = names[pid]
+        meta = pm.meta_for(name) or {}
+        items.append({
+            'id': pid, 'name': name, 'value': val,
+            'is_float': pm.is_float_name(name),
+            'group': meta.get('group', ''), 'unit': meta.get('unit', ''),
+            'min': meta.get('min'), 'max': meta.get('max'),
+        })
+    return items
+
+
+def _mav_set_param(core, pid: int, target: float, is_float: bool, name: str, meta: dict,
+                   enforce_disarmed: bool) -> dict:
+    from .mavlink_input import mavlink2 as m2
+    if enforce_disarmed and not core._known_disarmed():
+        raise ParamError('MAVLink 写参数要求最近 2 秒内上锁状态', 409, code='not_disarmed')
+    before = _mav_read_one(core, pid, timeout=0.8)
+    if before is None or (enforce_disarmed and not core._known_disarmed()):
+        raise ParamError('无法确认参数身份、原值或上锁状态，未写入', 409)
+    msg = m2.MAVLink_param_set_message(
+        target_system=1, target_component=1, param_id=_mav_name16(name),
+        param_value=float(target), param_type=m2.MAV_PARAM_TYPE_REAL32)
+    raw = _mav_pack_param(core, msg)
+    ack = core.mavlink_request(raw, lambda m: _mav_match_param_value(m, pid, name), timeout=0.6) is not None
+    actual = None
+    for attempt in range(3):
+        actual = _mav_read_one(core, pid, timeout=0.8)
+        if ack and actual is not None and values_close(actual, target, is_float):
+            return {
+                'ok': True, 'verified': True, 'id': pid, 'name': name,
+                'previous': before, 'value': actual, 'requested': target,
+                'is_float': is_float, 'unit': meta.get('unit', ''),
+                'acked': ack, 'persisted': False, 'protocol': 'mavlink',
+                'note': 'MAVLink PARAM_SET 已写入并经 PARAM_REQUEST_READ 独立读回一致（未写 Flash）',
+            }
+        time.sleep(0.04)
+    return {
+        'ok': False, 'verified': False, 'code': 'readback_mismatch',
+        'error': 'MAVLink 参数写入后独立读回不一致（可能被固件上锁/门禁拒绝）',
+        'id': pid, 'name': name, 'previous': before, 'value': actual,
+        'requested': target, 'is_float': is_float, 'acked': ack, 'persisted': False,
+    }
+
+
+def _mav_save_flash(core) -> dict:
+    from .mavlink_input import mavlink2 as m2
+    if not core._known_disarmed():
+        raise ParamError('MAVLink 参数存 Flash 要求上锁状态', 409)
+    msg = m2.MAVLink_command_long_message(
+        target_system=1, target_component=1, command=m2.MAV_CMD_PREFLIGHT_STORAGE,
+        confirmation=0, param1=1, param2=0, param3=0, param4=0, param5=0, param6=0, param7=0)
+    raw = _mav_pack_param(core, msg)
+    ack = core.mavlink_request(
+        raw, lambda m: m.get_type() == 'COMMAND_ACK' and (m.get_srcSystem(), m.get_srcComponent()) == (1, 1)
+        and int(m.command) == int(m2.MAV_CMD_PREFLIGHT_STORAGE),
+        timeout=12.0)
+    ok = ack is not None and int(ack.result) == int(m2.MAV_RESULT_ACCEPTED)
+    return {'ok': ok, 'persisted': ok, 'verified': ok, 'protocol': 'mavlink',
+            'note': 'MAV_CMD_PREFLIGHT_STORAGE 已保存并收到 COMMAND_ACK' if ok else 'Flash 保存未获确认（超时或被拒绝）'}
+
+
 def read_one(core, pid, timeout=0.8):
     """通过 0xE0 CMD 0x02 读取指定参数值。"""
+    if getattr(core, 'protocol', 'anocom') == 'mavlink':
+        return _mav_read_one(core, pid, timeout)
     expected_float = pm.is_float_name(pm.expected_names()[pid]) if 0 <= pid < len(pm.expected_names()) else True
 
     def match(p):
@@ -203,6 +328,8 @@ def scan(core, start=0, end=-1, batch=24):
         end = total
     if end < start:
         raise ParamError(f'end({end}) 不能小于 start({start})')
+    if getattr(core, 'protocol', 'anocom') == 'mavlink':
+        return _mav_scan(core, start, end, batch)
 
     items = []
     for base in range(start, end, batch):
@@ -241,6 +368,8 @@ def set_param(core, pid, value, is_float_arg=None, *, enforce_disarmed=True, ses
     """
     name, meta, is_float = param_meta(core, pid)
     target = validate_value(name, meta, is_float, value, is_float_arg)
+    if getattr(core, 'protocol', 'anocom') == 'mavlink':
+        return _mav_set_param(core, pid, target, is_float, name, meta, enforce_disarmed)
     if enforce_disarmed:
         ensure_disarmed(core, session_factory)
     verify_identity(core, pid, name, is_float)
@@ -323,6 +452,8 @@ def save_flash(core, session_factory=None):
     """
     from .board_logs import session, drain_command
     ensure_disarmed(core, session_factory)
+    if getattr(core, 'protocol', 'anocom') == 'mavlink':
+        return _mav_save_flash(core)
     opener = session_factory if session_factory is not None else session
     with opener(core) as port:
         port.timeout = 5.0

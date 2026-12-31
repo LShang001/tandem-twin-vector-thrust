@@ -44,6 +44,99 @@ except ImportError:  # pragma: no cover
     serial = None
 
 
+def parse_unicast_targets(items) -> list[tuple[str, int]]:
+    """@brief 解析定向单播目标（'ip:port' 或 (ip, port)），去重保序，供配置与 LinkCore 共用。"""
+    out: list[tuple[str, int]] = []
+    seen = set()
+    for item in items or []:
+        if isinstance(item, str):
+            text = item.strip()
+            if not text or ':' not in text:
+                raise ValueError(f'单播目标须为 ip:port 格式: {item!r}')
+            host, port_s = text.rsplit(':', 1)
+            host = host.strip()
+            port = int(port_s.strip())
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            host, port = str(item[0]).strip(), int(item[1])
+        else:
+            raise ValueError(f'无效的单播目标: {item!r}')
+        if not host or len(host) > 64 or not host.isascii() or ' ' in host:
+            raise ValueError(f'无效的单播地址: {host!r}')
+        if not 1024 <= port <= 65535:
+            raise ValueError(f'单播端口须在 1024–65535: {port}')
+        if (host, port) not in seen:
+            seen.add((host, port))
+            out.append((host, port))
+    return out
+
+
+def _subnet_broadcasts(pairs) -> list[str]:
+    """@brief 由 (ip, mask) 计算各子网定向广播地址，剔除回环与受限广播 255.255.255.255。
+
+    @formula 广播地址 = 子网地址位按位或子网掩码反码（b = a | (~m & 0xff)）
+    """
+    found = []
+    for ip_s, mask_s in pairs:
+        try:
+            a = [int(x) for x in str(ip_s).split('.')]
+            m = [int(x) for x in str(mask_s).split('.')]
+            if len(a) != 4 or len(m) != 4 or any(not 0 <= v <= 255 for v in a + m):
+                continue
+            if a[0] == 127:
+                continue
+            b = [(a[i] | (~m[i] & 255)) for i in range(4)]
+            s = '.'.join(str(x) for x in b)
+            if s in ('255.255.255.255', '0.0.0.0'):
+                continue
+            if s not in found:
+                found.append(s)
+        except (TypeError, ValueError):
+            continue
+    return sorted(found)
+
+
+def _local_ipv4_pairs() -> list[tuple[str, str]]:
+    """@brief 跨平台枚举启用中的非回环、非点到点接口 (IPv4, 掩码)。
+
+    Windows 读 ipconfig；Linux/macOS 走 socket ioctl 读取接口标志、地址与掩码，
+    排除 WireGuard 等点到点隧道，避免向隧道内灌入遥测广播。
+    """
+    if sys.platform == 'win32':
+        import re
+        import subprocess
+        # CREATE_NO_WINDOW：无控制台宿主（Tauri 子进程）下不闪黑窗
+        flags = 0x08000000
+        out = subprocess.run(['ipconfig'], capture_output=True, timeout=5, creationflags=flags)
+        text = out.stdout.decode('gbk', 'ignore')
+        ips = re.findall(r'IPv4[^\n:]*:\s*([\d.]+)', text)
+        masks = re.findall(r'(?:子网掩码|Subnet Mask)[^\n:]*:\s*([\d.]+)', text)
+        return list(zip(ips, masks))
+    import fcntl
+    pairs = []
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for _, name in socket.if_nameindex():
+            nb = name.encode('utf-8')[:15]
+            buf = bytearray(32)
+            buf[:len(nb)] = nb
+            try:
+                fcntl.ioctl(s.fileno(), 0x8913, buf, True)  # SIOCGIFFLAGS
+                flags_v = int.from_bytes(bytes(buf[16:18]), sys.byteorder)
+                # IFF_UP=0x1、IFF_BROADCAST=0x2；排除 IFF_LOOPBACK=0x8 与 IFF_POINTOPOINT=0x10
+                if (flags_v & 0x1) == 0 or (flags_v & (0x8 | 0x10)) or not (flags_v & 0x2):
+                    continue
+                fcntl.ioctl(s.fileno(), 0x8915, buf, True)  # SIOCGIFADDR
+                ip = socket.inet_ntoa(bytes(buf[20:24]))
+                fcntl.ioctl(s.fileno(), 0x891B, buf, True)  # SIOCGIFNETMASK
+                mask = socket.inet_ntoa(bytes(buf[20:24]))
+                pairs.append((ip, mask))
+            except OSError:
+                continue
+    finally:
+        s.close()
+    return pairs
+
+
 # 单帧负载上限：与固件 AnoComProtocol.h 的 ANO_MAX_DATA_LEN 一致（发送端超长会截断）。
 # 长度字段被干扰成大数时，不设上限会一直等满约 64 KB 才继续，921600 波特率下约 0.7 s 不出帧。
 MAX_FRAME_PAYLOAD = 256
@@ -103,6 +196,8 @@ class LinkCore:
         agg_ms: float = 10.0,
         poll_ms: float = 1.0,
         protocol: str = 'anocom',
+        udp_unicast: list | None = None,
+        open_uplink: bool = False,
     ):
         self.port = port
         self.baud = baud
@@ -111,6 +206,8 @@ class LinkCore:
         self.udp_broadcast = udp_broadcast
         self.udp_cmd = udp_cmd
         self.enable_broadcast = enable_broadcast
+        self.udp_unicast: list[tuple[str, int]] = parse_unicast_targets(udp_unicast)
+        self.open_uplink = bool(open_uplink)
         self.agg_ms = agg_ms
         self.poll_ms = poll_ms
         if protocol not in PROTOCOLS:
@@ -158,6 +255,7 @@ class LinkCore:
 
         # 参数请求等待：命令发出后由读线程把匹配帧塞进来
         self._waiters: list[dict] = []
+        self._mav_waiters: list[dict] = []
 
         # 历史采样（10Hz，供前端刷新/重连后回填曲线）
         self._history: deque[dict] = deque(maxlen=1200)
@@ -262,7 +360,7 @@ class LinkCore:
 
         self._rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._rx_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._rx_sock.bind(('127.0.0.1' if self.gateway else '', self.udp_cmd))
+        self._rx_sock.bind(('127.0.0.1' if self.gateway and not self.open_uplink else '', self.udp_cmd))
         self._rx_sock.settimeout(0.2)
 
         self._tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -489,7 +587,7 @@ class LinkCore:
         return False
 
     def _refresh_directed(self) -> None:
-        """@brief 解析本机各 IPv4 子网的定向广播地址（ipconfig，30s 缓存）
+        """@brief 解析本机各 IPv4 子网的定向广播地址（跨平台接口枚举，30s 缓存）
 
         受限广播 255.255.255.255 只走接口 metric 选中的一张网卡；逐子网定向
         广播（如 192.168.0.255）按路由表逐网段发，虚拟网卡 metric 再低也漏不掉
@@ -500,29 +598,7 @@ class LinkCore:
             return
         self._directed_ts = now
         try:
-            import re
-            import subprocess
-            # CREATE_NO_WINDOW：无控制台宿主（Tauri 子进程）下不闪黑窗
-            flags = 0x08000000 if sys.platform == 'win32' else 0
-            out = subprocess.run(['ipconfig'], capture_output=True, timeout=5,
-                                 creationflags=flags)
-            text = out.stdout.decode('gbk', 'ignore')
-            ips = re.findall(r'IPv4[^\n:]*:\s*([\d.]+)', text)
-            masks = re.findall(r'(?:子网掩码|Subnet Mask)[^\n:]*:\s*([\d.]+)', text)
-            found = []
-            for ip, mask in zip(ips, masks):
-                try:
-                    a = [int(x) for x in ip.split('.')]
-                    m = [int(x) for x in mask.split('.')]
-                    if len(a) != 4 or len(m) != 4:
-                        continue
-                    b = [(a[i] | (~m[i] & 255)) for i in range(4)]
-                    s = '.'.join(str(x) for x in b)
-                    if s != '255.255.255.255' and not s.startswith('127.'):
-                        found.append(s)
-                except Exception:
-                    continue
-            self._directed = sorted(set(found))
+            self._directed = _subnet_broadcasts(_local_ipv4_pairs())
         except Exception:
             pass
 
@@ -541,7 +617,7 @@ class LinkCore:
                 c['err'] += 1
 
     def _flush(self, pending: list) -> float:
-        """@brief 聚合 flush：本机/助手/受限广播/逐子网定向广播四路"""
+        """@brief 聚合 flush：本机/助手/受限广播/逐子网定向广播 + 定向单播目标"""
         payload = b''.join(pending)
         self._send_to(payload, ('127.0.0.1', self.udp_local), 'local')
         self._send_to(payload, ('127.0.0.1', self.udp_assistant), 'assistant')
@@ -550,6 +626,9 @@ class LinkCore:
             # 定向广播地址由历史采样线程刷新；读线程里跑 ipconfig 会让转发停顿十几到几十毫秒
             for ip in self._directed:
                 self._send_to(payload, (ip, self.udp_broadcast), f'directed:{ip}')
+        # 单播目标不依赖广播开关，机载网关禁用广播时也可定点投递给地面电脑
+        for tip, tport in list(self.udp_unicast):
+            self._send_to(payload, (tip, tport), f'unicast:{tip}:{tport}')
         with self._lock:
             self._pkt_total += 1
         return time.perf_counter()
@@ -594,6 +673,9 @@ class LinkCore:
         @param sender (ip, port) 来源地址
         @return True = 允许透传；False = 丢弃并计入 uplink_blocked
         """
+        if self.open_uplink:
+            # 开放全权限模式：不按来源/帧类型拦截，仅保留 HIL 独占期间的运行时互斥
+            return self._bench_owner is None
         host = str(sender[0]) if isinstance(sender, (tuple, list)) and sender else ''
         is_local = host.startswith('127.')
         if self._bench_owner is not None or anocom.reserved_mission_bytes(data):
@@ -700,6 +782,13 @@ class LinkCore:
                 kind = msg.get_type()
                 self._mav_types[kind] = self._mav_types.get(kind, 0) + 1
                 self._fps_window.append(stamp)
+                for w in list(self._mav_waiters):
+                    try:
+                        if w['msg'] is None and w['match'](msg):
+                            w['msg'] = msg
+                            w['event'].set()
+                    except Exception:
+                        continue
                 if 'mavlink' in self.modules:
                     self._mav_pending.append((kind, bytes(msg.get_msgbuf())))
         rec = self._recorder
@@ -722,6 +811,26 @@ class LinkCore:
             frames = list(self._mav_pending)
             self._mav_pending.clear()
             return frames
+
+    def mavlink_request(self, raw_frame: bytes, match, timeout: float = 0.5):
+        """@brief 发送一条 MAVLink 帧并在单读线程流中匹配一条回复（参数/控制扩展通用）。"""
+        if self.protocol != 'mavlink':
+            raise RuntimeError('当前串口未处于 MAVLink 模式')
+        w = {'match': match, 'msg': None, 'event': threading.Event()}
+        with self._lock:
+            self._mav_waiters.append(w)
+        try:
+            # send_raw 按帧原子写锁写出；调用方负责传入标准/授权消息
+            self.send_raw(raw_frame)
+            deadline = time.monotonic() + max(0.01, float(timeout))
+            while not w['event'].wait(min(0.02, max(0.0, deadline - time.monotonic()))):
+                if time.monotonic() >= deadline:
+                    break
+            return w['msg']
+        finally:
+            with self._lock:
+                if w in self._mav_waiters:
+                    self._mav_waiters.remove(w)
 
     def send_mavlink(self, data: bytes) -> int:
         if self.protocol != 'mavlink' or self._mode != 'telemetry':
@@ -1375,10 +1484,12 @@ class LinkCore:
                 'reconnects': self._reconnects,
                 'udp_tx': {k: dict(v) for k, v in self._tx_counts.items()},
                 'directed': list(self._directed),
+                'open_uplink': self.open_uplink,
                 'udp': {
                     'local': self.udp_local,
                     'assistant': self.udp_assistant,
                     'broadcast': self.udp_broadcast if self.enable_broadcast else None,
+                    'unicast': [f'{ip}:{port}' for ip, port in self.udp_unicast],
                     'cmd': self.udp_cmd if self.protocol == 'anocom' else None,
                 },
             }
