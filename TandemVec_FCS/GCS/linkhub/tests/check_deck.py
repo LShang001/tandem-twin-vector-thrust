@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'web'
-OUT = ROOT.parents[2] / 'tmp/linkhub-mr13'
+OUT = ROOT.parents[2] / 'tmp/screens/linkhub/deck'
 OUT.mkdir(exist_ok=True, parents=True)
 MODS = ['monitor', 'relay', 'record', 'analysis', 'alarm']
 

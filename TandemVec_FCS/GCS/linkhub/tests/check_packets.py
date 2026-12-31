@@ -42,7 +42,7 @@ class Stream:
 
 class PacketUI(LinkHubServerTest):
     def test_packets(self):
-        folder=Path(__file__).resolve().parents[4]/'tmp'/'linkhub-packet-ui'
+        folder=Path(__file__).resolve().parents[4]/'tmp/screens/linkhub/packets'
         folder.mkdir(exist_ok=True,parents=True)
         link=self.service.core=self.service.LinkCore('模拟串口',poll_ms=0)
         link.set_modules(['monitor','record','analysis'])

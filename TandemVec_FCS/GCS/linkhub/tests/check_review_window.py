@@ -16,7 +16,7 @@ from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 from server_fixture import LinkHubServerTest
 
-OUT = Path(__file__).resolve().parents[4] / 'tmp' / 'linkhub-monitor'
+OUT = Path(__file__).resolve().parents[4] / 'tmp/screens/linkhub/review-window'
 
 
 class ReviewWindow(LinkHubServerTest):

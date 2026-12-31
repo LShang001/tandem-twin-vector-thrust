@@ -27,6 +27,39 @@ assert _spec.loader is not None
 _spec.loader.exec_module(sync_params)
 
 
+def test_run_paths_and_legacy_history(tmp_path):
+    for kind in ('verify', 'experiment', 'rsi'):
+        assert run_evidence.run_root(kind, tmp_path) == tmp_path / 'output' / 'runs' / kind
+    with pytest.raises(ValueError):
+        run_evidence.run_root('../other', tmp_path)
+    current = run_evidence.run_root('rsi', tmp_path)
+    old = tmp_path / 'tmp' / 'runs'
+    for base, name in [(current, 'rsi-2'), (old, 'rsi-2'), (old, 'rsi-1'), (old, 'verify-3')]:
+        path = base / name / 'manifest.json'
+        path.parent.mkdir(parents=True)
+        path.write_text('{}', encoding='utf8')
+    assert run_evidence.history('rsi', tmp_path) == [current/'rsi-2/manifest.json', old/'rsi-1/manifest.json']
+
+
+def test_missing_legacy_path_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_evidence, 'ROOT', tmp_path)
+    name = 'verify-20261230T125031Z-9h3g61_t'
+    folder = run_evidence.run_root('verify') / name
+    folder.mkdir(parents=True)
+    log = folder / 'log'
+    log.write_bytes(b'original')
+    run_evidence.save(folder, {'format': 1, 'status': 'pass', 'files': {'log': run_evidence.digest(log)},
+                              'results': [{'name': 'test', 'status': 'pass', 'returncode': 0,
+                                           'stdout': 'log', 'stderr': 'log'}]})
+    old = tmp_path / 'tmp/runs' / name
+    assert run_evidence.check(old)
+    old.mkdir(parents=True)
+    with pytest.raises(FileNotFoundError):
+        run_evidence.check(old)
+    with pytest.raises(FileNotFoundError):
+        run_evidence.check(tmp_path / 'elsewhere' / name)
+
+
 def model_copy():
     """每次单独加载当前版本，不固定来源比例。"""
     return json.loads((ROOT / 'models/aircraft-model.json').read_text(encoding='utf-8'))
@@ -100,7 +133,7 @@ def test_missing_output_keeps_other_outputs_verifiable(tmp_path, monkeypatch, ex
                               '--output', 'summary.txt', '--output', 'plot.png',
                               '--', sys.executable, '-c', command]) == 1
 
-    folder, = (tmp_path / 'tmp' / 'runs').iterdir()
+    folder, = (tmp_path / 'output' / 'runs' / 'experiment').iterdir()
     info = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
     result, = info['results']
     assert info['status'] == 'fail'

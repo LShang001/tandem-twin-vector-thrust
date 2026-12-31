@@ -28,7 +28,7 @@ $appExe = Join-Path $tauriDir 'target/release/linkhub-desktop.exe'
 if ($TwinPortable) {
     $suffix = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $portableDir = Join-Path $distDir "LinkHub-Twin-$suffix"
-    $workDir = Join-Path $repoDir "tmp/linkhub-twin-package-$suffix"
+    $workDir = Join-Path $repoDir "tmp/build/linkhub/twin-$suffix"
     $serviceDir = Join-Path $portableDir 'resources/linkhub-service'
     if ((Test-Path -LiteralPath $portableDir) -or !(Test-Path -LiteralPath $appExe)) {
         throw 'A new output directory and an existing Tauri shell are required.'

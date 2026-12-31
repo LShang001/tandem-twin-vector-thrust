@@ -40,7 +40,9 @@ def store(path, obj):
 @contextmanager
 def checkout(head):
     """独立索引和工作区。无用户未提交文件、旧缓存或未跟踪的构建产物。"""
-    with tempfile.TemporaryDirectory(prefix="rsi-", dir=ROOT / "tmp") as tmp:
+    scratch = ROOT / "tmp" / "work"
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="rsi-", dir=scratch) as tmp:
         work = Path(tmp) / "src"
         git(ROOT, "clone", "--quiet", "--shared", "--no-checkout", "--", str(ROOT), str(work))
         git(work, "checkout", "--quiet", "--detach", head)
@@ -140,7 +142,7 @@ class Experiment:
             row = json.loads(lines[0])
             policy.metric(self.spec, row)
             if self.spec["bench"] == "verify":
-                runs = list((work / "tmp/runs").glob("verify-*"))
+                runs = [p.parent for p in evidence.history("verify", work)]
                 if len(runs) != 1:
                     raise ValueError("没有唯一验证记录")
                 dest = self.folder / f"{label}-{seed}-verify"

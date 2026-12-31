@@ -130,8 +130,8 @@ def main() -> int:
     port = _free_port()
     env = dict(os.environ)
     env['GCS_DEMO'] = '1'
-    log_path = GCS.parents[1] / 'tmp' / 'gcs_smoke.log'
-    log_path.parent.mkdir(exist_ok=True)
+    log_path = GCS.parents[1] / 'tmp' / 'checks' / 'gcs_smoke.log'
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     logf = open(log_path, 'w', encoding='utf-8', errors='ignore')
     proc = None
     fails: list[str] = []

@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -58,9 +59,24 @@ def snapshot(folder: Path, group: str, names: list[str]) -> dict:
     return files
 
 
+def run_root(kind: str, root: Path | None = None) -> Path:
+    """按验证、实验、自动改进分区。旧运行目录仍可按原路径校验。"""
+    if kind not in ('verify', 'experiment', 'rsi'):
+        raise ValueError(f'未知运行类型 {kind}')
+    return (ROOT if root is None else root) / 'output' / 'runs' / kind
+
+
+def history(kind: str, root: Path | None = None) -> list[Path]:
+    """跨新旧目录读取历史，按运行名倒序。同名时优先正式归档。"""
+    base = ROOT if root is None else root
+    destinations = (base / 'tmp' / 'runs', run_root(kind, base))
+    paths = {p.parent.name: p for folder in destinations for p in folder.glob(f'{kind}-*/manifest.json')}
+    return [paths[name] for name in sorted(paths, reverse=True)]
+
+
 def start(kind: str, inputs: list[str]) -> tuple[Path, dict]:
     """每次使用独立目录，记录执行前的 Git、工具版本与参数来源分布。"""
-    base = ROOT / 'tmp' / 'runs'
+    base = run_root(kind)
     base.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     folder = Path(tempfile.mkdtemp(dir=base, prefix=now.strftime(f'{kind}-%Y%m%dT%H%M%SZ-')))
@@ -158,6 +174,11 @@ def finish(folder: Path, info: dict) -> bool:
 
 def check(folder: Path) -> bool:
     """核验归档字节完整性，不执行清单里的命令，也不代表实验通过。"""
+    # 仅兼容本仓缺失的旧运行路径。已有目录即使损坏也必须按原件报告。
+    if folder.absolute().parent == ROOT / 'tmp/runs' and not os.path.lexists(folder):
+        match = re.fullmatch(r'(verify|experiment|rsi)-[0-9]{8}T[0-9]{6}Z-[a-z0-9_-]+', folder.name)
+        if match:
+            folder = run_root(match[1]) / folder.name
     folder = folder.resolve()
     info = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
     if info.get('format') != 1 or info.get('status') not in ('pass', 'fail') or not info.get('results'):

@@ -118,7 +118,9 @@ def verify(seed):
         [sys.executable, "tools/verify-all.py"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
     print(proc.stdout.decode("utf8", "replace"))
-    runs = list(Path("tmp/runs").glob("verify-*/manifest.json"))
+    # 在冻结的副本中执行，兼容仍把运行记录写到临时目录的旧版本。
+    runs = [p for base in (Path("output/runs/verify"), Path("tmp/runs"))
+            for p in base.glob("verify-*/manifest.json")]
     if len(runs) != 1:
         raise ValueError("缺少唯一的验证归档")
     info = json.loads(runs[0].read_text("utf8"))

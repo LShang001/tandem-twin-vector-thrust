@@ -17,7 +17,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT.parents[2] / 'tmp' / 'linkhub-ar'
+OUT = ROOT.parents[2] / 'tmp/screens/linkhub/live-ar'
 URL = 'http://localhost:17519'
 
 

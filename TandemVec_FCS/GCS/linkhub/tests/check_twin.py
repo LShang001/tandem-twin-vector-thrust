@@ -56,7 +56,9 @@ class CheckTwin(LinkHubServerTest):
 
     def test_scene(self):
         root = GCS_DIR.parents[1]
-        out = Path(tempfile.mkdtemp(dir=root / 'tmp', prefix='linkhub-twin-view-'))
+        screens = root / 'tmp/screens/linkhub'
+        screens.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(dir=screens, prefix='linkhub-twin-view-'))
         print('screenshots', out, flush=True)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel='msedge', args=['--enable-unsafe-swiftshader'])

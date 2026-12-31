@@ -29,7 +29,9 @@ class GuidanceTest(LinkHubServerTest):
     def test_closed_loop(self):
         path = ROOT / 'tmp/linkhub-guidance/fw_sil_guidance.exe'
         self.assertTrue(path.is_file(), '先运行 build_and_run_guidance.sh --build-only')
-        out = Path(tempfile.mkdtemp(dir=ROOT / 'tmp', prefix='flight-twin-mpc-'))
+        screens = ROOT / 'tmp/screens/linkhub'
+        screens.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(dir=screens, prefix='flight-twin-mpc-'))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserve:
             reserve.bind(('127.0.0.1',0))
             tx = reserve.getsockname()[1]

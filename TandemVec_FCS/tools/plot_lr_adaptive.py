@@ -5,7 +5,7 @@
          ①200 组随机工况的触地速度散点（基线 vs 自适应）
          ②触地速度误差的 CDF 对比
          ③估计质量 vs 真值质量的收敛散点
-@details 输入：tmp/lr_mc.csv（mc,<k>,<base_td>,<adapt_td>,<isp>,<mass0>,<base_err>,<adapt_err>,<est_mass>,<better>）
+@details 输入：output/records/simulation/liquid-rocket/lr_mc.csv（mc,<k>,<base_td>,<adapt_td>,<isp>,<mass0>,<base_err>,<adapt_err>,<est_mass>,<better>）
          输  出：docs/05-控制与分配/figures/2026-11-29-lr-adaptive-*.png
 @note   图中数值全部来自 CSV，不手填；缺列直接报错而不是静默画空图。
          "未触地"的基线用 v_td=0 表示——它在真实物理里就是没能完成下降任务，
@@ -21,7 +21,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-CSV_PATH = ROOT / "tmp" / "lr_mc.csv"
+CSV_PATH = ROOT / "output/records/simulation/liquid-rocket/lr_mc.csv"
+# 兼容尚未归档的本地仿真输出，优先使用已归档的数据。
+if not CSV_PATH.exists():
+    CSV_PATH = ROOT / "tmp" / "lr_mc.csv"
 OUT_DIR = ROOT / "docs" / "05-控制与分配" / "figures"
 TARGET_V = -0.5  # 定速下降指令 [m/s]
 
@@ -51,7 +54,7 @@ def load(path):
             cols["est_mass"].append(float(p[8]))
             cols["better"].append(int(p[9]))
     if len(cols["k"]) == 0:
-        sys.exit("CSV 里没有 mc 行——先跑 ./bin/lradapt 2> tmp/lr_mc.csv")
+        sys.exit("CSV 里没有 mc 行——先跑 ./bin/lradapt 2> output/records/simulation/liquid-rocket/lr_mc.csv")
     return {k: np.array(v) for k, v in cols.items()}
 
 
@@ -137,7 +140,7 @@ def fig_mass(d):
 
 def main():
     if not CSV_PATH.exists():
-        sys.exit(f"缺输入: {CSV_PATH}（先跑 ./bin/lradapt 2> tmp/lr_mc.csv）")
+        sys.exit(f"缺输入: {CSV_PATH}（先跑 ./bin/lradapt 2> output/records/simulation/liquid-rocket/lr_mc.csv）")
     d = load(CSV_PATH)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for o in (fig_scatter(d), fig_cdf(d), fig_mass(d)):

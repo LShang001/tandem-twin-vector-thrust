@@ -6,6 +6,8 @@
 
 ---
 
+找源码和交付物请看 [项目地图](docs/PROJECT-MAP.md) 和 [工具目录](tools/README.md)。运行 `py -3.12 tools/workspace.py --index` 可生成本机可搜索的 `output/index.html`。
+
 ## 为什么会有这个项目
 
 常规飞控把"机型"写进控制律：执行器数量、混控矩阵、舵效、限幅散落在控制代码各处，
@@ -67,9 +69,9 @@ UniGNC 反过来做——**让控制律看不见执行机构**。内环只输出
 | `simulations/vector-thrust-lab` | Web 六自由度交互仿真子项目（standalone 离线版，双击直开） |
 | `simulations/py-web-lab` | Python 引擎 + Web 可视化仿真子项目（统一架构研究版，可插拔控制律 INDI/LQR/ADRC） |
 | `simulations/high-fidelity-analysis` | Python 高保真分析（论文仿真数据/图、先进控制算法研究） |
-| `scripts/` | 控制算法研究脚本（MPC/INDI/在线辨识、配平求解） |
-| `assets/` | 构型候选图与论文配图素材 |
-| `blender-test/` | Blender 三维渲染实验脚本 |
+| [研究脚本](scripts/README.md) | MATLAB 频域分析与控制算法研究脚本（MPC/INDI/在线辨识、配平求解） |
+| [硬件](hardware/README.md) | 结构设计、加工与打印模型 |
+| [素材](assets/README.md) | 控制曲线、论文配图、Blender 渲染脚本、试验视频 |
 | `tools/` | 文档构建、standalone 打包、参数同步、链接检查脚本 |
 
 ## 📚 文档地图
@@ -109,7 +111,7 @@ py -3.12 tools/verify-all.py --include-sil --include-host # 快档及两个慢�
 py -3.12 tools/run_evidence.py --input models/aircraft-model.json --input tools/sync-params.py --input models/aircraft-model.schema.json -- python tools/sync-params.py --check
 ```
 
-每次运行在 `tmp/runs/` 下创建独立目录。用 `py -3.12 tools/run_evidence.py --check <归档目录>` 核对文件摘要；归档完整不代表运行通过，运行结果见 `manifest.json` 的 `status`。
+每次运行在 `output/runs/` 下按 `verify`、`experiment` 或 `rsi` 分区创建独立目录。用 `py -3.12 tools/run_evidence.py --check <归档目录>` 核对文件摘要；归档完整不代表运行通过，运行结果见 `manifest.json` 的 `status`。
 
 单次实验从仓库根执行。用多个 `--input` 指定脚本、输入、构建配置和绘图程序，用 `--output` 指定本次新建的结果文件。随机种子写在实际命令或输入里。保留命令、Git 提交及工作树状态、常用工具版本和分开的标准输出、错误日志；未指定的本地修改不会自动备份。不要传入凭据或私密文件。长期保留时请连同整个运行目录一起归档。
 

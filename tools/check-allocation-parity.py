@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TMP = ROOT / "tmp" / "alloc-parity"
+TMP = ROOT / "tmp" / "build" / "checks" / "alloc-parity"
 
 # 工作点：基准转速占比 thr、差速 dw、上摆角 df[deg]、下摆角 dt[deg]
 CASES = [
@@ -52,8 +52,8 @@ TOL_ABS = 1e-6
 TOL_REL = 1e-5
 
 NODE_RUNNER = r"""
-import { computeBTrue } from '../../simulations/vector-thrust-lab/src/core/control-allocation.mjs';
-import { P } from '../../simulations/vector-thrust-lab/src/core/parameters.mjs';
+import { computeBTrue } from '../../../../simulations/vector-thrust-lab/src/core/control-allocation.mjs';
+import { P } from '../../../../simulations/vector-thrust-lab/src/core/parameters.mjs';
 import { createInterface } from 'node:readline';
 const DEG = Math.PI / 180;
 const rl = createInterface({ input: process.stdin, terminal: false });

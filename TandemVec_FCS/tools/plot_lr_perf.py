@@ -5,7 +5,7 @@
          ①参数失配灵敏度（力臂/惯量/推力各 ±20%，相对名义工况）
          ②姿态权限随油门（40–100%，线性下降）
          ③工况汇总（峰值偏转 + 对数轴稳态残差）
-@details 输入：tmp/lr_perf.csv（由 lr_vtv_perf_sweep 的 stderr 重定向得到）
+@details 输入：output/records/simulation/liquid-rocket/lr_perf.csv（由 lr_vtv_perf_sweep 的 stderr 重定向得到）
          输出：docs/05-控制与分配/figures/2026-11-29-lr-vtv-perf-*.png
 @note   图中数值全部来自 CSV，不手填；脚本对缺失工况直接报错而不是静默跳图。
          图①右图减去名义工况，避免把"本来就有 0.51 m 偏差"误读成失配影响。
@@ -20,7 +20,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-CSV_PATH = ROOT / "tmp" / "lr_perf.csv"
+CSV_PATH = ROOT / "output/records/simulation/liquid-rocket/lr_perf.csv"
+# 兼容尚未归档的本地仿真输出，优先使用已归档的数据。
+if not CSV_PATH.exists():
+    CSV_PATH = ROOT / "tmp" / "lr_perf.csv"
 OUT_DIR = ROOT / "docs" / "05-控制与分配" / "figures"
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
@@ -51,7 +54,7 @@ def require(rows, names):
     """缺工况直接报错——静默跳图会把"没跑"伪装成"跑好了" """
     missing = [n for n in names if n not in rows]
     if missing:
-        sys.exit(f"缺少工况: {missing}（先生成 tmp/lr_perf.csv）")
+        sys.exit(f"缺少工况: {missing}（先生成 output/records/simulation/liquid-rocket/lr_perf.csv）")
 
 
 def fig_mismatch(rows):

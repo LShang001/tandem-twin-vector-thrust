@@ -153,8 +153,8 @@ def cmd_demo(args):
     if _port_open():
         print(f'{DEFAULT_PORT} 已有后端在跑（不接管、不重启）')
         return _dump(_http('GET', '/api/status'))
-    log = ROOT / 'tmp' / 'gcs_demo.log'
-    log.parent.mkdir(exist_ok=True)
+    log = ROOT / 'tmp' / 'logs' / 'gcs_demo.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, GCS_DEMO='1')
     f = open(log, 'wb')
     subprocess.Popen([sys.executable, '-m', 'uvicorn', 'server.main:app',

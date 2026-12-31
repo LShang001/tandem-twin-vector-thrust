@@ -11,7 +11,7 @@ description: "在 Windows 上只读探测 USB 转串口连接的 GNSS 接收机�
 
 ## Prerequisites
 
-- Windows 主机，Python 3 与 pyserial（转写中用 `py -3.12` 运行 `tmp\ubx_probe.py`、`tmp\ubx_ro.py` 之类的临时只读脚本）。
+- Windows 主机，Python 3 与 pyserial（转写中用 `py -3.12` 运行临时只读脚本，旧现场脚本可用 `py -3.12 tools/workspace.py --find ubx_probe.py` 或 `--find ubx_ro.py` 查找归档）。
 - 只做被动监听与标准只读查询（如 `UBX-MON-VER`、`UBX-MON-HW`）；任何 `CFG-*` 写入或打开 UBX 输入协议的命令，必须先取得用户明确授权。
 - 记录实际串口号、适配器型号与 PnP InstanceId。
 

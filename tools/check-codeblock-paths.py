@@ -60,6 +60,8 @@ ABS_PREFIX = ("/", "C:", "D:", "E:", "~/", "http")
 
 def iter_markdown():
     for p in ROOT.rglob("*.md"):
+        if p.relative_to(ROOT).parts[:2] == ("output", "runs"):
+            continue
         parts = set(p.relative_to(ROOT).parts)
         if parts & SKIP_PARTS:
             continue

@@ -350,6 +350,8 @@ def iter_markdown():
     for p in ROOT.rglob("*.md"):
         # 独立验证树可能放在另一个仓库的 tmp 里。只排除本仓库之内的临时目录。
         relative = p.relative_to(ROOT)
+        if relative.parts[:2] == ("output", "runs"):
+            continue
         if any(part in SKIP_PARTS or part.startswith(".") for part in relative.parts) or 'desktop/release' in relative.as_posix():
             continue
         yield p

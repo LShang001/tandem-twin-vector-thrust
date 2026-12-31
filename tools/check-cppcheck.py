@@ -144,8 +144,8 @@ def main() -> int:
 
     incs, defs, skipped = extract_flags(entries)
     files = [e["file"].replace("/", "\\") for e in entries]
-    out_file = ROOT / "tmp" / "cppcheck_fw.txt"
-    out_file.parent.mkdir(exist_ok=True)
+    out_file = ROOT / "tmp" / "checks" / "cppcheck_fw.txt"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
 
     if self_test:
         print("自证模式：探针文件放在 src/ 下，跑完即删")

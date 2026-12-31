@@ -29,7 +29,7 @@ from urllib import request
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'tmp'
+OUT = ROOT / 'tmp' / 'checks' / 'tablet'
 
 SIZES = [
     ('ipad_1024x768', 1024, 768),
@@ -93,7 +93,7 @@ def _demo_server():
 
 def main() -> int:
     """在隔离的演示实例中测量两个触控视口。"""
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     with _demo_server() as url:
         return _run_checks(url)
 

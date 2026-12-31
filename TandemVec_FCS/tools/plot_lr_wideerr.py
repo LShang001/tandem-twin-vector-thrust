@@ -5,7 +5,7 @@
          ①推力模型误差 0.05~20 倍下的等效质量跟踪（验证自补偿是精确的）
          ②同一扫描下的触地速度误差（验证控制效果而非只看估计）
          ③四类非线性/时变/死区误差的影响汇总
-@details 输入：tmp/lr_wide.csv
+@details 输入：output/records/simulation/liquid-rocket/lr_wide.csv
          列：case,param,ratio,est_mass,true_mass,touchdown_v,touched,stable,updates,rejects,below_dry
          输  出：docs/05-控制与分配/figures/2026-11-30-lr-wideerr-*.png
 @note   图中数值全部来自 CSV。"未触地"样本单独标记——它在物理上是任务失败，
@@ -21,7 +21,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-CSV_PATH = ROOT / "tmp" / "lr_wide.csv"
+CSV_PATH = ROOT / "output/records/simulation/liquid-rocket/lr_wide.csv"
+# 兼容尚未归档的本地仿真输出，优先使用已归档的数据。
+if not CSV_PATH.exists():
+    CSV_PATH = ROOT / "tmp" / "lr_wide.csv"
 OUT_DIR = ROOT / "docs" / "05-控制与分配" / "figures"
 TARGET_V = -0.4
 
@@ -47,7 +50,7 @@ def load(path):
             rec = dict(zip(header, p))
             rows.setdefault(rec["case"], []).append(rec)
     if not rows:
-        sys.exit("CSV 为空——先跑 ./bin/lrwide 2> tmp/lr_wide.csv")
+        sys.exit("CSV 为空——先跑 ./bin/lrwide 2> output/records/simulation/liquid-rocket/lr_wide.csv")
     return rows
 
 

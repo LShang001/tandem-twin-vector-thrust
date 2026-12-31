@@ -21,7 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 
 
 LINKHUB = Path(__file__).resolve().parents[1]
-OUT = LINKHUB.parents[2] / 'tmp/linkhub-mr14/bench'
+OUT = LINKHUB.parents[2] / 'tmp/screens/linkhub/multiscreen'
 MODULES = ['monitor', 'relay', 'record', 'analysis', 'alarm']
 ORIGIN = 'http://localhost:17519'
 # 顺序为宽、高、触摸和 DPR。触屏尺寸是浏览器可用区域，不代表真机面板分辨率。

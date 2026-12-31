@@ -4,6 +4,36 @@
 > 用途：快速定位"东西在哪、哪些能改、哪些是生成物"。
 > 维护：结构变动（新增顶层目录、改变构建产物流向）时同步更新本文。
 
+## 0. 文件放在哪里
+
+| 要找的内容 | 位置 | 保留方式 |
+|---|---|---|
+| 飞控、地面站、仿真 | [固件](../TandemVec_FCS/)、[LinkHub](../TandemVec_FCS/GCS/linkhub/)、[仿真](../simulations/) | Git 源码和对应测试 |
+| 通用工具、研究、工程记录 | [工具导航](../tools/README.md)、[研究脚本](../scripts/)、[项目记忆](memory/) | 可复用脚本、判据和结论进 Git |
+| 版本交付 | `output/项目-版本/`，桌面便携版沿用 `TandemVec_FCS/GCS/linkhub/desktop/release/` | 本地成品，保留版本名和校验和 |
+| 固件原始备份、真实采集 | `output/backups/`、`output/records/` | 本地私有，保留原始字节、设备来源与校验和 |
+| 每次运行的清单、输入和报告 | `output/runs/verify/`、`output/runs/experiment/`、`output/runs/rsi/` | 整个运行目录一起保留，按清单核验。旧的 `tmp/runs/` 仍可读 |
+| 历史材料 | `output/archive/日期/` | 按主题压缩包、原路径清单和校验和。旧脚本仅供查阅，可能含失效路径 |
+| 一次性工作 | `tmp/work/日期-主题/` | 任务完成时将唯一成果归入上面各区 |
+| 可重建中间产物 | `tmp/build/`、`tmp/checks/`、`tmp/screens/`、`tmp/logs/`、`tmp/cache/` | 检查使用状态后按任务回收 |
+| LinkHub 本机运行库 | `tmp/linkhub-sil/`、`tmp/linkhub-guidance/` | 源码运行、仿真和打包使用，保留现有接口 |
+
+`output/` 与 `tmp/` 均不随 Git 同步。新工作区可运行 `py -3.12 tools/workspace.py --index` 生成本机产物入口。旧记录里出现的原路径可用 `--find` 按文件名查找。不要批量清空整个 `tmp/`。
+
+### 旧名称对照
+
+| 旧入口 | 现在的位置 |
+|---|---|
+| CAD设计 | [结构设计](../hardware/cad/README.md) |
+| 零件打印 | `hardware/printing/`，本机 STL |
+| 视频 | `assets/videos/`，本机试验原片 |
+| blender-test | [场景渲染](../assets/blender-render/anim.py) |
+| rc-curve.png | [遥控曲线](../assets/figures/rc-curve.png) |
+| matlab/analysis | [频域裕度](../scripts/matlab/rate_loop_margins.m) |
+| tmp 下的 lr_mc、lr_perf、lr_wide | `output/records/simulation/liquid-rocket/` 中的同名 CSV |
+
+固件和 LinkHub 沿用原工程名，构建、部署和运行路径保持稳定。论文和滤波报告各有独立的编译入口，保留顶层目录。工程名称与分类名分开，新增的分类目录采用小写英文，多词用短横线连接。
+
 ## 1. 定位与成熟度
 
 **UniGNC —— 机型无关的通用飞控平台**（2026-11-07 由「纵列双发矢量推力飞行器」更名；仓库目录名沿用旧名，两者指同一个项目）。
@@ -73,11 +103,12 @@ flowchart TB
 | `models/` | 仿真参数正本与结构约束 | 配置 |
 | `tools/` | 构建、参数同步、校验、ASCII 输出路径包装 | 工具 |
 | `scripts/` | 自适应、辨识、配平、作图等脚本 | 研究脚本 |
-| `matlab/` | MATLAB 分析 | 研究脚本 |
-| `assets/`、`blender-test/` | 图像素材与渲染试验 | 素材与生成物 |
-| `视频/`、`零件打印/` | 试验素材与 3D 打印模型 | 素材 |
+| `scripts/matlab/` | MATLAB 分析 | 研究脚本 |
+| `assets/figures/`、`assets/blender-render/` | 图像素材与渲染试验 | 素材与生成物 |
+| [结构设计](../hardware/cad/README.md) | `hardware/cad/` 下的模型、外观核查与散列清单 | 模型与归档 |
+| `assets/videos/`、`hardware/printing/` | 本机试验视频与 3D 打印模型 | 素材 |
 | `blobs/`、`output/` | 附件、分析输出与截图 | 资产与生成物 |
-| `tmp/` | 临时构建和验证证据 | 本地临时，不提交 |
+| `tmp/` | 按任务隔离的临时文件与本机运行依赖 | 本地临时，不提交 |
 | `.agents/`、`.claude/` | 项目技能与工具入口 | 配置 |
 | `.git/`、`.dsh-ops/`、`.reasonix/`、`.zcode/`、`.playwright-cli/`、`.pytest_cache/` | 版本元数据与工具运行状态 | 不作为项目源码编辑 |
 
@@ -235,7 +266,7 @@ tools/           build-docs.py（docs→HTML 站）· build-standalone.py · che
                  shell-env.cmd · tvc-cli.cmd
 scripts/         adaptive_full/mpc/nmpc · ident_phys/ident_probe · mpc_adv/mpc_proto ·
                  paper_fgm_fig/paper_mpc_figs · trim_solve · verify_att_target
-matlab/analysis/ rate_loop_margins.m（速率环频域裕度）
+scripts/matlab/ rate_loop_margins.m（速率环频域裕度）
 ```
 
 ## 9. 关键入口
@@ -274,7 +305,7 @@ py -3.12 tools/build-docs.py
 | `simulations/vector-thrust-lab/docs/*.html`、`standalone.html` | 由 `tools/build-docs.py` / `build-standalone.py` 生成 |
 | `docs/08-参考资料/{books,papers}/` | 外部资料（PDF），不是本项目源码 |
 | `TandemVec-Paper/output/`、`tmp/` | 论文编译产物、临时目录 |
-| `tmp/`（根） | 临时构建与验证证据，`.gitignore` 忽略 |
+| `tmp/`（根） | 临时工作、检查输出与本机运行库，`.gitignore` 忽略 |
 
 ## 11. 规模统计与历史快照
 

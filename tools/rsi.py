@@ -29,7 +29,7 @@ def main():
     if args.check:
         return 0 if evidence.check(args.check) else 1
     if args.history:
-        for path in sorted((evidence.ROOT / "tmp/runs").glob("rsi-*/manifest.json"), reverse=True)[:30]:
+        for path in evidence.history("rsi")[:30]:
             info = json.loads(path.read_text("utf8"))
             print(path.parent.name, info["status"], info.get("adoption"), info.get("goal", ""))
         return 0

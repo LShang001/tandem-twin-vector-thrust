@@ -158,7 +158,7 @@ def build_checks(include_sil: bool, include_host: bool = False) -> list[tuple[st
          [BASH, "-c",
           "g++ -std=c++17 -ITandemVec_FCS/include "
           "TandemVec_FCS/test_host/test_frame_conventions.cpp "
-          "-o tmp/_frame_check.exe && tmp/_frame_check.exe"], ROOT),
+          "-o tmp/build/checks/frame_check.exe && tmp/build/checks/frame_check.exe"], ROOT),
         # 上位机通过数从各自的 JUnit 报告读取，跳过项不算通过。
         # 2026-11-08 加：此前 GCS 测试只有人记得才跑，不在任何守卫里。
         ("GCS 单元测试", [PY, "-m", "pytest", "tests/", "-q"],
@@ -279,6 +279,7 @@ def main(argv: list[str]) -> int:
         parser.error('验证计划为空')
     if os.name == 'nt' and (BASH == 'bash' or is_wsl_bash(BASH)):
         parser.error('需要 Git Bash，不能使用 WSL 启动器')
+    (ROOT / 'tmp' / 'build' / 'checks').mkdir(parents=True, exist_ok=True)
     begin = time.monotonic()
     inputs = ['tools/verify-all.py', 'tools/run_evidence.py', 'tools/sync-params.py',
               evidence.MODEL, 'models/aircraft-model.schema.json',

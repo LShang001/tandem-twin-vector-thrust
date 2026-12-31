@@ -87,12 +87,15 @@ def main() -> int:
     broken: list[str] = []
     n_md = n_html = 0
     for md in sorted(ROOT.rglob("*.md")):
+        # 运行归档内是历史输入快照，按 manifest 校验，不对当前工作树解引用。
+        if md.relative_to(ROOT).parts[:2] == ("output", "runs"):
+            continue
         if any(
             # ★ 2026-11-08：加 "tmp"——临时文件不该参与文档链接检查。
             #   上轮验证「文档产物同步」时把备份放在 tmp/，链接检查连带报 FAIL。
             part in {"node_modules", ".git", "vendor", "tmp", ".pio"}
             or part.startswith(".")
-            for part in md.parts
+            for part in md.relative_to(ROOT).parts
         ):
             continue
         # 文献库的 MinerU 提取稿引用未入库的 images/，不属于站点文档，跳过。

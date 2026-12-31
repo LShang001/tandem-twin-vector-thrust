@@ -16,7 +16,7 @@ from urllib.parse import urlsplit, unquote, parse_qs
 from playwright.sync_api import sync_playwright, expect
 
 WEB = Path(__file__).resolve().parents[1] / 'web'
-OUT = WEB.parents[3] / 'tmp' / 'linkhub-monitor'
+OUT = WEB.parents[3] / 'tmp/screens/linkhub/monitor'
 ORIGIN = 'http://127.0.0.1:17439'
 KEYS = ('roll_deg', 'pitch_deg', 'heading_deg')
 
