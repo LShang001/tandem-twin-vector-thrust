@@ -43,7 +43,10 @@ export function telemetry(tick, vehicle) {
   const euler = [a.roll_deg, a.pitch_deg, a.heading_deg ?? a.yaw_deg];
   const attId = euler.every(finite) ? 3 : 4;
   const heightId = finite(p.rel_h_m) ? 8 : 5;
-  const altitude = p.rel_h_m ?? get(5).alt_fu_m;
+  // 轨迹的相对高度只能来自位置帧或有效融合高度，不能用气压高度替代位置基准。
+  const h = get(5);
+  const fused = h.alt_sta == null || (Number.isInteger(h.alt_sta) && (h.alt_sta & 2));
+  const altitude = heightId===8 ? p.rel_h_m : fused ? h.alt_fu_m : null;
   const xyz = vector(p.rel_n_m, p.rel_e_m, neg(altitude));
   const rpy = attId === 3 ? euler : angles(q.qw,q.qx,q.qy,q.qz);
   if (!xyz && !rpy && !bench) return null;

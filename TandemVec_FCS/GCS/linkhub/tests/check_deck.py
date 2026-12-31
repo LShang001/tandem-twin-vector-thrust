@@ -37,7 +37,7 @@ def check(browser, w, h, theme, chart_h, tile_h):
         assert u.path.startswith('/api/'), u.path
         return r.fulfill(json={'ok':True,'enabled':MODS,'serial':[],'series':{}})
 
-    def tick(i, rc=None, age=5, source='sim', replay=False):
+    def tick(i, rc=None, age=5, source='sim', replay=False, altitude=None):
         ages = {str(k):age for k in (1,3,5,7,8,13,48,64)}
         t=i*.1
         data={'1':{'gyro_x_dps':.18,'gyro_y_dps':.1,'gyro_z_dps':-.04,'acc_x_ms2':.4,'acc_y_ms2':.12,'acc_z_ms2':-9.8},
@@ -46,6 +46,10 @@ def check(browser, w, h, theme, chart_h, tile_h):
               '7':{'vel_n_ms':3+math.cos(t*2),'vel_e_ms':4,'vel_up_ms':.3*math.cos(3*t)},
               '8':{'rel_n_m':3*math.cos(t),'rel_e_m':3*math.sin(t),'rel_h_m':t},
               '13':{'bat_voltage_v':15.85-.02*t+.01*math.sin(t*8),'bat_current_a':3.2},'48':{'gps_sats':24}}
+        if altitude is not None:
+            data['5']=altitude
+            data['6']={'unlocked':False,'flight_mode':0}
+            ages['6']=5
         if rc is not None:
             data['64']=rc
         if replay:
@@ -59,10 +63,44 @@ def check(browser, w, h, theme, chart_h, tile_h):
     page.goto(f'http://localhost:17519/?theme={theme}#/telemetry')
     page.wait_for_selector('.widget[data-id=trend] canvas')
     page.wait_for_function("!document.querySelector('[data-act=arrange]').disabled")
+    if w==1440 and theme=='dark':
+        page.evaluate("location.hash='#/overview'")
+        pos=page.locator('[data-id=position] [data-k=alt]')
+        expect(pos).to_be_attached()
+        for i,(bits,h,expected) in enumerate(((0,110.13,'—'),(1,110.13,'2.50'),(3,0,'0.00'),(3,.76,'0.76'))):
+            tick(i,altitude=dict(alt_sta=bits,alt_fu_m=h,alt_bar_m=2.5))
+            expect(pos).to_contain_text(expected)
+        expect(page.locator('[data-id=flightstate] [data-k="3"] b')).to_have_text('上锁·核对高度')
+        # 只挂载到模拟 API，设备 A 的迟到会话回复不得在 B 上启动心跳。
+        result = page.evaluate("""async () => {
+          const {default:widget}=await import('/js/widgets/gcs.js');
+          const root=document.createElement('div'); document.body.append(root);
+          const status={port:'A',protocol:'anocom',reconnects:0};
+          const calls=[]; let reply;
+          const dispose=widget.mount(root,{state:{status,tele:{6:{unlocked:false}}},
+            api:async (url,req)=>{
+              if(!req)return {protocol:'anocom',connected:true};
+              calls.push(req.body.cmd);return new Promise(resolve=>{reply=resolve;});
+            }});
+          try {
+            const start=root.querySelector('[data-g=sess_on]').onclick();
+            status.port='B';
+            reply({command_ok:true,session_active:true,height_m:110.13});
+            await start;
+            await new Promise(resolve=>setTimeout(resolve,200));
+            return [calls,root.querySelector('[data-g=msg]').textContent];
+          } finally {dispose();root.remove();}
+        }""")
+        assert result[0]==['session_start'] and '连接已变化' in result[1], result
+        page.evaluate("location.hash='#/telemetry'")
+        page.wait_for_selector('.widget[data-id=trend] canvas')
     tick(0)
     value=page.locator('[data-key=height] strong')
     expect(value).to_have_text('10.00')
-    for i in range(1,43):
+    for i,(bits,expected) in enumerate(((0,'—'),(1,'2.50'),(3,'0.00')),1):
+        tick(i,altitude=dict(alt_sta=bits,alt_fu_m=0,alt_bar_m=2.5))
+        expect(value).to_have_text(expected)
+    for i in range(4,43):
         tick(i)
     expect(value).not_to_have_text('10.00')
     stats=page.evaluate('''() => {

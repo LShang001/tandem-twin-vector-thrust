@@ -1,6 +1,7 @@
 /** @file telemetry.js @module LinkHub/实时 AR
  * @brief 从 LinkHub 最新快照构建只读仪表。 @details 单独检查各帧时间，数据过期后不保留最后的数值。
  * @frame 与主飞行显示器一致，速度向上为正 @units 秒、毫秒、度、米、米每秒、伏 */
+import { altitude } from '../altitude.js';
 import { state, linkHealth, funcAge, hasLiveStatus } from '../core.js';
 import { fixInfo } from '../widgets/gnss.js';
 
@@ -39,14 +40,13 @@ export function snapshot(showImu=true) {
   }
   const att = frame(3, '姿态'), h = frame(5, '高度'), v = frame(7, '速度');
   const power = frame(13, '电源'), gps = frame(48, '定位'), mode = frame(6, '模式');
-  const alt = finite(h.alt_fu_m) ? h.alt_fu_m : h.alt_bar_m;
+  const {value:alt, source:heightSource, label} = altitude(h);
   const up = v.vel_up_ms;
   const ground = finite(v.vel_n_ms) && finite(v.vel_e_ms) ? Math.hypot(v.vel_n_ms, v.vel_e_ms) : null;
   const yaw = att.heading_deg ?? att.yaw_deg;
   const heading = finite(yaw) ? (Math.round(yaw) % 360 + 360) % 360 : null;
   const battery = finite(power.bat_voltage_v) && power.bat_voltage_v >= .5 ? power.bat_voltage_v : null;
   const sampleTime = id => state.tickTs - state.ages[id] / 1000;
-  const heightSource=finite(h.alt_fu_m)?'fu':'bar';
   if(lastHeightSource!==heightSource)tracks.alt.length=0;
   lastHeightSource=heightSource;
   if (finite(alt)) append(tracks.alt, sampleTime(5), alt);
@@ -76,7 +76,7 @@ export function snapshot(showImu=true) {
     poseSkew:finite(state.ages[3])&&finite(state.ages[8])?Math.abs(state.ages[3]-state.ages[8]):Infinity,
     north:v.vel_n_ms, east:v.vel_e_ms, pdop:gps.gps_pdop > 0 ? gps.gps_pdop : null,
     alarmCount:valid && Array.isArray(state.alarms?.active) ? alarms.length : null,
-    heightLabel:finite(alt) && !finite(h.alt_fu_m) ? '气压高度' : '融合高度',
+    heightLabel:heightSource==='bar' ? '气压高度' : label,
     roll:att.roll_deg, pitch:att.pitch_deg, battery, current:battery === null ? null : power.bat_current_a,
     fix:finite(gps.gps_fix) ? fixInfo(gps.gps_fix).txt : '—', sats:gps.gps_sats,
     mode:finite(mode.flight_mode) && mode.flight_mode !== 255 ? modes[mode.flight_mode] ?? `#${mode.flight_mode}` : '—' };

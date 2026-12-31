@@ -7,6 +7,7 @@
  * @frame 使用解码后的欧拉角和北向、东向、向上速度；Canvas Y 轴向下。
  * @units 角度 deg，速度 m/s，高度 m。
  */
+import { altitude } from '../altitude.js';
 import { hasCurrentTelemetry, isStale } from '../core.js';
 import { fitCanvas, markStale } from '../charts.js';
 
@@ -48,7 +49,7 @@ export default {
       const col = (n, fb) => cs.getPropertyValue(n).trim() || fb;
       const light = document.documentElement.dataset.theme === 'light';
       const vspd = vel.vel_up_ms;
-      const altM = Number.isFinite(alt.alt_fu_m) ? alt.alt_fu_m : alt.alt_bar_m;
+      const {value:altM, source:altSource} = altitude(alt);
       const gs = Number.isFinite(vel.vel_n_ms) && Number.isFinite(vel.vel_e_ms)
         ? Math.hypot(vel.vel_n_ms, vel.vel_e_ms) : null;
 
@@ -235,7 +236,7 @@ export default {
         c.fillText(label, x + w2 / 2, y0 + 13);
       };
       tape(0, tapeW, gs, 0.5, 2, '地速 m/s', col('--cyan', '#22d3ee'));
-      tape(w - tapeW, tapeW, altM, 1, 5, '高度 m', col('--ok', '#22c55e'));
+      tape(w - tapeW, tapeW, altM, 1, 5, altSource==='bar'?'气压 m':'高度 m', col('--ok', '#22c55e'));
       if (!Number.isFinite(vspd) || w < 320) return;
 
       // 升降速度指示（高度带旁的小箭头条）

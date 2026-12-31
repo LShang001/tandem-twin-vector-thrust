@@ -91,11 +91,30 @@ export default {
       active = false; generation++;
       if ($('auto')) $('auto').checked = false;
     }
+    // 回执只能归于发起它的连接。切换协议、设备或重连时不继承上一次续租。
+    function identity() {
+      const s = ctx.state.status || {};
+      return JSON.stringify([s.port, s.protocol, s.reconnects]);
+    }
+    let connection = identity();
+    function checkConnection() {
+      const next = identity();
+      if (next === connection) return;
+      connection = next;
+      stopLoop();
+      $('msg').textContent = '连接已变化，请重新核对飞控状态';
+      $('msg').style.color = 'var(--muted)';
+      paintLast(null);
+    }
     function visibility() { if (document.hidden) stopLoop(); }
     async function sendCmd(cmd, a = 0, b = 0, c = 0, d = 0, silent = false) {
+      checkConnection();
       if (!live()) { stopLoop(); return null; }
+      const id = generation;
       try {
         const r = await ctx.api('/api/gcs/cmd', { method: 'POST', body: { cmd, a, b, c, d } });
+        checkConnection();
+        if (id !== generation || !live()) return null;
         if (!silent) {
           $('msg').textContent = r.command_ok
             ? ('OK · RTT ' + (r.rtt_ms ?? '?') + 'ms · 高度 ' + (r.height_m ?? '?') + 'm')
@@ -105,6 +124,8 @@ export default {
         if (r.session_active !== undefined) paintLast(r);
         return r;
       } catch (e) {
+        checkConnection();
+        if (id !== generation || !live()) return null;
         if (!silent) {
           $('msg').textContent = '指令失败: ' + (e.message || e);
           $('msg').style.color = '#dc2626';
@@ -160,6 +181,7 @@ export default {
     $('send').onclick = () => { const v = values(); sendCmd(curTab, v[0], v[1], v[2], v[3]); };
     $('hold').onclick = () => { $('auto').checked = false; sendCmd('mode_hold'); };
     $('sess_on').onclick = async () => {
+      checkConnection();
       if (active || busy || !live()) return;
       const id = ++generation; busy = true;
       const reply = await sendCmd('session_start'); busy = false;
@@ -179,13 +201,14 @@ export default {
     document.addEventListener('visibilitychange', visibility);
     const timer = setInterval(() => { if (!active && el.isConnected && !document.hidden) refresh(); }, 500);
     const loopTimer = setInterval(async () => {
+      checkConnection();
       if (!live()) { if (active) { stopLoop(); paintLast(null); } return; }
       if (!active || busy) return;
       const id = generation; busy = true;
       const r = await sendCmd($('auto').checked ? curTab : 'heartbeat', ...values(), true);
       busy = false;
       if (id === generation && (!r?.command_ok || !r.session_active)) {
-        stopLoop(); $('msg').textContent = '会话中断，已停止发送';
+        stopLoop(); paintLast(null); $('msg').textContent = '会话中断，已停止发送';
       }
     }, 83);
     return () => {

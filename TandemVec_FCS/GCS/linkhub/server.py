@@ -1737,12 +1737,15 @@ class GcsCmdReq(BaseModel):
 @app.get('/api/gcs/status')
 def api_gcs_status():
     """@brief 地面站全权限控制面板状态（最近 GCS 回执、协议与连接状态）。"""
+    link = core
+    connected = bool(link and link.running)
+    available = connected and not (pilot.monitor or pilot.switching)
     return {
         'ok': True,
-        'protocol': core.protocol if core else None,
-        'connected': bool(core and core.running),
-        'port': core.port if core else '',
-        'last': gcs_link.last_reply,
+        'protocol': link.protocol if link else None,
+        'connected': connected,
+        'port': link.port if link else '',
+        'last': gcs_link.recent(link) if available else None,
     }
 
 
@@ -1752,11 +1755,16 @@ def api_gcs_cmd(req: GcsCmdReq):
 
     权限走统一 _security / _write_guard：open 模式免配对码，paired 模式按原配对契约保护。
     """
+    link = core
     gate = _need('monitor') or _linked()
     if gate:
         return gate
+    if link is None or core is not link:
+        return _err('连接已变化，请重新核对飞控状态', 409)
     try:
-        out = gcs_link.execute(core, req.cmd, req.a, req.b, req.c, req.d)
+        out = gcs_link.execute(link, req.cmd, req.a, req.b, req.c, req.d)
+        if core is not link:
+            return _err('设备已切换，指令结果未知，请重新核对飞控状态', 409)
         return {'ok': True, **out, 'command_ok': out.get('ok_cmd', False)}
     except ValueError as exc:
         return _err(str(exc), 400)

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 import struct
 import threading
 import time
@@ -20,6 +21,8 @@ REQ_FUNC = 0xC4
 RESP_FUNC = 0xC5
 TUNNEL_PAYLOAD_TYPE = 0x4743
 VER = 1
+# 按 GsPilotPlan.h 的 kLinkTimeoutMs 限制状态展示；查询缓存不续租。
+STATUS_MAX_AGE_MS = 350
 
 REQ_STRUCT = struct.Struct('<BBH4f')    # 20 B：与 GsPilotPlan.h rdF32(buf+4/8/12/16) 一致
 RESP_STRUCT = struct.Struct('<BBH4B6f') # 32 B：ver,cmd,seq,result,flags,ctrl_mode,fc_mode + 6 floats
@@ -70,6 +73,8 @@ def parse_reply(payload: bytes) -> dict:
      height, sa, sb, sc, sd, sp_age_ms) = RESP_STRUCT.unpack(bytes(payload[:32]))
     if ver != VER:
         raise ValueError(f'GCS 回执版本不支持: {ver}')
+    if not all(map(math.isfinite, (height, sa, sb, sc, sd, sp_age_ms))):
+        raise ValueError('GCS 回执含非有限测量值')
     return {
         'ver': ver, 'cmd': cmd, 'seq': seq, 'result': result,
         'ok_cmd': result == 0,
@@ -94,13 +99,21 @@ class GcsLink:
     def __init__(self):
         self._seq = 0
         self._lock = threading.Lock()
-        self.last_reply: dict | None = None
+        self._latest = None
+        self._request = None
         self.last_error = ''
 
-    def _next_seq(self) -> int:
+    def recent(self, core) -> dict | None:
+        """只展示同一串口实例的近期回执，同名端口重开、台架接管后均不可沿用。"""
         with self._lock:
-            self._seq = self._seq % 65535 + 1
-            return self._seq
+            if self._latest is None:
+                return None
+            port, start, reply = self._latest
+            age = (time.monotonic() - start) * 1000
+            if (port is None or core is None or core._ser is not port or
+                    core.protocol != reply['transport'] or not 0 <= age <= STATUS_MAX_AGE_MS):
+                return None
+            return dict(reply, request_age_ms=round(age, 2))
 
     @staticmethod
     def _mav_pack(msg) -> bytes:
@@ -112,7 +125,12 @@ class GcsLink:
     def command(self, core, code: int, a: float = 0.0, b: float = 0.0,
                 c: float = 0.0, d: float = 0.0, timeout: float = 0.45,
                 proto_switch_value: float | None = None) -> dict:
-        seq = self._next_seq()
+        # 在途或失败期间状态未知。用独立令牌处理乱序，避免 16 位序号回绕。
+        with self._lock:
+            self._seq = seq = self._seq % 65535 + 1
+            self._request = token = object()
+            self._latest = None
+            port = core._ser
         va = float(a) if proto_switch_value is None else float(proto_switch_value)
         payload = pack_request(code, seq, va, b, c, d)
         t0 = time.monotonic()
@@ -152,7 +170,11 @@ class GcsLink:
         out = parse_reply(body)
         out['rtt_ms'] = round((time.monotonic() - t0) * 1000.0, 2)
         out['transport'] = proto
-        self.last_reply = out
+        with self._lock:
+            if core._ser is not port or core.protocol != proto:
+                raise RuntimeError('等待回执期间连接发生变化，指令结果未知，请重新核对飞控状态')
+            if self._request is token:
+                self._latest = port, t0, out
         self.last_error = ''
         return out
 

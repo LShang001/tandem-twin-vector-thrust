@@ -3,6 +3,7 @@
  * @frame 沿用遥测定义 @units 米、米每秒 */
 // 缺测与有效零分开：融合高度为 0 是有效读数（地面），只有缺测（非有限）才退回气压高度；
 // 各帧（0x05 高度 / 0x07 速度 / 0x08 位置）过期时对应读数显示「—」，面板标「数据过期」。
+import { altitude } from '../altitude.js';
 import { num, put, displayFrame, displayStale } from '../core.js';
 import { markStale } from '../charts.js';
 
@@ -26,9 +27,8 @@ export default {
       const pos = !displayStale(8) && displayFrame(8) ? displayFrame(8) : {};
       const anyStale = (displayFrame(5) && displayStale(5)) || (displayFrame(7) && displayStale(7)) || (displayFrame(8) && displayStale(8));
       markStale(el, !!anyStale);
-      const fused = fin(alt.alt_fu_m);
-      const altM = fused ? alt.alt_fu_m : alt.alt_bar_m;
-      q('altLabel').textContent = fused || !fin(alt.alt_bar_m) ? '高度' : '高度（气压）';
+      const {value:altM, source} = altitude(alt);
+      q('altLabel').textContent = source==='bar' ? '高度（气压）' : '高度';
       put(q('alt'), fin(altM) ? num(altM, 2) + '<i>m</i>' : '—');
       put(q('vz'), fin(vel.vel_up_ms) ? num(vel.vel_up_ms, 2) + '<i>m/s</i>' : '—');
       const hasH = fin(vel.vel_n_ms) && fin(vel.vel_e_ms);

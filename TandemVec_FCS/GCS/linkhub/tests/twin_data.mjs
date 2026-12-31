@@ -8,6 +8,14 @@ const core=new URL('../../../../simulations/vector-thrust-lab/src/core/',import.
 const tick={ts:30,status:{running:true,last_rx_age_ms:5,protocol:'mavlink'},ages:{3:10,7:5,8:20},
   telemetry:{3:{roll_deg:1,pitch_deg:2,heading_deg:3},7:{vel_n_ms:4,vel_e_ms:5,vel_up_ms:-2},8:{rel_n_m:15,rel_e_m:12,rel_h_m:34}}};
 
+test('无位置高度时仅接受有效融合高度，保留平面位置',()=>{
+  for(const [alt_sta,expected] of [[0,null],[1,null],[2,-110.13],[3,-110.13],[undefined,-110.13]]){
+    const sample={...tick,ages:{...tick.ages,5:10},telemetry:{...tick.telemetry,
+      5:{alt_sta,alt_fu_m:110.13,alt_bar_m:-.62},8:{rel_n_m:15,rel_e_m:12}}};
+    assert.deepEqual(telemetry(sample,'coaxial').frame.estimate.p,[15,12,expected]);
+  }
+});
+
 test('实时数据时标、高度、速度符号及陈旧帧',()=>{
   const {frame}=telemetry(tick,'tandem');
   assert.deepEqual(frame.estimate,{p:[15,12,-34],rpy:[1,2,3],v:[4,5,2]});

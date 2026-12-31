@@ -1,28 +1,17 @@
 /** @file deck.js @module LinkHub/固定指标
  * @brief 跨页读数与短时趋势。@details 仅消费现有快照，断流、换源和回放跳转都切断历史。
  * @frame 沿用遥测字段 @units 秒、米、米每秒、度、伏、安 */
+import { altitude } from './altitude.js';
 import {$,state,onTick,linkHealth,funcAge,setText,toast,requestResize} from './core.js';
 
 const metrics={
-  // 主高度：融合相对高度有效（alt_sta bit1，真实原点或假原点气压相对融合就绪）时展示 alt_fu_m；
-  // 融合相对高度未就绪但气压新鲜有效时改展示气压高度并改标题；
-  // 两者均无效（如气压计离线）返回 null 显示“—/缺测”，不把 0.0 当正常高度。旧数据无 alt_sta 时保持原行为。
-  height:['融合高度','m',5,h=>{
-    const s=h.alt_sta;
-    if(!Number.isFinite(s))return h.alt_fu_m;
-    if((s&2)!==0)return h.alt_fu_m;
-    return (s&1)!==0?h.alt_bar_m:null;
-  },undefined,h=>{
-    const s=h.alt_sta;
-    if(!Number.isFinite(s)||(s&2)!==0)return '融合高度';
-    return (s&1)!==0?'高度（气压）':'高度（无源）';
-  }],
+  height:['融合高度','m',5,h=>altitude(h).value,undefined,h=>altitude(h).label],
   speed:['地速','m/s',7,v=>[v.vel_n_ms,v.vel_e_ms].every(Number.isFinite)?Math.hypot(v.vel_n_ms,v.vel_e_ms):null],
   climb:['升降速度','m/s',7,v=>v.vel_up_ms],
   volts:['电池电压','V',13,p=>p.bat_voltage_v>=.5?p.bat_voltage_v:null],
   amps:['电流','A',13,p=>p.bat_current_a],
   sats:['卫星数','颗',48,g=>g.gps_sats,0],
-  baro:['气压高度','m',5,h=>h.alt_bar_m],
+  baro:['气压高度','m',5,h=>altitude(h).bar],
   roll:['横滚','°',3,a=>a.roll_deg],pitch:['俯仰','°',3,a=>a.pitch_deg],
   heading:['航向','°',3,a=>a.heading_deg],
 };
@@ -98,8 +87,10 @@ function trace(rows,k,w,h){
   if(valid.length<2)return '';
   const lo=Math.min(...valid),hi=Math.max(...valid),t0=rows[0].t,dt=rows.at(-1).t-t0;
   if(dt<=0)return '';
-  let path='',prev=null;
+  let path='',prev=null,priorSource=null;
   for(const row of rows){
+    if(k==='height' && row.heightSource!==priorSource)prev=null;
+    priorSource=row.heightSource;
     const v=row[k].v;
     if(!Number.isFinite(v)){prev=null;continue;}
     const x=w*(row.t-t0)/dt,y=hi===lo?h/2:3+(h-6)*(hi-v)/(hi-lo);
@@ -115,7 +106,7 @@ function inspectHistory(selected){
   const slider=dlg.querySelector('input'),prev=dlg.querySelector('[data-prev]'),next=dlg.querySelector('[data-next]');
   const panels=[selected,...ids.filter(k=>k!==selected)].map(k=>{
     const row=document.createElement('div');
-    row.innerHTML=`<div>${metrics[k][0]}<strong></strong><small></small></div><svg viewBox="0 0 320 50" preserveAspectRatio="none" aria-hidden="true"><path d="${trace(rows,k,320,50)}"/><line y1="0" y2="50"/></svg>`;
+    row.innerHTML=`<div><span>${metrics[k][0]}</span><strong></strong><small></small></div><svg viewBox="0 0 320 50" preserveAspectRatio="none" aria-hidden="true"><path d="${trace(rows,k,320,50)}"/><line y1="0" y2="50"/></svg>`;
     const graph=row.querySelector('svg');
     function pick(e){
       const r=graph.getBoundingClientRect();
@@ -132,6 +123,7 @@ function inspectHistory(selected){
     const offset=(sample.t-last).toFixed(3)+' s';setText(dlg.querySelector('output'),offset);slider.setAttribute('aria-valuetext',offset);
     for(const [k,row] of panels){
       const {v,age,label}=sample[k],x=last===first?320:320*(sample.t-first)/(last-first);
+      if(k==='height')setText(row.querySelector('span'),sample.heightSource);
       setText(row.querySelector('strong'),label||`${fmt(k,v)} ${metrics[k][1]}`);
       setText(row.querySelector('small'),label?'':Number.isFinite(age)?`${Math.round(age)} ms`:'回放样本');
       const line=row.querySelector('line');line.setAttribute('x1',x);line.setAttribute('x2',x);
@@ -149,12 +141,13 @@ function render(){
   if(!visible)return;
   if(active&&Number.isFinite(ts)&&lastTick!==ts){
     const row={t:ts,kind};for(const k of Object.keys(metrics))row[k]=reading(k);
+    row.heightSource=altitude(s.replay?.on?state.tele.replay:state.tele[5]).label;
     history.push(row);lastTick=ts;
     while(history.length>450||ts-history[0].t>30)history.shift();
   }
   for(const {k,b,value,unit,titleEl,path} of tiles){
     const item=active?reading(k):{label:'等待'};
-    const m=metrics[k],td=state.tele[m[2]];
+    const m=metrics[k],td=s.replay?.on?state.tele.replay:state.tele[m[2]];
     if(m[5]&&td)setText(titleEl,m[5](td));
     setText(value,fmt(k,item.v));setText(unit,item.label||metrics[k][1]);
     b.classList.toggle('quiet',!!item.label);

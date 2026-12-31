@@ -181,6 +181,20 @@ def split_frames(buf: bytes):
 _wave_generations = itertools.count(1)
 
 
+def display_altitude(frame):
+    """与 web/js/altitude.js 一致。状态位不存在时兼容旧记录和无位图协议。"""
+    bits = frame.get('alt_sta')
+    if bits is None:
+        bits = 3
+    if not isinstance(bits, int):
+        return None
+    for bit, key in ((2, 'alt_fu_m'), (1, 'alt_bar_m')):
+        value = frame.get(key)
+        if bits & bit and isinstance(value, (int, float)) and math.isfinite(value):
+            return value
+    return None
+
+
 class LinkCore:
     """链路中枢：串口 -> 解析 -> 多路 UDP；UDP 命令 -> 串口。"""
 
@@ -741,10 +755,7 @@ class LinkCore:
                 while self._fps_window and self._fps_window[0] < cutoff:
                     self._fps_window.popleft()
                 fps = float(len(self._fps_window))
-                # 融合高度 0 m 是有效读数，只有缺测（None）才退回气压高度
-                alt_m = alt.get('alt_fu_m')
-                if alt_m is None:
-                    alt_m = alt.get('alt_bar_m')
+                alt_m = display_altitude(alt)
                 if self._replay is not None:
                     continue
                 self._history.append({
