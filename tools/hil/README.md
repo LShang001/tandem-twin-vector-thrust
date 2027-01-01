@@ -4,7 +4,7 @@
 
 ## 共轴单镜像与 LinkHub 监控
 
-当前目标为 STM32H743、ICM-45686 共轴机。用 `pio run -e CoaxialVTVL_ICM45686_Unified` 编译。普通 `CoaxialVTVL_ICM45686` 保留为纯飞行回归构型。专用的旧 HIL 编译宏已退役。其他机型不能从运行中的飞行模式接收 HIL 注入。
+STM32H743 共轴 ICM45686 只需编译 `pio run -e CoaxialVTVL_ICM45686`。同一镜像支持正常飞行、自动 HIL 和真遥控 HIL。LinkHub 工作台打开「飞控启动模式」，读取模式后选择下次启动，确认隔离并复位，再核对回读。正常飞行不接受 HIL 注入。
 
 | 启动模式 | 惯导、磁、气压、GNSS | 遥控来源 | 物理 PWM 与点火 |
 |---|---|---|---|

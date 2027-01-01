@@ -20,9 +20,9 @@ body.shell .brand .btxt i{font:600 10px var(--mono);letter-spacing:.13em;color:v
 body.shell .nav-group{font-size:11px;padding-left:3px}
 body.shell .nav-item.on .ico{color:var(--cyan)}
 body.shell .side-workbench .side-tools{gap:5px}
-body.shell #workbenchTools :is(#flightTwin,#liveAR,#compareOpen,#workspaceOpen){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:7px 10px;font-size:13px;text-align:left;border-color:transparent;background:transparent;color:var(--text)}
-body.shell #workbenchTools :is(#flightTwin,#liveAR,#compareOpen,#workspaceOpen):hover{background:var(--metric);border-color:var(--line-2)}
-#workbenchTools :is(#flightTwin,#liveAR,#workspaceOpen) span{color:var(--cyan);font-size:16px;line-height:1}
+body.shell #workbenchTools :is(#flightTwin,#bootModes,#liveAR,#compareOpen,#workspaceOpen){grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:7px 10px;font-size:13px;text-align:left;border-color:transparent;background:transparent;color:var(--text)}
+body.shell #workbenchTools :is(#flightTwin,#bootModes,#liveAR,#compareOpen,#workspaceOpen):hover{background:var(--metric);border-color:var(--line-2)}
+#workbenchTools :is(#flightTwin,#bootModes,#liveAR,#workspaceOpen) span{color:var(--cyan);font-size:16px;line-height:1}
 .side-foot .side-tools button{color:var(--muted);border-color:transparent}
 body.shell .top{gap:8px;padding:9px 14px}
 .top #pLink{border-radius:8px;background:var(--card-2);padding-inline:13px}

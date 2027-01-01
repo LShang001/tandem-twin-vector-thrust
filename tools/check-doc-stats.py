@@ -368,7 +368,9 @@ EXEMPT_DOC_PREFIXES = (
 # 每条给「触发正则 + 原因 + 改法」。加新规则直接往列表里追加。
 RETIRED = [
     (r"-DBFS_(?:MISSION|PILOT)_HIL_ONLY", "专用台架编译宏已退役",
-     "使用 CoaxialVTVL_ICM45686_Unified，在 LinkHub 选择台架启动模式"),
+     "使用 CoaxialVTVL_ICM45686，在 LinkHub 选择台架启动模式"),
+    (r"(?:-e|--environment)[ =]+CoaxialVTVL_ICM45686_Unified\b", "共轴启动模式已合并到默认构建",
+     "使用 CoaxialVTVL_ICM45686，台架模式通过 LinkHub 选择"),
     (r"参数不持久化",
      "参数持久化 2026-12-05 已实现（param save/load/erase）",
      "改为「param save 写 Flash、上电自动加载」"),

@@ -14,7 +14,7 @@ extern bool g_gs_armed_flag;       // 当前解锁状态缓存，供输出许可
 #endif
 
 #if defined(BFS_MISSION_HIL_ONLY) || defined(BFS_PILOT_HIL_ONLY)
-#error "Retired HIL build switches. Use CoaxialVTVL_ICM45686_Unified and select the next boot mode."
+#error "Retired HIL build switches. Use CoaxialVTVL_ICM45686 and select the next boot mode in LinkHub."
 #endif
 #if defined(BFS_UNIFIED_RUN_MODE) && (!defined(BFS_LINKHUB_MISSION) || !defined(BFS_COAXIAL_VTVL) || !defined(BFS_DBG_USB_SERIAL8) || defined(BFS_SINGLE_EDF_BENCH_AUTONOMY) || defined(BFS_SINGLE_EDF_4VANE) || defined(BFS_LIQUID_ROCKET) || defined(BFS_ONBOARD_LINK_ON_UART8))
 #error "Unified modes require coaxial LinkHub with a dedicated USB UART8 and no actuator bypass"

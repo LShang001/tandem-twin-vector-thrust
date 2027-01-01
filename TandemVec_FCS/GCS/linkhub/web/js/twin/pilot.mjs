@@ -156,7 +156,7 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
     set('pilotBootState',!mode?'未读取':bootNames[mode]+' · '+(mode!=='flight'?'物理输出禁用':info.hold?'等待低档':'物理输出允许'));
     $('pilotBootState').dataset.flight=String(mode==='flight');
     $('scenarioWrap').hidden=mode!=='auto';
-    if(mode && mode!=='flight' && !new URLSearchParams(location.search).has('mode')) $('pilotModeSelect').value=mode;
+    if(mode && !['auto','pilot','flight'].includes(new URLSearchParams(location.search).get('mode'))) $('pilotModeSelect').value=mode;
   }
   const buttons=busy=>{
     busy=busy || starting;
@@ -249,8 +249,8 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
   const init=async()=>{
     $('pilotStart').disabled=true;
     const requested=new URLSearchParams(location.search).get('mode');
-    if(['auto','pilot'].includes(requested))$('pilotModeSelect').value=requested;
-    notice('飞控硬件在环 · 连接 USB 后读取启动模式\n开始后可同时打开遥测监控、波形与记录');
+    $('pilotModeSelect').value=['auto','pilot','flight'].includes(requested)?requested:'flight';
+    notice('飞控启动模式 · 连接 USB 后读取当前模式\n正常飞行、自动 HIL 和真遥控 HIL 共用一份固件');
     try{
       const s=await api('status');if(!alive)return;
       if(s.mirror){
@@ -273,12 +273,18 @@ export function pilotPanel({reset,receive,finish,replay,notice}){
   function explainBoot(){
     if(!boot)return;
     const goal=$('pilotModeSelect').value;
+    if(goal===boot.mode && goal==='flight'){
+      message(boot.reason || (boot.hold?'正常飞行 · 等待实体遥控低档确认。':'已在正常飞行模式。进入台架前请断开动力、舵机和点火负载。'));
+      return;
+    }
     if(boot.isolated_auto && goal!=='pilot'){
       if(boot.mode==='auto' && goal==='auto')message('自动台架已就绪 · 无需遥控器。请选择场景，确认断动力后开始仿真。');
       else message('无接收机 · 仅限本次启动未收到过实体帧时切换自动台架。返回后等待真实低档。');
       return;
     }
-    message(boot.reason || (boot.mode==='flight'?'已上锁 · 选定台架模式并确认复位后再开始。':'已上锁 · 启动请求已清除，可开始仿真。'));
+    if(boot.reason){message(boot.reason);return;}
+    if(goal!==boot.mode){message(`已选${bootNames[goal]} · 断开全部负载并确认复位，等待新启动模式回读。`);return;}
+    message('已上锁 · 启动请求已清除，可开始仿真。');
   }
   $('pilotModeSelect').onchange=()=>{buttons(!!session);explainBoot();};
   async function checkBoot(request){

@@ -118,7 +118,7 @@ CPU 占空 25.6%，环形队列丢弃为 0。没有实测磁航向或室外卫�
 实时性或引脚波形。以下宿主结果与实板结果分别列示。</li>
 </ul>
 <h3 id="宿主双串口与-linkhub">宿主双串口与 LinkHub</h3>
-<p>使用 <code>CoaxialVTVL_ICM45686_Unified</code> 和 <a
+<p>使用 <code>CoaxialVTVL_ICM45686</code> 和 <a
 href="../../tools/hil/README.md">LinkHub
 操作说明</a>。以下为宿主双串口回归，与后文专用固件的实板历史分开。单镜像中输出抑制由软件实现，台架断开全部执行负载。退出注入留在台架模式，改变模式需要复位。</p>
 <ul>
@@ -1004,5 +1004,5 @@ class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb10
 <p>连跑两次不需要复位：第一次结束时 <code>close()</code> 会发
 <code>hil off</code> 并读回 <code>HIL OFF</code> 确认，第二次
 <code>open()</code> 的开头也会先补发一次以防上次异常退出。</p>
-<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2026-12-30 13:18</footer></article></body>
+<footer class="provenance">源文件 <code>docs/07-验证与确认/VER-014-HIL硬件在环台架实机验证-2026-12-05.md</code> · 由 <code>tools/build-docs.py</code> 生成 · pandoc 3.12.1 · 2027-01-01 18:46</footer></article></body>
 </html>

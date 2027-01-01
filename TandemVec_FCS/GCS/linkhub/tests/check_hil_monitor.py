@@ -109,11 +109,20 @@ def run(path):
                 p.screenshot(path=str(captures/(name+'.png')),timeout=15000)
                 print(name,'overflow',width, flush=True)
                 assert width<=1
-            twin=page('/twin.html?source=pilot')
+            home=page('/#/overview')
+            home.wait_for_selector('#bootModes',state='attached')
+            with home.expect_popup() as launch:
+                home.locator('#bootModes').evaluate('(button)=>button.click()')
+            twin=launch.value
+            twin.set_default_timeout(12000)
+            twin.on('pageerror',lambda e: errors.append(str(e)))
+            home.goto('about:blank')
             twin.wait_for_selector('#pilotRead:enabled')
             twin.click('#pilotRead')
             expect(twin.locator("#pilotBootState")).to_contain_text("正常飞行",timeout=18000)
             assert twin.is_disabled('#pilotStart')
+            assert twin.input_value('#pilotModeSelect')=='flight' and twin.is_disabled('#pilotSwitch')
+            assert set(twin.locator('#pilotModeSelect option').evaluate_all('opts=>opts.map(o=>o.value)'))=={'flight','pilot','auto'}
             twin.select_option('#pilotModeSelect','auto')
             twin.click('#pilotSwitch')
             assert twin.is_disabled('#pilotAccept')
@@ -200,6 +209,16 @@ def run(path):
                 twin.wait_for_selector('#pilotReplay:visible')
                 main.wait_for_selector('#hilStrip',state='hidden')
                 assert server.core._bench_owner is None and not server.core.running
+                twin.wait_for_selector('#pilotRead:enabled');twin.click('#pilotRead')
+                expect(twin.locator('#pilotBootState')).to_contain_text('正常飞行')
+                twin.select_option('#pilotModeSelect','auto');twin.click('#pilotSwitch')
+                twin.check('#pilotIsolated');twin.click('#pilotAccept')
+                twin.wait_for_selector('#pilotStart:enabled')
+                twin.select_option('#pilotModeSelect','flight');twin.click('#pilotSwitch')
+                assert twin.is_disabled('#pilotAccept')
+                twin.check('#pilotIsolated');twin.click('#pilotAccept')
+                expect(twin.locator('#pilotBootState')).to_contain_text('正常飞行')
+                assert twin.is_disabled('#pilotStart') and twin.is_disabled('#pilotSwitch')
                 print('PASS auto -> replay -> pilot -> offline',flush=True)
                 main.goto('about:blank');twin.goto('about:blank')
                 main.wait_for_timeout(300)

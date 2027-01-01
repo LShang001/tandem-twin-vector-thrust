@@ -183,6 +183,15 @@ def main() -> int:
         return 2
 
     envs = parse_envs(INI.read_text(encoding="utf-8", errors="replace"))
+    # 正式共轴只发布一份镜像。启动模式由上位机申请，旧的独立构建不能重新出现。
+    primary = "CoaxialVTVL_ICM45686"
+    required = {"BFS_COAXIAL_VTVL", "FCS_IMU_MODEL_ICM45686", "BFS_DBG_USB_SERIAL8",
+                "BFS_ANOCOM_ON_USB", "BFS_LINKHUB_MISSION", "BFS_GS_ONLY_MISSION_ARM",
+                "BFS_UNIFIED_RUN_MODE"}
+    missing = required - resolve_macros(envs, primary).keys()
+    if missing or primary + "_Unified" in envs:
+        print(f"[FAIL] {primary} 须为唯一正式镜像，缺失宏 {sorted(missing)}")
+        return 1
     rows: list[tuple[str, bool, str]] = []
     for name in sorted(envs):
         if name == "unignc":  # 基座不是可构建 env，只被继承

@@ -1158,7 +1158,7 @@ function paletteCommands() {
       if(name)cmds.push({name:`专注查看 · ${name}`,kw:`focus ${card.dataset.id}`,group:'查看',fn:()=>comparison.show([card])});
     }
   }
-  cmds.push({name:'打开 HIL 台架与启动模式',kw:'hil 真遥控 复位 自动',group:'查看',fn:()=>openExternal(new URL('/twin.html?source=pilot',location.href).href)});
+  cmds.push({name:'飞控启动模式',kw:'hil 真遥控 复位 自动 正常飞行 台架',group:'查看',fn:()=>$('bootModes').click()});
   cmds.push({name:'打开飞行数字孪生',kw:'twin sil hil 三维 3d 虚拟仿真',group:'查看',fn:()=>$('flightTwin').click()});
   cmds.push({name:'打开 AR 空间卡片',kw:'pico webxr 头显',group:'查看',fn:()=>$('liveAR').click()});
   cmds.push({name:'自定义指标栏',kw:'pin 固定 读数 趋势 排序',group:'查看',fn:()=>$('pinSetup').click()});
@@ -1405,9 +1405,11 @@ async function boot() {
     closeDrawer();
     openExternal(new URL('/twin.html', location.href).href);
   });
-  for(const [id,mode] of [['pilotTraining','pilot'],['strictHil','auto']]) {
+  for(const [id,mode] of [['bootModes',''],['pilotTraining','pilot'],['strictHil','auto']]) {
     $(id)?.addEventListener('click',()=>{
-      closeDrawer();openExternal(new URL('/twin.html?source=pilot&mode='+mode,location.href).href);
+      const url=new URL('/twin.html?source=pilot',location.href);
+      if(mode)url.searchParams.set('mode',mode);
+      closeDrawer();openExternal(url.href);
     });
   }
   $('liveAR')?.addEventListener('click', () => {
