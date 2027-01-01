@@ -209,7 +209,7 @@ constexpr Icm45686StaticAidProfile Icm45686SelectStaticAidProfile(
  *   - 有 GNSS/光流：完全放行（不改变原行为）；
  *   - 无外部参照且 |v_ekf|>0.75 m/s：立即拒绝 ZUPT（不等 3 s，防速度先被拉零）；
  *   - 无外部参照 ≥3 s：ZUPT 噪声封顶 0.30 m/s；
- *   - 无外部参照 ≥30 s：完全停用 ZUPT（保留 Gravity/StaticGyro）。
+ *   - 无外部参照 ≥30 s：默认停用 ZUPT。共轴首次解锁前的连续静置单独核实。
  * 0.75 m/s 是"真静止残速"与"慢速巡航"的折中；真静止时速度估计应接近 0。
  */
 struct Icm45686ZuptExtRefGuard {
@@ -242,12 +242,24 @@ inline Icm45686ZuptExtRefGuard Icm45686UpdateZuptExtRefGuard(
   return guard;
 }
 
+// 无外参时仅对首次解锁前的固定地面台架假设提供例外。不可据此判断匀速载体静止。
+// @ref REF-121 §8.2.3；沿用静止陀螺一致性和地面气压参考的 400 帧窗口。
+struct PreflightStaticWindow {
+  bool closed = false;
+  void observe(bool armed, bool hil) { closed = closed || armed || hil; }
+  bool eligible(bool fake_origin, bool calibrated, bool baro_ok, float throttle,
+                uint32_t frames, uint32_t exiting, bool consistent) const {
+    return !closed && fake_origin && calibrated && baro_ok && throttle >= 0.0f &&
+           throttle < 3.0f && frames >= 400U && exiting == 0U && consistent;
+  }
+};
+
 inline bool Icm45686ZuptExternalRefAllowsFusion(
     const Icm45686ZuptExtRefGuard &guard,
-    float speed_mps)
+    float speed_mps, bool preflight_static = false)
 {
   if (guard.disable_zupt) {
-    return false;
+    return preflight_static && speed_mps >= 0.0f && speed_mps < 0.30f;
   }
   if (guard.no_ext_ref_s > 0.0f &&
       speed_mps > Icm45686ZuptExtRefSpeedVetoMps) {

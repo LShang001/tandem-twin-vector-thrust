@@ -1988,9 +1988,13 @@ void handleNavigationSystem()
   //   失联/无光流时，静止检测仍可能误确认；同时 P_vv 被膨胀后 NIS 门限失效，
   //   ZUPT 会把慢速巡航（尤其 1.0–1.5 m/s）速度拉零。这里按"是否存在外部速度
   //   参照"做结构门控：无外部参照且 |v|>0.75 m/s 立即拒绝 ZUPT；无参照 3 s 后
-  //   噪声封顶 0.30 m/s；无参照 30 s 后停用 ZUPT，仅保留 Gravity/StaticGyro。
+  //   噪声下限 0.30 m/s；30 s 后默认停用，仅共轴首次解锁前可按静置条件续用。
   //   详见 ins_static_aid_profile.h。
   static Icm45686ZuptExtRefGuard s_zupt_ext_ref_guard;
+#if defined(BFS_COAXIAL_VTVL) && defined(FCS_IMU_MODEL_ICM45686)
+  static PreflightStaticWindow preflight_static;
+  preflight_static.observe(g_is_unlocked, g_hil_mode);
+#endif
   const bool has_external_velocity_reference =
       isGnssDataFreshForNav() ||
       (flow_data.is_flow_valid &&
@@ -3127,10 +3131,6 @@ void handleNavigationSystem()
       }
 
       const bool zupt_due_raw = (static_aid_frame_counter % zupt_div) == 0U;
-      const bool zupt_due =
-          zupt_due_raw &&
-          Icm45686ZuptExternalRefAllowsFusion(
-              s_zupt_ext_ref_guard, nav_ekf.ned_vel_mps().norm());
       const bool gravity_due = (static_aid_frame_counter % gravity_div) == 1U;
       const bool static_gyro_due = (static_aid_frame_counter % gyro_div) == 3U;
       // 静止陀螺修正是高信任量测（1e-4 rad/s），必须同时满足：
@@ -3143,6 +3143,19 @@ void handleNavigationSystem()
           (static_det.confirmed_static_frames >= 200U);
 
       if (static_gyro_consistent) { g_nav_static_flag |= 4U; }
+      bool stationary_preflight = false;
+#if defined(BFS_COAXIAL_VTVL) && defined(FCS_IMU_MODEL_ICM45686)
+      if (s_zupt_ext_ref_guard.disable_zupt && zupt_due_raw) {
+        stationary_preflight = preflight_static.eligible(
+            nav_initialized_with_fake_origin && !nav_has_real_gnss_anchor,
+            g_imu_static_calibrated && nav_system_initialized && !imu_coast_active,
+            !g_baro_health_suspect && baroFusionObservationFresh() && baro_ekf_fused,
+            throttlePercent, static_det.confirmed_static_frames,
+            static_det.exit_candidate_frames, static_gyro_consistent);
+      }
+#endif
+      const bool zupt_due = zupt_due_raw && Icm45686ZuptExternalRefAllowsFusion(
+          s_zupt_ext_ref_guard, nav_ekf.ned_vel_mps().norm(), stationary_preflight);
       const Icm45686StaticAidAction static_aid_action =
           Icm45686SelectStaticAidAction(
               zupt_due, gravity_due, static_gyro_due,

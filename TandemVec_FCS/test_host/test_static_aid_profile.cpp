@@ -223,6 +223,18 @@ int main()
     check(!Icm45686ZuptExternalRefAllowsFusion(g, 0.0f),
           "外部参照门控: 停用后即使零速也不融合");
 
+    PreflightStaticWindow ground;
+    for (unsigned mask=0; mask<256; ++mask) {
+      PreflightStaticWindow window;
+      window.observe(mask & 1, mask & 2);
+      window.observe(false, false);
+      const bool allow = window.eligible(!(mask&4), !(mask&8), !(mask&16),
+          (mask&32) ? 3.f : 0.f, (mask&64) ? 399U : 400U, (mask&128), true);
+      check(allow == (mask == 0), "地面窗口：任一否决条件均阻止续用");
+    }
+    check(!ground.eligible(true,true,true,0,400,0,false), "地面窗口：运动不一致");
+    check(Icm45686ZuptExternalRefAllowsFusion(g,0.1f,true) &&
+          !Icm45686ZuptExternalRefAllowsFusion(g,0.30f,true), "地面窗口：仅低残速续用");
     g = Icm45686UpdateZuptExtRefGuard(g, true, 0.005f);
     check(!g.cap_noise && !g.disable_zupt && g.no_ext_ref_s == 0.0f,
           "外部参照门控: 外部参照恢复后清零/解除");
