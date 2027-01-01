@@ -6,6 +6,11 @@
 
 ---
 
+### 2027-01-01：提交尾注误带 Co-Authored-By（用户已撤销旧规定）
+
+- **现象**：按旧 AGENTS.md 条款在提交尾注加 `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`，用户明确要求“不要这个规定，不要带它”。
+- **规则**：所有后续提交一律不加 `Co-Authored-By` 等署名尾注，也不要模仿历史提交里的尾注。已推送的历史提交若已带尾注，未经用户单独明确授权不得用 `push --force` 改写。
+
 ### 2026-12-29：DBG 命令枚举漏掉子模块与字符下标分支 / 纯 USB 口无 `0x06` 导致参数误锁
 
 - **现象**：只正则搜 `communication.cpp` 的 `strcmp(line, "rc")` 就断言固件没有 `rc` 命令；纯 USB 线插 COM3 时 LinkHub 因收不到 2 秒内 `0x06` 帧而拒绝读写参数；DBG 会话退出后紧接下一次进 DBG 超时或只读到上一条回复残留。

@@ -58,7 +58,7 @@ metadata:
    - 目标行数 ≤160（安全关键项目可接受 130-140）
    - 引用路径全部 glob 实证存在（`TandemVec_ControlAllocation.h`、`电路拓扑参考.md`、`run_all.sh` 等）
    - `git diff --stat` 确认删除量符合预期；`git status --short` 检查新文件未被忽略
-7. **提交**：中文 commit，尾部 `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`；PowerShell 用 here-string 变量传消息（`@'...'@` 必须独立成行）
+7. **提交**：中文 commit，不加 `Co-Authored-By` 尾注；PowerShell 用 here-string 变量传消息（`@'...'@` 必须独立成行）
 
 ## Pitfalls
 
