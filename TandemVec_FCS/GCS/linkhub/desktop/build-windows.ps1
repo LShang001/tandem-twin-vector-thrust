@@ -1,6 +1,7 @@
 param(
     [switch]$SkipInstaller,
-    [switch]$TwinPortable
+    [switch]$TwinPortable,
+    [switch]$AllowDirty
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,14 +22,33 @@ $serviceDir = [System.IO.Path]::GetFullPath($serviceDir)
 $distDir = [System.IO.Path]::GetFullPath($distDir)
 $workDir = [System.IO.Path]::GetFullPath($workDir)
 $tauriConfig = Get-Content -LiteralPath (Join-Path $tauriDir 'tauri.conf.json') -Raw | ConvertFrom-Json
-$portableDir = Join-Path $distDir "UniGNC-LinkHub-Portable-$($tauriConfig.version)"
 $appExe = Join-Path $tauriDir 'target/release/linkhub-desktop.exe'
+$releaseTool = Join-Path $repoDir 'tools/linkhub_release.py'
+$suffix = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 
-# 独立便携测试包复用已构建的 Tauri 壳，所有输出均使用新目录，保持已有发行版可运行。
-if ($TwinPortable) {
-    $suffix = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-    $portableDir = Join-Path $distDir "LinkHub-Twin-$suffix"
-    $workDir = Join-Path $repoDir "tmp/build/linkhub/twin-$suffix"
+# 先算构建指纹：正式包要求 LinkHub 输入路径干净；dirty 构建降级为测试包并移出 release/ 根目录。
+$requestedKind = if ($TwinPortable) { 'test' } else { 'release' }
+$stampArgs = @($releaseTool, 'stamp', '--root', $repoDir, '--kind', $requestedKind)
+if ($AllowDirty) { $stampArgs += '--allow-dirty' }
+$stampJson = (& py -3.12 @stampArgs 2>&1)
+if ($LASTEXITCODE -ne 0) {
+    throw "LinkHub 发行版本检查未通过：`n$($stampJson -join "`n")"
+}
+$stamp = $stampJson | ConvertFrom-Json
+$kind = $stamp.kind
+$nameArgs = @($releaseTool, 'name', '--root', $repoDir, '--kind', $kind)
+if ($kind -eq 'test') { $nameArgs += '--allow-dirty' }
+$portableName = (& py -3.12 @nameArgs).Trim()
+$isTestBuild = ($kind -eq 'test')
+if ($isTestBuild) {
+    $distDir = Join-Path $repoDir 'tmp/build/linkhub/portable'
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+}
+$portableDir = Join-Path $distDir $portableName
+
+# 测试包（含 dirty 降级包）不复用 release/ 目录，也不生成安装器。
+if ($TwinPortable -or $isTestBuild) {
+    $workDir = Join-Path $repoDir "tmp/build/linkhub/test-$suffix"
     $serviceDir = Join-Path $portableDir 'resources/linkhub-service'
     if ((Test-Path -LiteralPath $portableDir) -or !(Test-Path -LiteralPath $appExe)) {
         throw 'A new output directory and an existing Tauri shell are required.'
@@ -44,8 +64,8 @@ if ($TwinPortable) {
 
 # Keep the previous release available while its desktop and service are running.
 $portableExe = Join-Path $portableDir 'linkhub-desktop.exe'
-if (!$TwinPortable -and (Get-Process -Name linkhub-desktop -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $portableExe -or $_.Path -eq $appExe })) {
+if (!$isTestBuild -and (Get-Process -Name linkhub-desktop,linkhub-service -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and ($_.Path -eq $portableExe -or $_.Path -eq $appExe -or $_.Path.StartsWith($portableDir)) })) {
     throw "Close the running copy of this build before replacing it: $portableExe"
 }
 
@@ -188,17 +208,30 @@ if (-not (Test-Path -LiteralPath (Join-Path $serviceDir 'linkhub-service.exe')))
     throw 'The bundled LinkHub service executable was not produced.'
 }
 
-if ($TwinPortable) {
+$shellVersion = if ($TwinPortable) { (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion } else { $tauriConfig.version }
+$writeArgs = @($releaseTool, 'write', '--root', $repoDir, '--kind', $kind, '--shell-version', $shellVersion)
+if ($AllowDirty) { $writeArgs += '--allow-dirty' }
+
+if ($isTestBuild) {
     Copy-Item -LiteralPath $appExe -Destination $portableDir
     Copy-Item -LiteralPath (Join-Path $linkhubDir '启动飞行数字孪生.bat') -Destination $portableDir
     Copy-Item -LiteralPath (Join-Path $linkhubDir '启动真遥控训练.bat') -Destination $portableDir
-    Write-Host "Flight Twin portable app: $portableDir"
+    & py -3.12 @writeArgs --dest $serviceDir | Out-Null
+    & py -3.12 @writeArgs --dest $portableDir | Out-Null
+    Write-Host "Test portable app: $portableDir"
+    Write-Host "构建身份: $($stamp.tag)（测试包，不进入 desktop/release 正式目录）"
+    if ($shellVersion -ne $tauriConfig.version) {
+        Write-Warning "复用的 Tauri 壳版本 $shellVersion 与当前清单版本 $($tauriConfig.version) 不一致，目录已标为 Test-Portable。"
+    }
     return
 }
 
+# 在 Tauri 打包资源前先写入服务包指纹，使 NSIS 安装包内同样带有 build_info.json。
+& py -3.12 @writeArgs --dest $serviceDir | Out-Null
+
 Push-Location $desktopDir
 try {
-    if ($SkipInstaller) {
+    if ($SkipInstaller -or $isTestBuild) {
         & pnpm exec tauri build --no-bundle
     } else {
         & pnpm exec tauri build
@@ -226,9 +259,18 @@ Copy-Item -LiteralPath $appExe -Destination $portableDir
 $portableResources = Join-Path $portableDir 'resources'
 New-Item -ItemType Directory -Path $portableResources | Out-Null
 Copy-Item -LiteralPath $serviceDir -Destination $portableResources -Recurse
+$realShellVersion = (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion
+if ($realShellVersion -ne $tauriConfig.version) {
+    throw "Tauri 壳实际版本 $realShellVersion 与源码清单版本 $($tauriConfig.version) 不一致，禁止作为正式包外发。"
+}
+$writeRealArgs = @($releaseTool, 'write', '--root', $repoDir, '--kind', $kind, '--shell-version', $realShellVersion)
+if ($AllowDirty) { $writeRealArgs += '--allow-dirty' }
+& py -3.12 @writeRealArgs --dest $serviceDir | Out-Null
+& py -3.12 @writeRealArgs --dest (Join-Path $portableResources 'linkhub-service') | Out-Null
+& py -3.12 @writeRealArgs --dest $portableDir | Out-Null
 
 $installer = $null
-if (-not $SkipInstaller) {
+if (-not $SkipInstaller -and -not $isTestBuild) {
     $installer = Get-ChildItem -LiteralPath (Join-Path $tauriDir 'target/release/bundle/nsis') `
         -Filter '*.exe' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $installer) { throw 'Tauri completed without producing the NSIS installer.' }

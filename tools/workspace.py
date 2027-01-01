@@ -57,6 +57,17 @@ def lookup(root: Path, term: str):
                     yield row['original'], row['location']
 
 
+def exe_version(exe: Path) -> str:
+    """从 PE 版本资源读取 ProductVersion，不调用外部进程。"""
+    data = exe.read_bytes()
+    pos = data.rfind('ProductVersion'.encode('utf-16-le'))
+    if pos < 0:
+        return '未知'
+    match = re.search(r'\d+\.\d+\.\d+(?:\.\d+)?',
+                      data[pos:pos + 160].decode('utf-16-le', errors='ignore'))
+    return match.group(0) if match else '未知'
+
+
 def entries(root: Path):
     """快速列举项目入口与产物，跳过压缩包、构建缓存和用户数据的内部内容。"""
     for path in ('README.md', 'docs/PROJECT-MAP.md', 'docs/README.md', 'tools/README.md',
@@ -94,7 +105,23 @@ def entries(root: Path):
             yield '交付', p.relative_to(root).as_posix(), ''
     for p in sorted((root/'TandemVec_FCS/GCS/linkhub/desktop/release').glob('*')):
         if p.is_dir() and (p / 'linkhub-desktop.exe').is_file():
-            yield '桌面版', p.relative_to(root).as_posix(), ''
+            version = exe_version(p / 'linkhub-desktop.exe')
+            if p.name.startswith('UniGNC-LinkHub-Portable-'):
+                yield '桌面版', p.relative_to(root).as_posix(), f'v{version}'
+            else:
+                yield '桌面测试/旧包', p.relative_to(root).as_posix(), f'壳 EXE v{version}（非标准命名，勿直接外发）'
+    test_root = root / 'tmp/build/linkhub/portable'
+    if test_root.is_dir():
+        for p in sorted(test_root.glob('Test-Portable-*')):
+            if not (p / 'linkhub-desktop.exe').is_file():
+                continue
+            status = '测试包（非正式发行）'
+            try:
+                info = json.loads((p / 'build_info.json').read_text(encoding='utf-8'))
+                status = f"{info.get('tag', 'test')} · 测试包（勿外发）"
+            except (OSError, ValueError):
+                pass
+            yield '桌面测试包', p.relative_to(root).as_posix(), status
     for kind in CATEGORIES:
         for path in run_evidence.history(kind, root):
             try:

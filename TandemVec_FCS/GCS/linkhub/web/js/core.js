@@ -971,7 +971,15 @@ function renderTop() {
   setText($('pFps'), decoding ? num(s.fps, 0) + ' fps' : '—');
   setText($('pAge'), live && s.running && s.last_rx_age_ms != null ? num(s.last_rx_age_ms, 0) + ' ms' : '—');
   setText($('pMode'), live && s.running && !decoding ? (s.mode === 'dbg' ? 'DBG' : '中转') : '');
-  setText($('ver'), (s.gateway?'机载网关 · ':'') + 'v' + (s.version || '—'));
+  const b = s.build || {};
+  const tag = b.tag && (b.kind !== 'release' || b.mismatch) ? '+' + b.tag : (b.kind === 'source' ? '+src' : '');
+  setText($('ver'), (s.gateway?'机载网关 · ':'') + 'v' + (s.version || '—') + tag);
+  const verEl = $('ver');
+  if (verEl) verEl.title = b.kind === 'source'
+    ? '源码运行（未封装发行包）'
+    : ['类型：' + (b.kind === 'release' ? '正式发行包' : '测试包（非正式发行）'), '提交：' + (b.commit || b.short || '未知'),
+       '未提交改动：' + (b.dirty ? '有（dirty）' : '无'), '构建时间：' + (b.built_at || '未知'),
+       b.shell_version ? 'Tauri 壳版本：' + b.shell_version : ''].filter(Boolean).join('\n');
   const session = $('pSession');
   if (session) {
     session.toggleAttribute('data-recording', !!(live && s.record?.on));

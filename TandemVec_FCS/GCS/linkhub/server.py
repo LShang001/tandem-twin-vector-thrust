@@ -62,6 +62,7 @@ from . import modules as M  # noqa: E402
 from . import plugins as PL  # noqa: E402
 from . import mavlink_out as MAV  # noqa: E402
 from .mavlink_input import PROTOCOLS
+from .build_info import load_build_info
 
 WEB_DIR = Path(__file__).resolve().parent / 'web'
 
@@ -79,6 +80,7 @@ else:
     OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title='UniGNC LinkHub', version=APP_VERSION)
+BUILD_INFO = load_build_info(APP_VERSION)
 core: LinkCore | None = None
 runtime: dict = {'http_port': 8092, 'host': '127.0.0.1', 'config': {}, 'server': None, 'access_mode': 'paired'}
 LOOPBACK_HOSTS = ('127.0.0.1', '::1', 'localhost')
@@ -351,6 +353,7 @@ def api_status():
     link = _display()
     st = link.status()
     st['version'] = APP_VERSION
+    st['build'] = BUILD_INFO
     st['gateway'] = runtime.get('gateway', False)
     st['access_mode'] = runtime.get('access_mode', 'paired')
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])
@@ -1881,6 +1884,7 @@ def _build_tick() -> dict:
     c = _display()
     st = c.status() if c else {'running': False}
     st['version'] = APP_VERSION
+    st['build'] = BUILD_INFO
     st['gateway'] = runtime.get('gateway', False)
     st['wave_gen'] = c.wave_cursor()[0] if c else None
     st['urls'] = discovery.advertise_urls(runtime['http_port'], runtime['host'])

@@ -5,6 +5,8 @@
 """
 import argparse
 import hashlib
+import importlib.util
+import json
 from pathlib import Path
 import tarfile
 import io
@@ -13,6 +15,10 @@ import io
 def build(root, output):
     gcs = Path('TandemVec_FCS/GCS')
     hub = gcs/'linkhub'
+    spec = importlib.util.spec_from_file_location('linkhub_release', root/'tools/linkhub_release.py')
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+    stamp = release.build_stamp(root, kind='release', allow_dirty=True)
     manifest = []
     with tarfile.open(output,'x:gz',compresslevel=3) as tar:
         def add(source, destination=None, executable=False, elf=False):
@@ -56,6 +62,7 @@ def build(root, output):
         add(hub/'gateway/linkhub-ctl','linkhub-ctl',True)
         add(hub/'gateway/gateway-requirements.txt','gateway-requirements.txt')
         add(hub/'gateway/README.md','README.md')
+        add((json.dumps(stamp, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),'build_info.json')
         add(''.join(manifest).encode(),'MANIFEST.sha256')
     print(output,len(manifest),hashlib.sha256(output.read_bytes()).hexdigest())
 
