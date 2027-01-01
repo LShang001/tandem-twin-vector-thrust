@@ -1,5 +1,20 @@
 # LinkHub CHANGELOG
 
+## 开发中（清单版本 1.0.0，下次外发前须递增版本号）
+
+- 建立发行版本与构建指纹管理：包内写入 `build_info.json` 和 `版本说明.txt`，`/api/status` 与 WebSocket `tick` 状态携带 `build` 字段。
+- 网页右上角版本标识区分源码运行（`+src`）、测试包（`+g<commit>`）和 dirty 测试包（`-dirty`）；正式包顶栏保持 `v<版本>`，悬停可见完整提交号与构建时间。
+- 正式便携包默认拒绝 LinkHub 打包输入路径存在未提交改动；`-AllowDirty` 或 `-TwinPortable` 只生成测试包并放到 `tmp/build/linkhub/portable/`，不生成安装器。
+- ARM64 网关包同步写入 `build_info.json` 并纳入 `MANIFEST.sha256` 校验。
+
+## 1.0.0（2026-12-31）
+
+- 访问控制新增 `paired`（默认配对）与 `open`（可信隔离网络全权限）模式；默认调试配对码统一为 `123456` 并支持本机改码。
+- 新增 UDP 定向单播 `udp_unicast_targets`，Linux 广播改为接口 ioctl 枚举；加强串口全双工并发与锁隔离。
+- 支持 UART8 与 MAVLink 双协议的参数读写和地面站会话控制面板（GCS 会话 `0x4743`、任务 TUNNEL `0xC731`）；共轴 ICM45686 统一镜像与台架联调。
+- 交付 ARM64 Linux 机载网关包、`linkhub-ctl` 安装/回滚/用户级 systemd 守护与局域网天枢工作区。
+- 验收边界：仅完成断动力协议与台架验证；未验证带动力与实飞，静置融合高度异常见 `docs/memory/2026-12-31-LinkHub双协议与融合高度异常.md`。
+
 ## 0.7.1（2026-12-12）
 
 - GNSS 地图增加天地图道路、影像与地形、Esri 道路与地形、OpenTopoMap、CARTO 和 MapTiler，可手动切换并保存偏好。

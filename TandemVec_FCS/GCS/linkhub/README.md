@@ -148,6 +148,19 @@ py -3.12 -m linkhub.app                         # 桌面窗口版（关窗即停
 
 Tauri 版在服务就绪后显示窗口。重复启动会将已有窗口带到前台。启动日志位于 `%APPDATA%\UniGNC\linkhub\desktop-service.log`。
 
+## 版本与发行管理（防版本混乱）
+
+为避免“同一个 1.0.0 对应不同代码”“测试包和正式包混在一个目录”的情况，执行以下硬规则：
+
+1. **唯一版本正本**：`linkhub/__init__.py` 的 `__version__`。`package.json`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 必须与其一致，由 `py -3.12 -m pytest tools/tests/test_linkhub_versions.py` 强制检查。网页顶栏版本来自服务端状态，不单独维护。
+2. **正式外发先升版本号**：任何要发给别人或作为验收基线的正式包，必须先递增 `__version__` 并同步上述清单与 CHANGELOG，不能继续沿用 `1.0.0` 装不同代码。打包前先提交 LinkHub 改动。
+3. **正式与测试物理分目录**：
+   - 正式产物只放 `desktop/release/`：便携目录固定为 `UniGNC-LinkHub-Portable-<版本>/`（外发时整目录压成 zip），安装器为 `UniGNC LinkHub_<版本>_x64-setup.exe`（NSIS）。
+   - 测试包一律放 `tmp/build/linkhub/portable/Test-Portable-v<版本>-g<commit>[-dirty]-<时间>/`，不进 `desktop/release/`。`-TwinPortable` 与 `-AllowDirty` 都只产出测试包（需已有 Tauri 壳可复用），且不生成安装器。
+4. **dirty 拒绝规则**：`tools/linkhub_release.py` 只检查打包输入路径（`linkhub/`、`GCS/server/`、`GCS/web/`、`fw_sil/`、台架两脚本与仿真核心）的 git 状态。存在未提交改动时普通 `build-windows.ps1` 直接报错退出；确认要试未提交代码时加 `-AllowDirty`，自动降级为带 `dirty` 标记的测试包。旧目录若仍有运行中的 `linkhub-desktop` 或 `linkhub-service` 进程，拒绝覆盖。
+5. **构建身份全程可查**：每个新包内都有机器可读 `build_info.json` 和中文 `版本说明.txt`，ARM64 网关包也写入 `build_info.json` 并计入 `MANIFEST.sha256`。服务端 `/api/status` 和 WebSocket `tick` 返回 `build` 字段；网页右上角显示 `v<版本>+src`（源码）、`v<版本>+g<commit>`（测试包）或纯 `v<版本>`（正式包），鼠标悬停可查看完整 commit、dirty、构建时间及 Tauri 壳版本。壳版本与包版本不一致时状态里 `build.mismatch=true`。
+6. **旧包归档不混放**：`desktop/release/` 根目录只保留当前正式产物和说明文件；旧版、测试目录移入 `_archive-.../` 子目录或转入 `output/archive/` 的 ZIP 归档（核对 SHA-256），并同步根目录 `00-版本说明-先读.txt`。本机产物导航 `py -3.12 tools/workspace.py --index` 会把正式包、测试/旧包分开展示并读取真实版本号。
+
 文字复制：数据区可鼠标框选 + Ctrl+C；数值（指标格/键值/姿态角/状态格/图例）**单击即复制**并弹提示；正在框选时单击不会误触发复制。
 
 桌面窗和浏览器是**同一套前端、同一个服务**：窗口只是用系统 WebView2 打开本机地址，布局随窗口宽度自动切换（宽窗 9 面板、窄窗 5 面板），所以两边看起来不同是宽度差异，不是两套界面。静态资源带 `no-cache` 校验头，改完前端两边刷新即同步，不会一边新一边旧。
