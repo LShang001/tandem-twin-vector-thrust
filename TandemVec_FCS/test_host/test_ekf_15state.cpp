@@ -45,6 +45,7 @@
 #include <Eigen/Dense>
 #include "ekf_15_state.h"
 #include "mag_reference.h"
+#include "ins_test_gravity.h"
 
 using bfs::Ekf15State;
 
@@ -69,6 +70,70 @@ static Ekf15State makeInit()
 
 int main()
 {
+  // 全姿态冷启动必须走 Initialize，不能用测试接口预置四元数。
+  // @formula f_b=Cᵀ[0,0,−g], m_b=Cᵀm_n；SO(3) 误差取相对四元数最短转角。
+  // @ref MOD-002 §3、REF-120 §9.9.1。无航向参考时只验证地垂线。
+  {
+    using V = Eigen::Vector3d;
+    const V field(35., -4., 38.);
+    const float decl = float(std::atan2(field.y(),field.x()));
+    const float gravity = ins_test::GravityWgs84();
+    Ekf15State e;
+    int count=0, bad=0, bad_down=0;
+    double worst=0, worst_down=0;
+    for(int yaw=0; yaw<360; yaw+=30) for(int roll=-180; roll<180; roll+=15)
+    for(double pitch : {-90.,-89.999,-89.,-80.,-60.,-30.,0.,30.,60.,80.,89.,89.999,90.}) {
+      const Eigen::Quaterniond q = Eigen::AngleAxisd(yaw*M_PI/180.,V::UnitZ()) *
+          Eigen::AngleAxisd(pitch*M_PI/180.,V::UnitY()) * Eigen::AngleAxisd(roll*M_PI/180.,V::UnitX());
+      const V down = q.conjugate()*V::UnitZ();
+      const Eigen::Vector3f f = (-gravity*down).cast<float>();
+      const Eigen::Vector3f zero = Eigen::Vector3f::Zero();
+      e.Initialize(f,zero,(q.conjugate()*field).cast<float>(),zero,kLla,decl);
+      const Eigen::Quaterniond got=e.quat().cast<double>();
+      const double err=got.angularDistance(q);
+      ++count;
+      if(!std::isfinite(err) || err>2e-5 || std::abs(got.norm()-1.)>1e-6 || !e.covariance_is_healthy()) ++bad;
+      worst=std::max(worst,err);
+      for(float scale : {0.f, 4.f}) {
+        e.Initialize(f,zero,f*scale,zero,kLla,0.7f);
+        const double d=(e.quat().cast<double>()*down-V::UnitZ()).norm();
+        if(!std::isfinite(d) || d>2e-5 || !std::isfinite(e.roll_rad()+e.pitch_rad()+e.yaw_rad())) ++bad_down;
+        worst_down=std::max(worst_down,d);
+      }
+    }
+    std::printf("cold-start poses=%d bad=%d max_rad=%.9g gravity_bad=%d max_gravity_err=%.9g\n",
+                count,bad,worst,bad_down,worst_down);
+    CHECK("全姿态冷启动：倒置、侧放、双极点与磁偏角",bad==0);
+    CHECK("无磁和磁场共线时保留重力方向",bad_down==0);
+  }
+  // @formula C(t)=C(0)Exp([u]×ωt)，在 IMU 质心匀速转动，NED 速度真值为零。
+  // @ref REF-120 §7.4、§9.9.1。独立双精度解析姿态，逐步检查跨极点传播。
+  {
+    using V=Eigen::Vector3d;
+    const V w(7.292115e-5*std::cos(kLla.x()),0,-7.292115e-5*std::sin(kLla.x()));
+    const V up(0,0,-ins_test::GravityWgs84());
+    const V north(32,0,35);
+    double worst=0, vmax=0; bool healthy=true;
+    for(int axis=0;axis<3;++axis) for(int sign : {-1,1}) {
+      Ekf15State e;
+      const V u=V::Unit(axis);
+      const double omega=sign*M_PI/2;
+      e.Initialize(up.cast<float>(),w.cast<float>(),north.cast<float>(),Eigen::Vector3f::Zero(),kLla);
+      for(int k=1;k<=1600;++k) {
+        const Eigen::Quaterniond mid(Eigen::AngleAxisd(omega*(k-0.5)*0.005,u));
+        const Eigen::Quaterniond truth(Eigen::AngleAxisd(omega*k*0.005,u));
+        e.TimeUpdate((mid.conjugate()*up).cast<float>(),
+                     (omega*u+mid.conjugate()*w).cast<float>(),0.005f);
+        const double err=e.quat().cast<double>().angularDistance(truth);
+        healthy &= std::isfinite(err) && e.ned_vel_mps().allFinite() && e.covariance_is_healthy() &&
+                   std::isfinite(e.roll_rad()+e.pitch_rad()+e.yaw_rad()) &&
+                   std::abs(e.quat().norm()-1.f)<2e-6f;
+        worst=std::max(worst,err);vmax=std::max(vmax,double(e.ned_vel_mps().norm()));
+      }
+    }
+    std::printf("rotation steps=9600 err_rad=%.9g speed_mps=%.9g\n",worst,vmax);
+    CHECK("三轴正反各转两圈：姿态、速度和协方差连续有界",healthy && worst<0.001 && vmax<0.05);
+  }
   // 将同一个 NED 协方差旋转到任意机体系。交叉项不能被当成零。
   {
     bool invariant = true, jacobian_ok = true, singular_ok = true, nis_ok = true;

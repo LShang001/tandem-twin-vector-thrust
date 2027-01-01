@@ -4,7 +4,7 @@
  * @brief   实现 200 Hz 导航状态机：IMU 双子样预测、静止/ZUPT/重力/AHRS 辅助、
  *          GNSS 位置速度更新、双矢量航向、气压高度、光流速度与输出桥
  * @details 输入：IMU 平均比力与角速度、双子样增量、UBX epoch 队列、DPS310 相对高度、
- *          光流速度/测距、MagSensor FRD 磁样本（无/无效时回退伪磁初始化）、DETA100（可选直出）；
+ *          光流速度/测距、MagSensor FRD 磁样本（缺测时仅调平）、DETA100（可选直出）；
  *          处理：取数（关中断快照）→ 静止检测 → EKF 初始化/预测 →
  *          静止辅助或 AHRS 姿态 → GNSS 全质量/降级更新或首次重锚 →
  *          光流速度 → 气压高度 → 输出桥（EKF→全局状态）；
@@ -1337,6 +1337,7 @@ void resetMissionBenchNavigation()
   nav_has_real_gnss_anchor=false;
   is_origin_lla_set=false;
   g_ekf_converged=false;g_ekf_converged_s=0;
+  g_ekf_level_hold_s=0;
   g_heading_aiding_valid=false;g_heading_aiding_age_s=-1.f;
   g_gnss_outage_age_s=1.0e5f;s_gnss_last_epoch_us=0u;
   relative_north=relative_east=relative_down=0.f;
@@ -1549,21 +1550,20 @@ static bool updateGnssVerticalReanchorGate(const bfs::UbxEpoch &epoch)
 #endif
 
 /**
- * @brief EKF 收敛监视：协方差健康 + 位置/速度/倾斜 σ + 静止确认连续 3 s
- * @details 单帧“已初始化”不等于收敛；本函数把可观测的 P/σ、静止检测和
- *          连续保持时间合成 g_ekf_converged，供首次解锁门/健康遥测使用。
- *          任一条件失效立即清零保持计时，不锁存。
+ * @brief EKF 静置调平诊断与地面综合收敛检查分别计时。
+ * @details 调平诊断需要静止确认。首次解锁仍用原位置、速度、倾斜及机体 XY 检查。
  */
-static void updateEkfConvergence(const float dt_s)
+static void updateEkfConvergence(const float dt_s, const bool confirmed_static)
 {
   g_ekf_pos_sigma_m = 0.0f;
   g_ekf_vel_sigma_mps = 0.0f;
   g_ekf_tilt_sigma_deg = nav_ekf.tilt_sigma_rad() * 57.29578f;
   g_ekf_converged = false;
   if (!nav_system_initialized || !nav_ekf.covariance_is_healthy() ||
-      !(dt_s > 0.0f))
+      !(dt_s > 0.0f) || !std::isfinite(dt_s))
   {
     g_ekf_converged_s = 0.0f;
+    g_ekf_level_hold_s = 0.0f;
     return;
   }
   float p_diag[3] = {0.0f, 0.0f, 0.0f};
@@ -1576,6 +1576,11 @@ static void updateEkfConvergence(const float dt_s)
   g_ekf_pos_sigma_m = std::fmax(p_diag[0], std::fmax(p_diag[1], p_diag[2]));
   g_ekf_vel_sigma_mps = std::fmax(v_diag[0], std::fmax(v_diag[1], v_diag[2]));
   const float speed = nav_ekf.ned_vel_mps().norm();
+  // @ref MOD-002 §3。仅用于静置诊断，绕地垂线的不可观旋转不计入倾斜。
+  // 与解锁、绝对位置、航向有效性相互独立，不能替代 g_ekf_converged。
+  const bool level_ok = confirmed_static && speed < 0.5f &&
+      g_ekf_vel_sigma_mps < 1.0f && g_ekf_tilt_sigma_deg < 3.0f;
+  g_ekf_level_hold_s = level_ok ? std::fmin(3.0f,g_ekf_level_hold_s+dt_s) : 0.0f;
   // 不用 is_static_confirmed 作硬条件：地面未解锁时静止检测器可能一直 false，
   // 会永久阻止首次解锁。用速度/σ/连续时间判 EKF 收敛即可。
   const bool ok = speed < 0.5f &&
@@ -2002,7 +2007,7 @@ void handleNavigationSystem()
   s_zupt_ext_ref_guard = Icm45686UpdateZuptExtRefGuard(
       s_zupt_ext_ref_guard, has_external_velocity_reference, nav_update_dt_s);
 
-  // 获取磁力计数据（真实路径优先，失败回退伪磁）
+  // 缺少可信磁观测时只调平，使用预设局部方位。
   // MagSensor 已完成芯片系→FRD 对齐、椭球标定与标定有效性校验；
   // 这里只做初始化前的粗量程检查，完整门控在 EKF 运行阶段执行。
   const uint32_t mag_now_us = micros();
@@ -2011,6 +2016,8 @@ void handleNavigationSystem()
   float mag_cal_scale_ut = magSensor.calParams().scale;
   bool mag_fresh = magSensor.fresh();
   mag_sample = magSensor.sampleFRD();
+  mag_fresh = mag_fresh && mag_sample.timestamp_us != 0U &&
+              mag_now_us - mag_sample.timestamp_us <= bfs::MagGateConfig{}.max_age_us;
   if (run_mode::bench() && g_hil_mode) {
     const auto &mag=hil_link::benchMag();
     mag_sample={mag.field[0],mag.field[1],mag.field[2],mag.seq,mag.stamp};
@@ -2042,7 +2049,7 @@ void handleNavigationSystem()
       static_cast<uint8_t>(bfs::MagGateReason::None);
   mag_real_for_init =
       g_heading_aid_mode != 2U &&
-      mag_present && mag_sample.seq != 0U && mag_cal_valid && mag_ref_valid &&
+      mag_present && mag_fresh && mag_sample.seq != 0U && mag_cal_valid && mag_ref_valid &&
       std::isfinite(mag_sample.x) && std::isfinite(mag_sample.y) &&
       std::isfinite(mag_sample.z) &&
       mag_norm_ut >= 15.0f && mag_norm_ut <= 100.0f;
@@ -2052,10 +2059,9 @@ void handleNavigationSystem()
   }
   else
   {
-    // 伪磁只保证确定性初始化，不保证真北；真实磁不可用时保留历史语义。
-    mag_ut << 30.0f, 0.0f, 40.0f;
+    mag_ut.setZero();
     bfs::MagGateReason init_reason = bfs::MagGateReason::None;
-    if (!mag_present || mag_sample.seq == 0U)
+    if (!mag_present || !mag_fresh || mag_sample.seq == 0U)
     {
       init_reason = bfs::MagGateReason::Stale;
     }
@@ -2628,13 +2634,26 @@ void handleNavigationSystem()
     //   本机**没有**秦书 §9.9 的静基座罗经/自对准：MEMS 陀螺零偏（配置的初始
     //   不确定度 0.4 dps）远大于地球自转水平分量（长沙 28.2°N 时 ω_ie·cosL≈13.25°/h），
     //   无法用 ω_ie 定向；§9.9 的粗对准双矢量是 g^b 与 ω_ie^b，这里第二把
-    //   “尺子”换成了**伪磁常量** (30,0,40)（见下方 mag_ut）经 TiltCompass，
-    //   故航向初值只保证“数值确定”，不保证物理指向真北。
-    //   航向的物理修正只来自：GNSS 航迹−光流侧滑的双矢量观测（有速度时），
-    //   或未来接入的磁矢量。静止时航向不可观（无绝对航向源）。
+    //   “尺子”使用可信磁场；缺少磁场时重力不提供真北方位。
     //   参考：@ref REF-120 §9.9 p.322–338（对准与可观测性）、
-    //        notes/06 §1（φ_U≈ε_E/(ω_ie·cosL)）；P0(8,8)=0.2 rad 只是把
-    //        “伪磁确定性初始化”的 1σ 写成 0.2（≈11.5°），不是真实航向精度。
+    //        notes/06 §1（φ_U≈ε_E/(ω_ie·cosL)）。局部初始方位的先验不代表真北精度。
+    // 发射振动下用对准窗口的平均矢量初始化；默认宏未定义时行为不变。
+    Eigen::Vector3f init_accel_mps2 = imu_accel_mps2;
+    Eigen::Vector3f init_gyro_radps = imu_gyro_radps;
+#ifdef BFS_PRELAUNCH_ALIGN_STABILITY_GATE
+    if (prelaunch_align_ok)
+    {
+      init_accel_mps2 = prelaunch_align.accel_mean_body;
+      init_gyro_radps = prelaunch_align.gyro_mean_body;
+    }
+#endif
+    // 在选择台架入口、先验和磁偏角之前，用实际对准比力检查磁场可观测性。
+    Eigen::Matrix3f init_basis;
+    if (is_static_confirmed && mag_real_for_init &&
+        !TiltCompassBasis(init_accel_mps2,mag_ut,init_basis)) {
+      mag_real_for_init = false;
+      mag_ut.setZero();
+    }
     if (is_static_confirmed
         && (!run_mode::bench() || (gnss_instant_valid_for_nav && mag_real_for_init))
        )
@@ -2708,18 +2727,16 @@ void handleNavigationSystem()
 
       // 3. 初始状态不确定度 (参考 esp32-ins-gnss-fusion)
       //    ★ 2026-08-13 优化研究修正（原 π，仿真实证"航向弱可观踢动"机制）：
-      //    ① 本机 TiltCompass 用伪磁场 (30,0,40) 做确定性航向初始化（见上文
-      //       mag_ut 赋值段），
-      //      初始航向实际是"伪磁系下的确定航向"，π 的语义与之一致性矛盾（原 LOW-7）；
+      //    ① 缺磁时局部航向由预设初值确定，不声称具有真北精度；
       //    ② 仿真证明 P0(8,8)=π 时，大比力水平分量（VTOL 过渡/转弯）会把 GNSS
       //      速度噪声放大为 ±10-25°/epoch 的航向踢动（K[8,v] ∝ f_x·P(8,8)/Q_a），
       //      继而 GNSS 联合更新被 NIS 拒绝、位置/速度永久失锁（闭环悬停 5 场景
       //      全崩，位置误差 2.5-6.7km）；P0=0.2 rad 后闭环姿态误差 55-170°→5-17°。
-      //    init_heading_err_std 0.2 rad（≈11.5°）与确定性伪磁初始化语义一致。
+      //    航向先验独立于水平调平不确定度。
       nav_ekf.init_pos_err_std_m(2.0f);            // 初始位置不确定度 2m
       nav_ekf.init_vel_err_std_mps(0.08f);         // 初始速度不确定度 0.08 m/s
       nav_ekf.init_att_err_std_rad(0.08f);         // 初始姿态 (roll/pitch) 不确定度 ~4.6度
-      // 无磁手动对准：假定机头指向已知（±3°）；真实磁初始化保留 0.2 rad。
+      // 保留现有手动方位、实磁以及连续辅助模式各自的航向先验。
       nav_ekf.init_heading_err_std_rad(
           (g_heading_aid_mode >= 1U)
               ? (mag_real_for_init ? 0.1f : 0.05f)
@@ -2752,7 +2769,6 @@ void handleNavigationSystem()
       // 不需要设伪值. 删除了原来的 else { nav_ekf.gnss_pos_ne_std_m(0.5); ... } 死代码.
 
       // 执行初始化。真实磁样本给的是磁北航向，需加站点磁偏角转到真北；
-      // 伪磁/不可用磁保持 offset=0，避免改变历史确定性行为。
       // 2026-11-07：磁偏改用运行时副本（默认值与 kDefaultMagReference 相同，
       // 异地飞行可用 DBG `magdec` 现场修正；未设置时行为不变）。
       const float mag_init_yaw_offset =
@@ -2769,16 +2785,6 @@ void handleNavigationSystem()
       g_nav_mag_realign_deg = 0.0f;
       g_nav_mag_realign_done = false;
       nav_ekf.set_q_accel_scale(g_ekf_q_accel_scale);
-      // 发射振动下用对准窗口的平均矢量初始化；默认宏未定义时行为不变。
-      Eigen::Vector3f init_accel_mps2 = imu_accel_mps2;
-      Eigen::Vector3f init_gyro_radps = imu_gyro_radps;
-#ifdef BFS_PRELAUNCH_ALIGN_STABILITY_GATE
-      if (prelaunch_align_ok)
-      {
-        init_accel_mps2 = prelaunch_align.accel_mean_body;
-        init_gyro_radps = prelaunch_align.gyro_mean_body;
-      }
-#endif
 #ifdef BFS_UNIFIED_RUN_MODE
       s05::setLever();
 #else
@@ -3434,7 +3440,7 @@ void handleNavigationSystem()
 #endif
 
     // ── 静止磁重对准（一次性）：零偏收敛后用磁把绝对航向拉正 ────────────
-    // 为什么需要：mode>=1 时磁不参与连续融合，初始化那一刻的航向误差（伪磁初始化，
+    // 为什么需要：mode>=1 时磁不参与连续融合，初始化那一刻的航向误差（无磁对准，
     //   或初始时磁受扰）会被一直带着；静止且零偏收敛后姿态已不再漂，此时注入一次
     //   纯航向观测量，就能消掉该残差，又不必承担飞行中磁干扰污染姿态的风险。
     // 门控（全部满足才执行）：静止确认累计 ≥10 s、零偏模长 <0.05 dps（已收敛）、
@@ -3451,7 +3457,7 @@ void handleNavigationSystem()
 
       float mag_yaw_mean_rad = NAN;
       const bool mag_sample_usable =
-          is_static_confirmed && mag_present && mag_cal_valid &&
+          is_static_confirmed && mag_present && mag_fresh && mag_cal_valid && mag_ref_valid &&
           mag_sample.seq != 0U && mag_status.norm_dev_ut < 8.0f;
       if (mag_sample_usable) {
         const Eigen::Vector3f mag_body(mag_sample.x, mag_sample.y, mag_sample.z);
@@ -3461,7 +3467,10 @@ void handleNavigationSystem()
         // 倾角补偿航向：只用 roll/pitch，不依赖 EKF yaw（否则残差被自身吸收）
         const float yaw_inst_rad = bfs::magTiltCompensatedHeadingRad(
             mag_body, nav_ekf.roll_rad(), nav_ekf.pitch_rad(), mag_ref);
-        if (s_mag_yaw_n < 2000U) {
+        if (!std::isfinite(yaw_inst_rad)) {
+          s_mag_yaw_sin_sum = s_mag_yaw_cos_sum = 0.f;
+          s_mag_yaw_n = 0;
+        } else if (s_mag_yaw_n < 2000U) {
           s_mag_yaw_sin_sum += sinf(yaw_inst_rad);
           s_mag_yaw_cos_sum += cosf(yaw_inst_rad);
           ++s_mag_yaw_n;
@@ -3495,7 +3504,7 @@ void handleNavigationSystem()
 
     // [B3] 磁矢量量测（20 Hz）：真实磁传感器路径，门控通过才进 EKF。
     // 不改变位置/速度；只约束绝对航向。磁默认不存在时 MarkUnavailable，
-    // 行为与历史伪磁路径一致（伪磁只用于初始化）。
+    // 缺失磁样本不会被视为真实方向。
     {
       const uint32_t mag_now_us = micros();
       const bool mag_rate_due =
@@ -4257,6 +4266,7 @@ void handleNavigationSystem()
       icm_Pitch = AHRS_Packet.Pitch;
       icm_Yaw = AHRS_Packet.Heading;
       use_ekf_attitude_output = false;
+      g_ekf_level_hold_s = 0.0f;
 
       // 同步相对位置：DETA100 输出绝对 LLA (弧度, WGS84 椭球高, 见 deta100_types.h)，
       // 需要从 Geodetic_Pos_Packet 计算相对于导航原点的 NED 位移。
@@ -4335,7 +4345,7 @@ void handleNavigationSystem()
 
         // 无 GNSS/无光流时倾斜只有陀螺：把倾斜 1σ 与零偏模长送遥测，
         // 上层用它设失联时限/降级（物理下限判据，2026-11-02）。
-        updateEkfConvergence(nav_update_dt_s);
+        updateEkfConvergence(nav_update_dt_s, is_static_confirmed && !imu_coast_active);
         g_nav_tilt_sigma_deg = g_ekf_tilt_sigma_deg;
         g_nav_gyro_bias_norm_dps = nav_ekf.gyro_bias_radps().norm() * 57.29578f;
         // 无参考漂移预算（遥测/降级判据，不改飞控模式）：零偏漂移在无参考时
@@ -4472,6 +4482,7 @@ void handleNavigationSystem()
   }
   else
   {
+    g_ekf_level_hold_s = 0.0f;
     // --- EKF 未初始化时，用后台 AHRS 填充 AHRS_Packet，避免飞控读到空值 ---
     // ★ 2026-08-13 升级修复：DETA100 直出模式下 DETA100 的 DataUnpacking() 已写入
     //   AHRS_Packet，此分支原不检查 use_deta100_output，会逐帧用 Madgwick 值覆盖

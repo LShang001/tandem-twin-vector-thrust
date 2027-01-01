@@ -87,10 +87,9 @@
 #include "tilt_compass_triad.h"                  // NOLINT
 #include "mag_reference.h"                       // NOLINT
 
-// TRIAD 双矢量初始化（默认 0=沿用 TiltCompass）：用 g + 磁参考双矢量构造
-// C_b^n，消除 TiltCompass 的 1/cosθ 奇点（REF-120 §9.9.1 p.323-324）。
+// 默认以重力和磁方向直接构造四元数；0 保留全象限解析对照。
 #ifndef BFS_NAV_TRIAD_INIT
-#define BFS_NAV_TRIAD_INIT 0
+#define BFS_NAV_TRIAD_INIT 1
 #endif
 #include "eigen.h"                               // NOLINT
 #include "Eigen/Dense"
@@ -518,14 +517,14 @@ namespace bfs
      * @brief 初始化 EKF 状态：静基座对准 + 初始协方差 P0 + 噪声模型 Rw/R
      * @param[in] accel   初始机体系 FRD 加速度计读数 [m/s²]（调平用）
      * @param[in] gyro    初始机体系 FRD 陀螺读数 [rad/s]（估初始零偏用）
-     * @param[in] mag     初始磁力计读数（定航向；无磁时传伪磁向量）
+     * @param[in] mag     初始磁力计读数（定航向；无磁时传零向量）
      * @param[in] ned_vel 初始 NED 速度 [m/s]（通常为零，空中对准时非零）
      * @param[in] lla     初始位置 (纬度 rad, 经度 rad, 椭球高 m)
      * @param[in] antenna_fix 仅实测天线位置传 true。无定位的伪原点和 IMU 参考点不平移。
      * @param[in] yaw_offset_rad 初始航向偏置 [rad]（真实磁北→真北的磁偏角；
-     *                  伪磁初始化传 0，保持历史确定性行为）
+     *                  无磁时作为局部预设方位）
      * @return 无；就地初始化名义状态、P0、Rw/R 与 Fs 静态块
-     * @formula 初始姿态 = TiltCompass(accel, mag) 的欧拉角转四元数；
+     * @formula 初始姿态 = 重力与磁方向的正交基转四元数，退化时只调平；
      *          P0 为分块对角（位置/速度/水平姿态/航向/加计零偏/陀螺零偏）；
      *          Rw 含加计/陀螺白噪声与零偏 Markov 驱动噪声 2σ²/τ；
      *          初始陀螺零偏 = ω_gyro − C^b_n(ω_ie+ω_en)（扣除地球自转与运输率）
@@ -674,39 +673,22 @@ namespace bfs
       previous_delta_theta_rad_.setZero();
       previous_delta_v_mps_.setZero();
 
-      /*
-       * 3. 初始姿态对准 (Alignment)
-       * TiltCompass 算法利用：
-       * - 加速度计 (重力矢量) -> 计算 Roll 和 Pitch (调平)
-       * - 磁力计 -> 计算 Yaw (定向)
-       */
+      // @formula C_b^n=R_z(δ) C_b^m。磁偏角只旋转一次，不通过欧拉角重建姿态。
+      // @ref REF-120 §9.9.1、MOD-002 §3。无磁/磁场共线时仅保留调平和预设方位。
+      const float offset = std::isfinite(yaw_offset_rad) ? WrapAngleRad(yaw_offset_rad) : 0.f;
 #if BFS_NAV_TRIAD_INIT
-      // TRIAD：mag 参考用项目 IGRF 站点值（NED），输出真北航向；
-      // 与 TiltCompass（磁北）差一个磁偏角，由 yaw_offset_rad 统一处理。
-      {
-        const Eigen::Vector3f mag_ned_ref(
-            bfs::kDefaultMagReference.field_ut[0],
-            bfs::kDefaultMagReference.field_ut[1],
-            bfs::kDefaultMagReference.field_ut[2]);
-        const Eigen::Vector3f ypr =
-            TiltCompassTRIAD(safe_accel, safe_mag, mag_ned_ref);
-        // 无效输入回退 TiltCompass（保持旧行为兜底）
-        ins_ypr_rad_ = (ypr.allFinite() && ypr.norm() > 1e-6f)
-                           ? ypr
-                           : TiltCompass(safe_accel, safe_mag);
-      }
-#else
-      ins_ypr_rad_ = TiltCompass(safe_accel, safe_mag);
+      Eigen::Matrix3f magnetic;
+      if (TiltCompassBasis(safe_accel,safe_mag,magnetic)) {
+        quat_ = Eigen::AngleAxisf(offset,Eigen::Vector3f::UnitZ()) * Eigen::Quaternionf(magnetic);
+      } else
 #endif
-      // 真实磁力计给出磁北航向；真北导航系需加磁偏角（东偏为正）。
-      // 伪磁初始化保持 yaw_offset=0，避免改变历史确定性行为。
-      if (std::isfinite(yaw_offset_rad))
       {
-        ins_ypr_rad_(0) = WrapAngleRad(ins_ypr_rad_(0) + yaw_offset_rad);
+        Eigen::Vector3f angles = TiltCompass(safe_accel,safe_mag);
+        angles.x() = WrapAngleRad(angles.x()+offset);
+        quat_ = eul2quat(angles);
       }
-
-      /* 4. 将欧拉角转换为四元数，作为系统的初始姿态 */
-      quat_ = eul2quat(ins_ypr_rad_);
+      quat_.normalize();
+      UpdateEulerAnglesFromQuat();
 
       /*
        * 5. 初始化陀螺零偏。
@@ -2825,7 +2807,7 @@ namespace bfs
     static Eigen::Vector3f SanitizeAccelForInit(const Eigen::Vector3f &accel)
     {
       // 初始化调平必须依赖有效重力方向；坏加表或近零向量时采用机体系静止重力默认值。
-      if (IsFiniteVector(accel) && accel.norm() > 1.0f)
+      if (IsFiniteVector(accel) && std::isfinite(accel.norm()) && accel.norm() > 1.0f)
       {
         return accel;
       }
@@ -2834,12 +2816,12 @@ namespace bfs
 
     static Eigen::Vector3f SanitizeMagForInit(const Eigen::Vector3f &mag)
     {
-      // 初始航向需要有效磁场方向；坏磁力计或零磁场时采用机头朝北的保守默认值。
-      if (IsFiniteVector(mag) && mag.norm() > 1.0e-6f)
+      // 不把缺失的磁场伪装成机头方向观测。
+      if (IsFiniteVector(mag) && std::isfinite(mag.norm()) && mag.norm() > 1.0e-6f)
       {
         return mag;
       }
-      return (Eigen::Vector3f() << 1.0f, 0.0f, 0.0f).finished();
+      return Eigen::Vector3f::Zero();
     }
 
     static Eigen::Vector3d SanitizeLlaForInit(const Eigen::Vector3d &lla)

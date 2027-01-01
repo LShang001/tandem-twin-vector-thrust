@@ -1011,6 +1011,8 @@ extern float g_nav_tilt_sigma_deg;
 // EKF 收敛监视（2026-11-04）：不是单一 initialized，而是协方差/σ/静止连续判据。
 extern bool g_ekf_converged;
 extern float g_ekf_converged_s;
+// 静置时在当地水平系评估速度和倾斜，不代表航向有效或允许解锁。
+extern float g_ekf_level_hold_s;
 extern float g_ekf_pos_sigma_m;
 extern float g_ekf_vel_sigma_mps;
 extern float g_ekf_tilt_sigma_deg;

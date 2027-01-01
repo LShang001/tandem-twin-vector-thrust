@@ -233,7 +233,8 @@ int main()
         {30.0f, -20.0f, 10.0f},
         {0.0f, -20.0f, 10.0f},
         {-45.0f, 15.0f, 5.0f},
-        {170.0f, 25.0f, -30.0f}};
+        {170.0f, 25.0f, -30.0f},
+        {71.f, 89.9f, -135.f}, {-92.f, -89.9f, 180.f}, {135.f, 0.f, 180.f}};
     for (const auto &c : cases)
     {
       const float yaw = c[0] * 0.017453292f;
@@ -248,12 +249,17 @@ int main()
       ry << cp, 0, sp, 0, 1, 0, -sp, 0, cp;
       Eigen::Matrix3f rz;
       rz << cy, -sy, 0, sy, cy, 0, 0, 0, 1;
-      const Eigen::Vector3f mag_body = (rx * ry * rz).transpose() * m_ned;
+      // @ref MOD-002 §3，FRD → NED 与实际 EKF 四元数采用同一 ZYX 顺序。
+      const Eigen::Vector3f mag_body = (rz * ry * rx).transpose() * m_ned;
       const float heading =
           bfs::magTiltCompensatedHeadingRad(mag_body, roll, pitch, m_ned);
       CHECK(std::fabs(bfs::magWrapPi(heading - yaw)) < 1e-3f,
             "G10 倾斜补偿航向回解");
     }
+    CHECK(!std::isfinite(bfs::magTiltCompensatedHeadingRad(m_ned,0.f,1.57079633f,m_ned)),
+          "G10 机头竖直时无标量航向");
+    CHECK(!std::isfinite(bfs::magTiltCompensatedHeadingRad(Eigen::Vector3f::UnitZ(),0,0,m_ned)),
+          "G10 水平磁场消失时不生成方位");
   }
 
   // G11 模长偏差门参考优先标定 scale（共轴 VTVL 2026-11-15 实测教训：

@@ -4564,7 +4564,9 @@ void handleDebugConsole(Uart &serial, char *line, uint8_t *lineLen,
         serial.print(F(" yaw_sig="));
         serial.print(nav_ekf.yaw_sigma_rad() * 57.29578f, 2);
         serial.print(F(" body_xy_sig="));
-        serial.println(nav_ekf.body_xy_sigma_rad() * 57.29578f, 2);
+        serial.print(nav_ekf.body_xy_sigma_rad() * 57.29578f, 2);
+        serial.print(F(" level_conv="));
+        serial.println(g_ekf_level_hold_s >= 3.0f ? 1 : 0);
 
         serial.print(F("[DBG] uplink rx="));
         serial.print(g_guidance_rx_frames);

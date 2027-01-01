@@ -48,9 +48,9 @@ inline float magWrapPi(float angle_rad);
  * @param[in] roll_rad    EKF 横滚 φ
  * @param[in] pitch_rad   EKF 俯仰 θ
  * @param[in] mag_ned_ref NED 参考磁矢量（含磁偏角/倾角）
- * @return 航向 ψ（真北，[-π,π]）；输入非有限时返回 NaN
- * @formula C^n_b = Rx(φ)Ry(θ)Rz(ψ)，m_b = C^T m_n；
- *          n = (Rx(φ)Ry(θ))^T m_n，ψ = atan2(n_y,n_x) − atan2(m_by,m_bx)
+ * @return 真北航向 rad，前向竖直或水平磁场退化时返回 NaN。
+ * @formula C_b^n=Rz(ψ)Ry(θ)Rx(φ)，h=Ry(θ)Rx(φ)m_b，
+ *          ψ=atan2(m_E,m_N)−atan2(h_y,h_x)。@ref MOD-002 §3。
  * @ref REF-120 §9.8.2 (9.8.13) p.317–322（姿态与磁观测）；
  *      notes/06（航向可观测性）
  * @note 只用 EKF 的 roll/pitch，不依赖 EKF 当前 yaw；roll/pitch 误差会直接
@@ -71,13 +71,12 @@ inline float magTiltCompensatedHeadingRad(
     const float sr = std::sin(roll_rad);
     const float cp = std::cos(pitch_rad);
     const float sp = std::sin(pitch_rad);
-    // n = (Rx·Ry)^T · m_ned，展开避免引入 transforms 依赖
-    const float rx = mag_ned_ref.y() * cr + mag_ned_ref.z() * sr;
-    const float rz = -mag_ned_ref.y() * sr + mag_ned_ref.z() * cr;
-    const float nx = cp * mag_ned_ref.x() - sp * rz;
-    const float ny = rx;
-    return magWrapPi(std::atan2(ny, nx) -
-                     std::atan2(mag_body_ut.y(), mag_body_ut.x()));
+    const float x = cp*mag_body_ut.x() + sp*(sr*mag_body_ut.y()+cr*mag_body_ut.z());
+    const float y = cr*mag_body_ut.y() - sr*mag_body_ut.z();
+    if (cp*cp < 1e-6f || !(std::hypot(x,y) > 1e-4f*mag_body_ut.norm()) ||
+        !(mag_ned_ref.head<2>().norm() > 1e-4f*mag_ned_ref.norm()))
+        return std::numeric_limits<float>::quiet_NaN();
+    return magWrapPi(std::atan2(mag_ned_ref.y(),mag_ned_ref.x()) - std::atan2(y,x));
 }
 
 enum class MagGateReason : uint8_t

@@ -667,6 +667,7 @@ uint8_t g_att_aid_mode = static_cast<uint8_t>(BFS_ATT_AID_MODE_DEFAULT);
 float g_nav_tilt_sigma_deg = 0.0f;
 bool g_ekf_converged = false;
 float g_ekf_converged_s = 0.0f;
+float g_ekf_level_hold_s = 0.0f;
 float g_ekf_pos_sigma_m = 0.0f;
 float g_ekf_vel_sigma_mps = 0.0f;
 float g_ekf_tilt_sigma_deg = 0.0f;      // 倾斜 1σ（EKF，deg）
